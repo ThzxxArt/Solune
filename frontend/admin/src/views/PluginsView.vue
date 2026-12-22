@@ -213,7 +213,13 @@ const extColumns = computed<DataTableColumns<any>>(() => [
               <span class="dot">·</span> {{ plugin.source === 'builtin' ? t('官方预装') : t('落盘插件') }}
             </p>
           </div>
-          <n-switch :value="plugin.enabled" :loading="toggling === plugin.id" size="small" @update:value="toggle(plugin)" />
+          <n-switch
+            :value="plugin.enabled"
+            :loading="toggling === plugin.id"
+            :aria-label="t('插件开关：{name}', { name: plugin.name })"
+            size="small"
+            @update:value="toggle(plugin)"
+          />
         </header>
 
         <p class="plugin-card__desc">{{ plugin.description || t('（没有描述）') }}</p>
@@ -257,7 +263,7 @@ const extColumns = computed<DataTableColumns<any>>(() => [
           </p>
           <n-form v-if="!useRaw" label-placement="top">
             <n-form-item v-for="field in configFields" :key="field.key" :label="field.label">
-              <n-switch v-if="field.type === 'boolean'" v-model:value="configForm[field.key]" />
+              <n-switch v-if="field.type === 'boolean'" v-model:value="configForm[field.key]" :aria-label="field.label" />
               <n-input-number v-else-if="field.type === 'number'" v-model:value="configForm[field.key]" style="width: 100%" />
               <n-input
                 v-else

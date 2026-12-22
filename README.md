@@ -23,8 +23,8 @@
     <img src="https://img.shields.io/badge/PRs-Welcome-f08a4b?style=for-the-badge" alt="PRs welcome" />
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Tests-114%20backend%20%C2%B7%20490%20frontend%20%C2%B7%2046%20E2E-f6b64b?style=for-the-badge" alt="Tests: 114 backend, 490 frontend, 46 E2E" />
-    <img src="https://img.shields.io/badge/Coverage-Backend%2087.3%25%20%C2%B7%20Web%2099.4%25%20%C2%B7%20Admin%2099.5%25-3ecf8e?style=for-the-badge" alt="Coverage" />
+    <img src="https://img.shields.io/badge/Tests-114%20backend%20%C2%B7%20490%20frontend%20%C2%B7%2049%20E2E-f6b64b?style=for-the-badge" alt="Tests: 114 backend, 490 frontend, 49 E2E" />
+    <img src="https://img.shields.io/badge/Coverage-Backend%2087.4%25%20%C2%B7%20Web%2099.4%25%20%C2%B7%20Admin%2099.5%25-3ecf8e?style=for-the-badge" alt="Coverage" />
     <img src="https://img.shields.io/badge/E2E-Playwright%20%C2%B7%20Visual%20Baselines-2EAD33?style=for-the-badge&logo=playwright&logoColor=white" alt="Playwright E2E & visual baselines" />
   </p>
 
@@ -394,7 +394,7 @@ export default {
 
 ```
 Solune/
-├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 114 项 pytest 测试，覆盖率 87.3%）
+├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 114 项 pytest 测试，覆盖率 87.4%）
 ├── packages/sdk-python/        # solune-plugin-sdk：插件唯一稳定契约（清单、Plugin、PluginContext、Metadata/Storage 类型、扩展点常量）
 ├── plugins/                    # 21 个官方插件（声明式 TOML 包 + Python 包 + 一个远程 ESM 界面插件）
 ├── frontend/
@@ -408,6 +408,7 @@ Solune/
 ├── deploy/                     # Dockerfile、compose.yaml、Caddyfile、nginx.conf
 ├── docs/                       # 设计方案、插件开发指南、部署指南、API 参考、界面截图
 ├── scripts/seed_demo.py        # 合成演示媒体生成器（Pillow + ffmpeg）
+├── scripts/system_test.py      # 真实服务器全量系统测试（106 API 操作 / RBAC / 并发负载 / 备份恢复）
 └── .github/workflows/ci.yml    # 后端 lint/format/覆盖率 + 前端 typecheck/build/单测覆盖率 + Playwright E2E/视觉 + Docker 构建
 ```
 
@@ -422,7 +423,7 @@ Solune/
 | 工具链 | uv workspace、pnpm workspace、ruff、vue-tsc、pytest + pytest-cov（thread + greenlet）、Vitest + @vue/test-utils + jsdom、Playwright（E2E + 视觉基线）、GitHub Actions、Docker 多阶段构建 |
 | 部署 | Docker 多阶段构建、docker compose、Caddy / Nginx 示例、子路径 `SOLUNE_BASE_PATH`、Tauri / Capacitor 壳 |
 
-**代码规模速览**（v0.1.0 · M2 + M3 + M4 收尾）：后端、插件 SDK 与 21 个官方插件合计约 2.8 万行 Python；用户侧约 1.9 万行、管理侧约 0.55 万行 Vue/TS；测试侧包含 114 项后端 pytest（约 10,000 行，13 个测试文件）、490 项前端 Vitest（346 + 144，约 1.8 万行，61 个测试文件）与 46 项 Playwright E2E / 视觉 / 质量巡检测试（42 张视觉基线截图 + 43 张文档截图）。
+**代码规模速览**（v0.1.0 · M2 + M3 + M4 收尾）：后端、插件 SDK 与 21 个官方插件合计约 2.8 万行 Python；用户侧约 1.9 万行、管理侧约 0.55 万行 Vue/TS；测试侧包含 114 项后端 pytest（约 10,000 行，13 个测试文件）、490 项前端 Vitest（346 + 144，约 1.8 万行，61 个测试文件）与 49 项 Playwright E2E / 视觉 / 质量巡检测试（42 张视觉基线截图 + 43 张文档截图），以及 302 项真实服务器全量系统检查（106/106 OpenAPI 操作、RBAC、并发负载、备份恢复）。
 
 ---
 
@@ -432,23 +433,27 @@ Solune/
 
 | 层级 | 工具与位置 | 规模 | 覆盖率 / 视觉基线 |
 |---|---|---|---|
-| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 114 项 / 13 个测试文件 | **87.3%**（语句 + 分支，`--cov-fail-under=85`） |
+| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 114 项 / 13 个测试文件 | **87.4%**（语句 + 分支，`--cov-fail-under=85`） |
 | 用户侧 Web | Vitest + @vue/test-utils + jsdom · `frontend/web/tests/` | 346 项 / 43 个文件 | 语句 99.4% · 分支 93.9% · 函数 99.1%（阈值 85%） |
 | 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 144 项 / 18 个文件 | 语句 99.5% · 分支 94.0% · 函数 91.8%（阈值 85%） |
-| E2E 与视觉回归 | Playwright · `e2e/` | 46 项（用户侧 9、管理侧 7、移动端 2、一起看 1、视觉 25、全页面质量巡检 2） | **42 张** `toHaveScreenshot` 基线（桌面 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页） |
-| CI | GitHub Actions · `.github/workflows/ci.yml` | 4 个 Job | 后端 lint / format / 覆盖率、前端 typecheck / 单测覆盖率 / 构建、Playwright E2E + 视觉基线、Docker 镜像构建 |
+| E2E 与视觉回归 | Playwright · `e2e/` | 49 项（用户侧 9、管理侧 7、移动端 2、一起看 1、视觉 25、全页面质量巡检 4、子路径真实部署 1） | **42 张** `toHaveScreenshot` 基线（桌面 + 平板 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页） |
+| 真实服务器全量系统测试 | `scripts/system_test.py` | 302 项检查 / 106 个 OpenAPI 操作 | **106/106** 操作覆盖、36 个管理操作 RBAC 回放 86 次、20 并发 140 请求 p95 334ms、备份恢复与重启验证 | 后端 CI Job 执行 |
+| CI | GitHub Actions · `.github/workflows/ci.yml` | 4 个 Job | 后端 lint / format / 覆盖率 / 系统测试、前端 typecheck / 单测覆盖率 / 构建、Playwright E2E + 视觉基线、Docker 镜像构建 |
 
 - 后端测试真实运行 ffmpeg / ffprobe 合成媒体（非 mock）：覆盖认证与权限、扫描 / 移动追踪 / 刮削（TMDB / 豆瓣 / NFO 假 HTTP）、待确认队列、播放决策与 HLS、字幕转换与内封提取、ASS 原始字幕、搜索（FTS5 / PostgreSQL 方言 / 拼音 / 繁简）、片单（含分享 / 协作 / 导入导出）、一起看 WebSocket、跳过标记 / 社区建议 / 自动探测算法、硬件编码探测（VA-API 参数与回退）、转码并发槽位与负载统计、海报四模板、远程存储插件（WebDAV / SMB / 云盘假客户端与完整远程扫描/播放链路）、插件运行时权限网关、SPA 托管与 `base_path` 子路径、CLI、弹幕聚合、在线字幕搜索与翻译、AI 自然语言搜索、插件市场（签名 / 镜像 / 安装更新卸载 / 安全解压）、进程外插件 JSON-RPC 与 OS 沙箱规格、DLNA 投屏与家长分级。
 - 覆盖率配置为 `concurrency = ["thread", "greenlet"]`，以正确追踪 SQLAlchemy 异步会话跨越 greenlet 的代码行。
 - 前端测试覆盖全部 `src/**/*.ts` 与 `.vue`（lib、stores、components、views、router、main），mock `@/lib/api`、Artplayer、hls.js、Naive UI 等外部依赖。
 - E2E 使用 `e2e/scripts/start-server.mjs` 启动真实 `solune serve`（独立临时数据目录 + 已构建的两个前端），`e2e/scripts/seed.mjs` 仅通过公开 HTTP API 生成 7 个媒体库、观看进度、收藏、片单、跳过标记、第二个用户与插件配置；`prefers-reduced-motion` + 固定时钟 + 动态区域遮罩保证视觉基线稳定。
-- **全页面质量巡检**（`e2e/tests/quality.spec.ts`）：遍历用户侧 15 个页面与管理侧 10 个页面，检查运行时 `pageerror`、页面内容、横向溢出与交互控件可访问名称（已借此修复设置页开关缺少 `aria-label` 与后台任务页 6px 溢出）；移动端 9 个页面在 390×844 下检查无横向溢出。
+- **全页面质量巡检**（`e2e/tests/quality.spec.ts`）：中文与 English 双语言、桌面 / 平板 768×1024 / 移动端 390×844 三档视口，遍历用户侧 15 个页面与管理侧 10 个页面，检查运行时 `pageerror`、页面内容、横向溢出、交互控件可访问名称、图片 `alt` 与表单控件关联标签（已借此修复设置页开关、管理端搜索框与插件启停开关缺少 `aria-label`，以及后台任务页 6px 溢出）。
+- **真实子路径部署 × E2E**（`e2e/tests/basepath.spec.ts`）：启动 `SOLUNE_BASE_PATH=/solune` 真实服务器，验证重定向、HTML `<base>` / 运行时配置注入、PWA manifest、Cookie Path、深链接/资产加载、管理后台与 WebSocket 全链路。
+- **真实服务器全量系统测试**（`scripts/system_test.py`）：与 OpenAPI 自动对账实现 106/106 操作实测覆盖；完整管理操作匿名 401 / 普通用户 403 权限矩阵回放；受限媒体库、家长分级、API Key、刷新令牌轮换、路径穿越；20 并发混合读写负载与并发扫描；SQLite 在线备份恢复与重启验证（详见 [`docs/测试报告.md`](docs/测试报告.md)）。
 - 视觉回归基线位于 `e2e/tests/visual.spec.ts-snapshots/`；文档截图 `docs/screenshots/` 由 `e2e/tests/docs.screenshots.spec.ts` 真实运行生成。完整多维测试报告见 [`docs/测试报告.md`](docs/测试报告.md)。
 
 ```bash
-# 后端：lint + 格式 + 覆盖率门槛
+# 后端：lint + 格式 + 覆盖率门槛 + 真实服务器全量系统测试
 uv run ruff check backend packages plugins scripts && uv run ruff format --check backend packages plugins scripts
 uv run pytest -p no:logging --cov=solune --cov-branch --cov-fail-under=85
+uv run python scripts/system_test.py --report system-test-report.json
 
 # 前端：类型检查 + 两个应用的覆盖率门槛 + 构建
 pnpm --dir frontend install
@@ -513,7 +518,7 @@ cd e2e && npm run test:update
 - [x] M4 · TMDB / 豆瓣更多字段：演职员头像、Logo、季海报、keywords / networks / companies / languages、tagline / homepage / 预算票房、年龄分级映射、IMDb / 语言 / 集数 / 季数 / 投票数
 - [x] M4 · 子路径部署：`SOLUNE_BASE_PATH` 贯通后端中间件、Cookie、HTML `<base>` 注入、manifest、Service Worker、Vite 相对资源、前端 Router / API / 分享 / 隐藏链接
 - [x] M4 · 进程外插件 OS 沙箱：bubblewrap 命名空间 / 只读挂载 / 网络权限隔离 + POSIX rlimits / `no_new_privs` 回退与可配置资源限额
-- [x] 工程化：Dockerfile/compose、反向代理示例、CI（后端 lint/format/覆盖率 + 前端 typecheck/单测覆盖率/构建 + Playwright E2E/视觉基线 + Docker 构建）、114 项后端测试、490 项前端 Vitest、46 项 Playwright 测试与 42 张视觉基线、品牌资产、演示媒体生成器
+- [x] 工程化：Dockerfile/compose、反向代理示例、CI（后端 lint/format/覆盖率/全量系统测试 + 前端 typecheck/单测覆盖率/构建 + Playwright E2E/视觉基线 + Docker 构建）、114 项后端测试、490 项前端 Vitest、49 项 Playwright 测试与 42 张视觉基线、302 项真实服务器系统检查、品牌资产、演示媒体生成器
 - [x] 文档：设计方案（M2/M3 附录 + M4 附录 C）、插件开发指南、部署指南、API 参考、43 张真实截图
 
 ### 🚧 仍未完成 / 环境待复测（如实记录）
@@ -539,7 +544,7 @@ uv run pytest -p no:logging --cov=solune --cov-branch --cov-fail-under=85
 pnpm --dir frontend install
 pnpm --dir frontend -r typecheck && pnpm --dir frontend test && pnpm --dir frontend build
 
-# E2E / 视觉回归（详见「测试与质量」）
+# E2E / 视觉回归（详见「测试与质量」；含真实子路径部署、English/平板/可访问性全页面巡检）
 cd e2e && npm ci && npx playwright install chromium && npx playwright test
 ```
 

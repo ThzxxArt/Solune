@@ -1,8 +1,38 @@
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from '@playwright/test'
 
+const here = path.dirname(fileURLToPath(import.meta.url))
 const port = process.env.E2E_PORT || '8123'
 const baseURL = process.env.E2E_BASE_URL || `http://127.0.0.1:${port}`
 const docsMode = process.env.E2E_DOCS === '1'
+const basePathPort = process.env.E2E_BASEPATH_PORT || '8124'
+const basePathRoot = process.env.E2E_BASEPATH_ROOT || `http://127.0.0.1:${basePathPort}`
+const inheritedEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([, value]) => value !== undefined),
+) as Record<string, string>
+const sharedWebServer = {
+  command: 'node scripts/start-server.mjs',
+  url: `${baseURL}/healthz`,
+  reuseExistingServer: !process.env.CI || docsMode,
+  timeout: 180_000,
+  stdout: 'ignore',
+  stderr: 'pipe',
+} as const
+const basePathWebServer = {
+  command: 'node scripts/start-server.mjs',
+  url: `${basePathRoot}/solune/healthz`,
+  env: {
+    ...inheritedEnv,
+    E2E_PORT: basePathPort,
+    E2E_DATA_DIR: path.join(here, '.data-basepath'),
+    SOLUNE_BASE_PATH: '/solune',
+  },
+  reuseExistingServer: !process.env.CI,
+  timeout: 180_000,
+  stdout: 'ignore',
+  stderr: 'pipe',
+} as const
 
 export default defineConfig({
   testDir: './tests',
@@ -45,12 +75,5 @@ export default defineConfig({
       args: ['--autoplay-policy=no-user-gesture-required', '--disable-dev-shm-usage', '--no-sandbox'],
     },
   },
-  webServer: {
-    command: 'node scripts/start-server.mjs',
-    url: `${baseURL}/healthz`,
-    reuseExistingServer: !process.env.CI || docsMode,
-    timeout: 180_000,
-    stdout: 'ignore',
-    stderr: 'pipe',
-  },
+  webServer: docsMode ? sharedWebServer : [sharedWebServer, basePathWebServer],
 })

@@ -233,7 +233,14 @@ const columns = computed<DataTableColumns<any>>(() => [
     </div>
 
     <div class="filters panel">
-      <n-input v-model:value="query" :placeholder="t('按标题或原始标题搜索…')" clearable style="max-width: 320px" @keyup.enter="search" />
+      <n-input
+        v-model:value="query"
+        :placeholder="t('按标题或原始标题搜索…')"
+        :input-props="{ 'aria-label': t('按标题或原始标题搜索…') }"
+        clearable
+        style="max-width: 320px"
+        @keyup.enter="search"
+      />
       <n-select v-model:value="status" :options="statusOptions" style="width: 150px" @update:value="search" />
       <n-button type="primary" @click="search">{{ t('搜索') }}</n-button>
       <n-button quaternary @click="resetFilters">{{ t('重置') }}</n-button>

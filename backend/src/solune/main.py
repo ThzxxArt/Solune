@@ -89,14 +89,15 @@ class BasePathMiddleware:
             await self.app(scope, receive, send)
             return
         path = str(scope.get("path") or "")
+        if path == self.base_path and scope.get("type") == "http" and scope.get("method") in {"GET", "HEAD"}:
+            response = RedirectResponse(url=self.base_path + "/", status_code=307)
+            await response(scope, receive, send)
+            return
         if path == self.base_path or path.startswith(self.base_path + "/"):
+            # Keep the original path and set ASGI root_path: Starlette strips root_path for routing
+            # while Mount/StaticFiles keep matching correctly (stripping path manually breaks mounts).
             new_scope = dict(scope)
-            stripped = path[len(self.base_path) :] or "/"
-            new_scope["path"] = stripped
             new_scope["root_path"] = str(scope.get("root_path") or "") + self.base_path
-            raw_path = scope.get("raw_path")
-            if isinstance(raw_path, (bytes, bytearray)) and raw_path.startswith(self.base_path.encode()):
-                new_scope["raw_path"] = bytes(raw_path[len(self.base_path) :]) or b"/"
             await self.app(new_scope, receive, send)
             return
         if (

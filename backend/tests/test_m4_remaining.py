@@ -1076,6 +1076,7 @@ def test_base_path_middleware_spa_injection_and_manifest(tmp_path: Path):
     web = tmp_path / "web"
     admin = tmp_path / "admin"
     (web / "assets").mkdir(parents=True)
+    (web / "assets" / "app.js").write_text("console.log('bp')", encoding="utf-8")
     (web / "index.html").write_text("<html><head><title>W</title></head><body>WEB</body></html>")
     (web / "manifest.webmanifest").write_text(
         json.dumps({"name": "Solune", "start_url": "/", "scope": "/", "icons": [{"src": "/branding/i.png"}]})
@@ -1120,6 +1121,8 @@ def test_base_path_middleware_spa_injection_and_manifest(tmp_path: Path):
         assert manifest["start_url"] == "/solune/" and manifest["scope"] == "/solune/"
         assert manifest["icons"][0]["src"] == "/solune/branding/i.png"
         assert tc.get("/solune/branding/logo.svg").text == "<svg/>"
+        assert tc.get("/solune/assets/app.js").status_code == 200
+        assert tc.get("/solune/assets/app.js").text == "console.log('bp')"
         assert tc.get("/solune/api/v1/missing").status_code == 404
         # setup login cookie path is scoped to the prefix
         setup = tc.post(
