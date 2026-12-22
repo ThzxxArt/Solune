@@ -21,6 +21,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "ruff>=0.8",
     "httpx>=0.28",
+    "pytest-cov>=7.1.0",
 ]
 
 [tool.ruff]
@@ -40,3 +41,19 @@ asyncio_mode = "auto"
 testpaths = ["backend/tests"]
 addopts = "-q"
 filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["solune"]
+branch = true
+concurrency = ["thread", "greenlet"]
+omit = ["*/migrations/versions/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+]

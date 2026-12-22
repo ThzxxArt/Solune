@@ -9,12 +9,16 @@ import {
   Film,
   Heart,
   Image as ImageIcon,
+  ListPlus,
+  Loader2,
   Mic,
   Music,
   Play,
+  Plus,
   RefreshCw,
   Star,
   Tv,
+  X,
   Zap,
 } from 'lucide-vue-next'
 import MediaImage from '@/components/MediaImage.vue'
@@ -32,7 +36,7 @@ import {
   timeAgo,
   topKind,
 } from '@/lib/media'
-import type { Item } from '@/lib/types'
+import type { Collection, Item } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
 import { usePlayerStore, type Track } from '@/stores/player'
 import { useUiStore } from '@/stores/ui'
@@ -49,6 +53,13 @@ const error = ref('')
 const similar = ref<Item[]>([])
 const overviewOpen = ref(false)
 const lightbox = ref<number | null>(null)
+
+// Collections ("加入片单")
+const collectionsOpen = ref(false)
+const collections = ref<Collection[]>([])
+const collectionsLoading = ref(false)
+const newCollectionName = ref('')
+const collectionBusy = ref('')
 
 // Series: seasons + episodes
 const seasonId = ref('')
@@ -167,6 +178,10 @@ async function load(id: string) {
   seasonDetail.value = null
   try {
     const res = await api(`/items/${id}`)
+    if (!res || !res.item) {
+      item.value = null
+      return
+    }
     item.value = res.item
     const kids: Item[] = res.item.children || []
     if (kids.length && kids.every((kid) => kid.kind.endsWith('.season'))) {
@@ -253,6 +268,63 @@ function playTrack(index: number) {
 }
 function playEpisode(ep: Item) {
   router.push(`/play/${ep.id}`)
+}
+
+async function openCollections() {
+  if (!item.value) return
+  collectionsOpen.value = true
+  collectionsLoading.value = true
+  try {
+    const res = await api('/me/collections', { query: { itemId: item.value.id } })
+    collections.value = res.items || []
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+    collections.value = []
+  } finally {
+    collectionsLoading.value = false
+  }
+}
+
+async function toggleCollection(collection: Collection) {
+  const current = item.value
+  if (!current) return
+  collectionBusy.value = collection.id
+  try {
+    if (collection.contains) {
+      await api(`/me/collections/${collection.id}/items/${current.id}`, { method: 'DELETE' })
+      collection.contains = false
+      collection.itemCount = Math.max(0, collection.itemCount - 1)
+      ui.toast(`已从「${collection.name}」移除`, 'success', 1600)
+    } else {
+      await api(`/me/collections/${collection.id}/items`, { method: 'POST', body: { itemId: current.id } })
+      collection.contains = true
+      collection.itemCount += 1
+      ui.toast(`已加入片单「${collection.name}」`, 'success', 1600)
+    }
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    collectionBusy.value = ''
+  }
+}
+
+async function createCollectionAndAdd() {
+  const current = item.value
+  const name = newCollectionName.value.trim()
+  if (!current || !name) return
+  collectionBusy.value = 'create'
+  try {
+    const created = await api('/me/collections', { method: 'POST', body: { name } })
+    await api(`/me/collections/${created.collection.id}/items`, { method: 'POST', body: { itemId: current.id } })
+    newCollectionName.value = ''
+    const res = await api('/me/collections', { query: { itemId: current.id } })
+    collections.value = res.items || []
+    ui.toast(`已创建片单「${name}」并加入`, 'success')
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    collectionBusy.value = ''
+  }
 }
 
 async function toggleFavorite() {
@@ -388,6 +460,9 @@ function goBack() {
                 @click="toggleFavorite"
               >
                 <Heart :size="19" :fill="item.favorite ? 'currentColor' : 'none'" />
+              </button>
+              <button class="btn-icon detail__fav" type="button" title="加入片单" aria-label="加入片单" @click="openCollections">
+                <ListPlus :size="19" />
               </button>
             </div>
             <p v-if="continueInfo()" class="detail__resume">{{ continueInfo() }}</p>
@@ -528,6 +603,54 @@ function goBack() {
         @close="lightbox = null"
         @update:index="lightbox = $event"
       />
+
+      <Teleport to="body">
+        <transition name="fade">
+          <div v-if="collectionsOpen" class="modal-mask" @mousedown.self="collectionsOpen = false">
+            <div class="modal-card glass" role="dialog" aria-modal="true" aria-label="加入片单">
+              <header class="modal-card__head">
+                <h3><ListPlus :size="18" /> 加入片单</h3>
+                <button class="btn-icon modal-card__close" type="button" aria-label="关闭" @click="collectionsOpen = false">
+                  <X :size="16" />
+                </button>
+              </header>
+              <p class="modal-card__sub clamp-1">{{ item.title }}</p>
+
+              <div v-if="collectionsLoading" class="modal-card__loading">
+                <Loader2 :size="18" class="spin-modal" /> 正在加载片单…
+              </div>
+              <ul v-else-if="collections.length" class="collection-options">
+                <li v-for="collection in collections" :key="collection.id">
+                  <button
+                    class="collection-option"
+                    :class="{ active: collection.contains }"
+                    type="button"
+                    :disabled="collectionBusy === collection.id || collectionBusy === 'create'"
+                    @click="toggleCollection(collection)"
+                  >
+                    <span class="collection-option__check">
+                      <Check v-if="collection.contains" :size="14" :stroke-width="3" />
+                    </span>
+                    <span class="collection-option__text">
+                      <strong class="clamp-1">{{ collection.name }}</strong>
+                      <small>{{ collection.itemCount }} 部作品</small>
+                    </span>
+                    <small class="collection-option__action">{{ collection.contains ? '已加入' : '点击加入' }}</small>
+                  </button>
+                </li>
+              </ul>
+              <p v-else class="modal-card__empty">还没有片单，在下面新建一个吧。</p>
+
+              <form class="collection-create" @submit.prevent="createCollectionAndAdd">
+                <input v-model="newCollectionName" type="text" maxlength="120" placeholder="新建片单名称" aria-label="新建片单名称" />
+                <button class="btn btn-primary btn-sm" type="submit" :disabled="!newCollectionName.trim() || collectionBusy === 'create'">
+                  <Plus :size="15" /> 新建并加入
+                </button>
+              </form>
+            </div>
+          </div>
+        </transition>
+      </Teleport>
     </template>
   </div>
 </template>
@@ -1155,6 +1278,162 @@ function goBack() {
 .detail__error-actions {
   display: flex;
   gap: 10px;
+}
+
+/* collections modal */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(4, 5, 11, 0.66);
+  backdrop-filter: blur(8px);
+}
+.modal-card {
+  width: min(440px, 100%);
+  max-height: min(78vh, 620px);
+  overflow-y: auto;
+  padding: 22px;
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(22, 26, 46, 0.96), rgba(11, 13, 24, 0.97));
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 0 40px 100px -30px rgba(0, 0, 0, 0.95);
+  color: var(--sol-text);
+}
+.modal-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.modal-card__head h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 700;
+}
+.modal-card__head h3 svg {
+  color: var(--sol-gold);
+}
+.modal-card__close {
+  width: 34px;
+  height: 34px;
+}
+.modal-card__sub {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--sol-text-3);
+}
+.modal-card__loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 4px;
+  font-size: 13px;
+  color: var(--sol-text-2);
+}
+.spin-modal {
+  animation: sol-spin 1s linear infinite;
+}
+.collection-options {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+.collection-option {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 13px;
+  text-align: left;
+  background: var(--sol-surface);
+  border: 1px solid var(--sol-border);
+  transition:
+    border-color 0.2s,
+    background 0.2s;
+}
+.collection-option:hover {
+  border-color: var(--sol-border-strong);
+  background: var(--sol-surface-2);
+}
+.collection-option.active {
+  border-color: rgba(246, 182, 75, 0.5);
+  background: rgba(246, 182, 75, 0.09);
+}
+.collection-option__check {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  color: #1a1206;
+  background: transparent;
+  border: 1.5px solid var(--sol-border-strong);
+  transition: all 0.2s;
+}
+.collection-option.active .collection-option__check {
+  background: var(--sol-gold-grad);
+  border-color: transparent;
+}
+.collection-option__text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.collection-option__text strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.collection-option__text small {
+  font-size: 11.5px;
+  color: var(--sol-text-3);
+}
+.collection-option__action {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--sol-text-3);
+}
+.collection-option.active .collection-option__action {
+  color: var(--sol-gold-soft);
+}
+.modal-card__empty {
+  padding: 20px 4px 4px;
+  font-size: 13px;
+  color: var(--sol-text-3);
+}
+.collection-create {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--sol-border);
+}
+.collection-create input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 11px;
+  font-size: 13.5px;
+  color: var(--sol-text);
+  background: var(--sol-surface);
+  border: 1px solid var(--sol-border);
+  outline: none;
+}
+.collection-create input:focus {
+  border-color: rgba(246, 182, 75, 0.6);
+}
+.collection-create input::placeholder {
+  color: var(--sol-text-3);
 }
 
 @media (max-width: 760px) {

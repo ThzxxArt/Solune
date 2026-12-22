@@ -1,0 +1,121 @@
+"""片头片尾跳过标记 (skip marks): per-user timestamps stored on the series (episodes inherit) or item."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..models import IntroMark, MediaItem, utcnow
+from .deps import CurrentUser, DbDep, api_error
+
+router = APIRouter(tags=["library"])
+
+MAX_MARK_MS = 24 * 3600 * 1000
+
+
+class SkipMarkInput(BaseModel):
+    startMs: int = Field(ge=0, le=MAX_MARK_MS)
+    endMs: int = Field(ge=0, le=MAX_MARK_MS)
+
+
+def mark_target_id(item: MediaItem) -> str:
+    """Episodes inherit the marks stored on their series; everything else stores on itself."""
+
+    if (item.kind or "").endswith(".episode") and item.series_id:
+        return item.series_id
+    return item.id
+
+
+async def _serialize(db: AsyncSession, user_id: str, target_id: str) -> dict[str, Any]:
+    rows = (
+        (
+            await db.execute(
+                select(IntroMark).where(IntroMark.user_id == user_id, IntroMark.item_id == target_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    data: dict[str, Any] = {"targetId": target_id, "intro": None, "outro": None}
+    for row in rows:
+        if row.kind in {"intro", "outro"}:
+            data[row.kind] = {"startMs": row.start_ms, "endMs": row.end_ms}
+    return data
+
+
+@router.get("/items/{item_id}/skip-marks")
+async def get_skip_marks(item_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    return await _serialize(db, user.id, mark_target_id(item))
+
+
+@router.put("/items/{item_id}/skip-marks/{kind}")
+async def put_skip_mark(
+    item_id: str, kind: str, body: SkipMarkInput, user: CurrentUser, db: DbDep
+) -> dict[str, Any]:
+    if kind not in {"intro", "outro"}:
+        raise api_error(422, "invalid_kind", "标记类型只能是 intro 或 outro")
+    if body.endMs <= body.startMs:
+        raise api_error(422, "invalid_mark", "结束时间必须晚于开始时间")
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    target_id = mark_target_id(item)
+    row = (
+        (
+            await db.execute(
+                select(IntroMark).where(
+                    IntroMark.user_id == user.id, IntroMark.item_id == target_id, IntroMark.kind == kind
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if row is None:
+        db.add(
+            IntroMark(
+                user_id=user.id,
+                item_id=target_id,
+                kind=kind,
+                start_ms=int(body.startMs),
+                end_ms=int(body.endMs),
+            )
+        )
+    else:
+        row.start_ms = int(body.startMs)
+        row.end_ms = int(body.endMs)
+        row.updated_at = utcnow()
+    await db.commit()
+    return await _serialize(db, user.id, target_id)
+
+
+@router.delete("/items/{item_id}/skip-marks/{kind}")
+async def delete_skip_mark(item_id: str, kind: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    if kind not in {"intro", "outro"}:
+        raise api_error(422, "invalid_kind", "标记类型只能是 intro 或 outro")
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    target_id = mark_target_id(item)
+    rows = (
+        (
+            await db.execute(
+                select(IntroMark).where(
+                    IntroMark.user_id == user.id, IntroMark.item_id == target_id, IntroMark.kind == kind
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        await db.delete(row)
+    await db.commit()
+    return await _serialize(db, user.id, target_id)

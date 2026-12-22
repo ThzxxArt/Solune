@@ -37,6 +37,7 @@ def test_all_official_plugins_running_with_seven_kinds(admin_client):
         "recommend.similar",
         "theme.aurora",
         "example.hello-ui",
+        "notify.webhook",
     }
     assert expected.issubset(plugins.keys())
     for plugin_id in expected:

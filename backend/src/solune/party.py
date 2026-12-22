@@ -1,0 +1,249 @@
+"""一起看 (Watch Party): in-memory sync rooms with host-controlled playback and chat."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import secrets
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+import structlog
+
+logger = structlog.get_logger("solune.party")
+
+MAX_CHAT_HISTORY = 60
+MAX_CHAT_LENGTH = 400
+ROOM_IDLE_SECONDS = 1800
+
+
+@dataclass
+class PartyMember:
+    user_id: str
+    name: str
+    is_host: bool = False
+    joined_at: float = field(default_factory=time.time)
+    websocket: Any = None
+
+    def public(self) -> dict[str, Any]:
+        return {"userId": self.user_id, "name": self.name, "isHost": self.is_host}
+
+
+@dataclass
+class PartyRoom:
+    id: str
+    item_id: str
+    host_id: str
+    position_ms: int = 0
+    paused: bool = True
+    updated_at: float = field(default_factory=time.time)
+    created_at: float = field(default_factory=time.time)
+    members: dict[str, PartyMember] = field(default_factory=dict)
+    chats: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=MAX_CHAT_HISTORY))
+
+
+class PartyManager:
+    """Owns all watch-party rooms (single-process, in-memory)."""
+
+    def __init__(self) -> None:
+        self._rooms: dict[str, PartyRoom] = {}
+
+    # -- room lifecycle ---------------------------------------------------------
+
+    def _new_room_id(self) -> str:
+        for _ in range(20):
+            room_id = secrets.token_hex(3).upper()
+            if room_id not in self._rooms:
+                return room_id
+        return secrets.token_hex(4).upper()
+
+    def create(self, *, user_id: str, name: str, item_id: str) -> PartyRoom:
+        self.cleanup()
+        room_id = self._new_room_id()
+        room = PartyRoom(id=room_id, item_id=item_id, host_id=user_id)
+        room.members[user_id] = PartyMember(user_id=user_id, name=name, is_host=True)
+        self._rooms[room_id] = room
+        return room
+
+    def get(self, room_id: str) -> PartyRoom | None:
+        return self._rooms.get(room_id.upper())
+
+    def close(self, room_id: str) -> bool:
+        return self._rooms.pop(room_id.upper(), None) is not None
+
+    def cleanup(self, max_idle: float = ROOM_IDLE_SECONDS) -> int:
+        """Drop empty rooms that have been idle for a while."""
+
+        now = time.time()
+        removed = 0
+        for room_id in list(self._rooms):
+            room = self._rooms[room_id]
+            connected = any(member.websocket is not None for member in room.members.values())
+            if not connected and now - room.updated_at > max_idle and now - room.created_at > max_idle:
+                self._rooms.pop(room_id, None)
+                removed += 1
+        return removed
+
+    # -- membership ----------------------------------------------------------------
+
+    def join(self, room_id: str, *, user_id: str, name: str) -> PartyRoom | None:
+        room = self.get(room_id)
+        if room is None:
+            return None
+        existing = room.members.get(user_id)
+        if existing is None:
+            room.members[user_id] = PartyMember(user_id=user_id, name=name)
+        else:
+            existing.name = name
+        room.updated_at = time.time()
+        return room
+
+    def attach(self, room_id: str, *, user_id: str, name: str, websocket: Any) -> PartyRoom | None:
+        room = self.join(room_id, user_id=user_id, name=name)
+        if room is None:
+            return None
+        room.members[user_id].websocket = websocket
+        return room
+
+    def detach(self, room_id: str, user_id: str) -> PartyRoom | None:
+        """Mark a member's socket as gone; promote a new host if needed."""
+
+        room = self.get(room_id)
+        if room is None:
+            return None
+        member = room.members.get(user_id)
+        if member is None:
+            return room
+        # Only leave the room when the user has no other live socket.
+        member.websocket = None
+        if member.is_host:
+            others = [m for m in room.members.values() if m.user_id != user_id]
+            if others:
+                # Promote the earliest joined connected member (or the earliest member overall).
+                connected = sorted([m for m in others if m.websocket is not None], key=lambda m: m.joined_at)
+                pool = connected or sorted(others, key=lambda m: m.joined_at)
+                new_host = pool[0]
+                room.members.pop(user_id, None)
+                new_host.is_host = True
+                room.host_id = new_host.user_id
+            else:
+                room.members.pop(user_id, None)
+                self._rooms.pop(room.id, None)
+                return None
+        else:
+            room.members.pop(user_id, None)
+        room.updated_at = time.time()
+        return room
+
+    def members_public(self, room: PartyRoom) -> list[dict[str, Any]]:
+        ordered = sorted(room.members.values(), key=lambda m: (not m.is_host, m.joined_at))
+        return [member.public() for member in ordered]
+
+    # -- playback state ------------------------------------------------------------
+
+    @staticmethod
+    def current_position(room: PartyRoom, now: float | None = None) -> int:
+        if room.paused:
+            return room.position_ms
+        now = time.time() if now is None else now
+        return room.position_ms + int(max(0.0, now - room.updated_at) * 1000)
+
+    def apply_control(
+        self, room_id: str, user_id: str, action: str, position_ms: int | None = None
+    ) -> PartyRoom | None:
+        """Apply a host playback command. Returns the updated room, or ``None`` if rejected."""
+
+        room = self.get(room_id)
+        if room is None or room.host_id != user_id:
+            return None
+        if action not in {"play", "pause", "seek"}:
+            return None
+        now = time.time()
+        position = self.current_position(room, now) if position_ms is None else max(0, int(position_ms))
+        room.position_ms = position
+        if action == "play":
+            room.paused = False
+        elif action == "pause":
+            room.paused = True
+        room.updated_at = now
+        return room
+
+    def sync_payload(self, room: PartyRoom, *, by: str | None = None) -> dict[str, Any]:
+        now = time.time()
+        payload: dict[str, Any] = {
+            "type": "sync",
+            "roomId": room.id,
+            "positionMs": self.current_position(room, now),
+            "paused": room.paused,
+            "at": int(now * 1000),
+            "hostId": room.host_id,
+        }
+        if by:
+            payload["by"] = by
+        return payload
+
+    def snapshot(self, room: PartyRoom) -> dict[str, Any]:
+        now = time.time()
+        return {
+            "roomId": room.id,
+            "itemId": room.item_id,
+            "hostId": room.host_id,
+            "positionMs": self.current_position(room, now),
+            "paused": room.paused,
+            "at": int(now * 1000),
+            "members": self.members_public(room),
+            "chats": list(room.chats),
+        }
+
+    # -- chat ---------------------------------------------------------------------
+
+    def add_chat(self, room_id: str, user_id: str, text: str) -> dict[str, Any] | None:
+        room = self.get(room_id)
+        if room is None:
+            return None
+        member = room.members.get(user_id)
+        if member is None:
+            return None
+        cleaned = " ".join(text.split())[:MAX_CHAT_LENGTH]
+        if not cleaned:
+            return None
+        message = {
+            "type": "chat",
+            "userId": user_id,
+            "name": member.name,
+            "text": cleaned,
+            "at": int(time.time() * 1000),
+        }
+        room.chats.append(message)
+        room.updated_at = time.time()
+        return message
+
+    # -- broadcasting ---------------------------------------------------------------
+
+    async def send_to(self, websocket: Any, message: dict[str, Any]) -> bool:
+        try:
+            await websocket.send_text(json.dumps(message, ensure_ascii=False))
+            return True
+        except Exception:
+            return False
+
+    async def broadcast(
+        self, room: PartyRoom, message: dict[str, Any], *, exclude: str | None = None
+    ) -> None:
+        dead: list[str] = []
+        for member in list(room.members.values()):
+            if member.websocket is None or member.user_id == exclude:
+                continue
+            ok = await self.send_to(member.websocket, message)
+            if not ok:
+                dead.append(member.user_id)
+        for user_id in dead:
+            with contextlib.suppress(Exception):
+                self.detach(room.id, user_id)
+
+    async def broadcast_members(self, room: PartyRoom) -> None:
+        await self.broadcast(
+            room, {"type": "members", "members": self.members_public(room), "hostId": room.host_id}
+        )

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import select
@@ -12,10 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from .config import Settings
 from .db import create_engine, create_sessionmaker
 from .events import EventBus
+from .hardware import HardwareInfo
 from .images import ImageService
 from .jobs import JobContext, JobQueue
 from .metadata import MetadataService
 from .models import Storage
+from .party import PartyManager
 from .playback import TranscodeManager
 from .plugins.registry import ExtensionRegistry
 from .plugins.runtime import PluginRuntime
@@ -43,6 +45,8 @@ class AppContext:
     transcode: TranscodeManager
     ws: WsHub
     started_at: float = 0.0
+    hardware: HardwareInfo = field(default_factory=HardwareInfo)
+    party: PartyManager = field(default_factory=PartyManager)
 
     @classmethod
     def create(cls, settings: Settings) -> AppContext:

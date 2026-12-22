@@ -21,17 +21,21 @@ def srt_to_vtt(content: str) -> str:
     text = content.replace("\ufeff", "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if text.upper().startswith("WEBVTT"):
         return text + "\n"
-    text = re.sub(
-        r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})",
-        lambda m: f"{int(m.group(1)):02d}:{m.group(2)}:{m.group(3)}.{m.group(4).ljust(3, '0')}",
-        text,
-    )
-    text = re.sub(
-        r"(\d{1,2}):(\d{2})[,.](\d{1,3})(?=\s*-->)",
-        lambda m: f"00:{int(m.group(1)):02d}:{m.group(2)}.{m.group(3).ljust(3, '0')}",
-        text,
-    )
-    return "WEBVTT\n\n" + text + "\n"
+    hhmmss = re.compile(r"(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})")
+    mmss = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})[,.](\d{1,3})")
+
+    def full(match: re.Match[str]) -> str:
+        return f"{int(match.group(1)):02d}:{match.group(2)}:{match.group(3)}.{match.group(4).ljust(3, '0')}"
+
+    def short(match: re.Match[str]) -> str:
+        return f"00:{int(match.group(1)):02d}:{match.group(2)}.{match.group(3).ljust(3, '0')}"
+
+    normalized: list[str] = []
+    for line in text.split("\n"):
+        if "-->" in line:  # only rewrite timing lines, never subtitle text
+            line = mmss.sub(short, hhmmss.sub(full, line))
+        normalized.append(line)
+    return "WEBVTT\n\n" + "\n".join(normalized) + "\n"
 
 
 def _ass_time_to_vtt(value: str) -> str:

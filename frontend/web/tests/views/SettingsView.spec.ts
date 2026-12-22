@@ -1,0 +1,317 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { Check } from 'lucide-vue-next'
+import SettingsView from '@/views/SettingsView.vue'
+import { api, tokenStore } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth'
+import { useUiStore } from '@/stores/ui'
+import type { User } from '@/lib/types'
+import { freshPinia } from '../helpers'
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, api: vi.fn(), refreshSession: vi.fn() }
+})
+
+const mockedApi = vi.mocked(api)
+let pinia: ReturnType<typeof freshPinia>
+
+const admin: User = {
+  id: 'u1',
+  username: 'papa',
+  displayName: '爸爸',
+  role: 'admin',
+  preferences: { autoplayNext: false, theme: 'dark' },
+}
+
+const keys = [
+  {
+    id: 'k1',
+    name: '客厅电视',
+    prefix: 'sl_abc',
+    createdAt: '2026-01-02T03:04:05Z',
+    lastUsedAt: '2026-02-03T04:05:06Z',
+  },
+  {
+    id: 'k2',
+    name: '脚本',
+    prefix: 'sl_def',
+    createdAt: null,
+    lastUsedAt: 'not-a-date',
+  },
+]
+
+function defaultApi(overrides: Record<string, (options?: any) => any> = {}) {
+  return async (path: string, options?: any) => {
+    if (overrides[path]) return overrides[path](options)
+    if (path === '/auth/me/api-keys' && !options?.method) return { items: keys }
+    if (path === '/auth/me/api-keys' && options?.method === 'POST') return { key: 'sl_secret_value' }
+    if (path.startsWith('/auth/me/api-keys/') && options?.method === 'DELETE') return {}
+    if (path === '/auth/me/password') return { accessToken: 'newtoken' }
+    return {}
+  }
+}
+
+beforeEach(() => {
+  pinia = freshPinia()
+  mockedApi.mockReset()
+  localStorage.clear()
+  document.documentElement.dataset.theme = ''
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+async function mountView(apiImpl = defaultApi(), user: User = admin) {
+  mockedApi.mockImplementation(apiImpl)
+  const auth = useAuthStore(pinia)
+  auth.user = { ...user }
+  const wrapper = mount(SettingsView, { global: { plugins: [pinia] } })
+  await flushPromises()
+  return { wrapper, auth }
+}
+
+describe('SettingsView', () => {
+  it('renders settings sections, keys list and date formatting', async () => {
+    const { wrapper } = await mountView()
+    expect(wrapper.find('.settings-head h1').text()).toContain('把拾光')
+    expect(wrapper.find('.theme-option.active').text()).toContain('墨夜')
+    expect(wrapper.find('.set-note').text()).toContain('@papa')
+    expect(wrapper.find('.set-note').text()).toContain('管理员')
+    // autoplay preference false
+    expect(wrapper.find('.switch').classes()).not.toContain('on')
+    expect(wrapper.find('.switch').attributes('aria-checked')).toBe('false')
+    const keyItems = wrapper.findAll('.key-item')
+    expect(keyItems).toHaveLength(2)
+    expect(keyItems[0].text()).toContain('客厅电视')
+    expect(keyItems[0].text()).toContain('sl_abc')
+    expect(keyItems[0].text()).not.toContain('从未使用')
+    expect(keyItems[1].text()).toContain('从未使用')
+    expect(keyItems[1].text()).toContain('—')
+    expect(wrapper.find('.created-key').exists()).toBe(false)
+  })
+
+  it('defaults autoplay to on and shows member role without preferences', async () => {
+    const { wrapper } = await mountView(defaultApi(), {
+      id: 'u2',
+      username: 'bob',
+      displayName: '',
+      role: 'user',
+    })
+    expect(wrapper.find('.switch').classes()).toContain('on')
+    expect(wrapper.find('.set-note').text()).toContain('成员')
+    expect(wrapper.find('.profile__none')).toBeTruthy()
+  })
+
+  it('does not throw when loading API keys fails', async () => {
+    const { wrapper } = await mountView(
+      defaultApi({
+        '/auth/me/api-keys': () => {
+          throw new Error('no keys')
+        },
+      }),
+    )
+    expect(wrapper.findAll('.key-item')).toHaveLength(0)
+    expect(wrapper.text()).toContain('还没有创建任何 API 密钥。')
+  })
+
+  it('switches themes, persists preference and rolls back on failure', async () => {
+    const { wrapper, auth } = await mountView()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const updateSpy = vi.spyOn(auth, 'updateProfile').mockResolvedValue({ ...admin })
+
+    // clicking active theme is a no-op
+    await wrapper.findAll('.theme-option')[0].trigger('click')
+    expect(updateSpy).not.toHaveBeenCalled()
+
+    await wrapper.findAll('.theme-option')[1].trigger('click')
+    await flushPromises()
+    expect(ui.theme).toBe('light')
+    expect(updateSpy).toHaveBeenCalledWith({ preferences: { theme: 'light' } })
+    expect(toastSpy).toHaveBeenCalledWith('已切换到宣纸白主题', 'success', 1800)
+    expect(wrapper.findAll('.theme-option')[1].classes()).toContain('active')
+
+    updateSpy.mockResolvedValueOnce({ ...admin })
+    await wrapper.findAll('.theme-option')[0].trigger('click')
+    await flushPromises()
+    expect(ui.theme).toBe('dark')
+    expect(toastSpy).toHaveBeenCalledWith('已切换到墨夜主题', 'success', 1800)
+
+    // failure reverts theme via syncPreferences
+    updateSpy.mockRejectedValueOnce(new Error('保存失败'))
+    await wrapper.findAll('.theme-option')[1].trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('保存失败', 'error')
+    expect(ui.theme).toBe('dark')
+  })
+
+  it('saves autoplay toggle and handles failure', async () => {
+    const { wrapper, auth } = await mountView()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const updateSpy = vi.spyOn(auth, 'updateProfile').mockResolvedValue({ ...admin })
+    const toggle = wrapper.find('.switch')
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(updateSpy).toHaveBeenCalledWith({ preferences: { autoplayNext: true } })
+    expect(toggle.classes()).toContain('on')
+    expect(toastSpy).toHaveBeenCalledWith('已开启自动连播下一集', 'success', 1800)
+    expect((toggle.element as HTMLButtonElement).disabled).toBe(false)
+
+    updateSpy.mockRejectedValueOnce(new Error('失败'))
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('失败', 'error')
+    expect(toggle.classes()).not.toContain('on')
+  })
+
+  it('saves display name with validation and error branch', async () => {
+    const { wrapper, auth } = await mountView()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const updateSpy = vi.spyOn(auth, 'updateProfile').mockResolvedValue({ ...admin })
+    const input = wrapper.find('.inline-form input')
+    expect((input.element as HTMLInputElement).value).toBe('爸爸')
+
+    await input.setValue('   ')
+    await wrapper.find('.inline-form').trigger('submit')
+    expect(toastSpy).toHaveBeenCalledWith('昵称不能为空', 'info')
+    expect(updateSpy).not.toHaveBeenCalled()
+
+    await input.setValue('  新爸爸  ')
+    await wrapper.find('.inline-form').trigger('submit')
+    await flushPromises()
+    expect(updateSpy).toHaveBeenCalledWith({ displayName: '新爸爸' })
+    expect(toastSpy).toHaveBeenCalledWith('昵称已更新', 'success')
+
+    updateSpy.mockRejectedValueOnce(new Error('更新失败'))
+    await wrapper.find('.inline-form').trigger('submit')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('更新失败', 'error')
+  })
+
+  it('validates and updates the password', async () => {
+    const { wrapper } = await mountView()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const inputs = wrapper.findAll('.password-form input')
+
+    await wrapper.find('.password-form').trigger('submit')
+    expect(toastSpy).toHaveBeenCalledWith('请填写当前密码与新密码', 'info')
+
+    await inputs[0].setValue('oldpass')
+    await inputs[1].setValue('short')
+    await inputs[2].setValue('short')
+    await wrapper.find('.password-form').trigger('submit')
+    expect(toastSpy).toHaveBeenCalledWith('新密码至少需要 8 位', 'info')
+
+    await inputs[1].setValue('newpassword')
+    await inputs[2].setValue('different')
+    await wrapper.find('.password-form').trigger('submit')
+    expect(toastSpy).toHaveBeenCalledWith('两次输入的新密码不一致', 'info')
+
+    await inputs[2].setValue('newpassword')
+    await wrapper.find('.password-form').trigger('submit')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/auth/me/password', {
+      method: 'POST',
+      body: { currentPassword: 'oldpass', newPassword: 'newpassword' },
+    })
+    expect(tokenStore.get()).toBe('newtoken')
+    expect(toastSpy).toHaveBeenCalledWith('密码已更新，其他设备上的登录已全部退出', 'success', 3200)
+    expect((inputs[0].element as HTMLInputElement).value).toBe('')
+
+    // response without accessToken keeps token
+    mockedApi.mockResolvedValueOnce({})
+    await inputs[0].setValue('oldpass')
+    await inputs[1].setValue('newpassword')
+    await inputs[2].setValue('newpassword')
+    await wrapper.find('.password-form').trigger('submit')
+    await flushPromises()
+    expect(tokenStore.get()).toBe('newtoken')
+
+    // error path
+    mockedApi.mockRejectedValueOnce(new Error('密码错误'))
+    await inputs[0].setValue('oldpass')
+    await inputs[1].setValue('newpassword')
+    await inputs[2].setValue('newpassword')
+    await wrapper.find('.password-form').trigger('submit')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('密码错误', 'error')
+  })
+
+  it('creates, copies and deletes API keys', async () => {
+    vi.useFakeTimers()
+    const { wrapper } = await mountView()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const keyForm = wrapper.findAll('.inline-form')[1]
+
+    await keyForm.trigger('submit')
+    expect(toastSpy).toHaveBeenCalledWith('请为密钥起一个名字', 'info')
+
+    const nameInput = keyForm.find('input')
+    await nameInput.setValue('  新密钥  ')
+    await keyForm.trigger('submit')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/auth/me/api-keys', { method: 'POST', body: { name: '新密钥' } })
+    expect(toastSpy).toHaveBeenCalledWith('API 密钥已创建，请立即复制保存', 'success')
+    const created = wrapper.find('.created-key')
+    expect(created.exists()).toBe(true)
+    expect(created.text()).toContain('sl_secret_value')
+    expect((nameInput.element as HTMLInputElement).value).toBe('')
+    // reload keys called again
+    const getCalls = mockedApi.mock.calls.filter(([p, o]) => p === '/auth/me/api-keys' && (!o || !o.method))
+    expect(getCalls.length).toBeGreaterThanOrEqual(2)
+
+    // copy key success
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    const copyBtn = created.find('.btn')
+    await copyBtn.trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith('sl_secret_value')
+    expect(copyBtn.text()).toContain('已复制')
+    expect(copyBtn.findComponent(Check).exists()).toBe(true)
+    vi.advanceTimersByTime(1600)
+    await flushPromises()
+    expect(copyBtn.text()).toContain('复制密钥')
+
+    // copy failure
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    await copyBtn.trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('复制失败，请手动选择密钥文本复制', 'error')
+
+    // delete key success
+    await wrapper.findAll('.key-item__delete')[0].trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/auth/me/api-keys/k1', { method: 'DELETE' })
+    expect(toastSpy).toHaveBeenCalledWith('API 密钥已删除', 'success')
+
+    // delete failure
+    mockedApi.mockRejectedValueOnce(new Error('删除失败'))
+    await wrapper.findAll('.key-item__delete')[0].trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('删除失败', 'error')
+
+    // create failure
+    vi.useRealTimers()
+    await nameInput.setValue('失败')
+    mockedApi.mockRejectedValueOnce(new Error('创建密钥失败'))
+    await keyForm.trigger('submit')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('创建密钥失败', 'error')
+  })
+
+  it('hides created key block after reload and handles empty key list', async () => {
+    const { wrapper } = await mountView(
+      defaultApi({
+        '/auth/me/api-keys': () => ({ items: [] }),
+      }),
+    )
+    expect(wrapper.find('.key-list').exists()).toBe(false)
+    expect(wrapper.text()).toContain('还没有创建任何 API 密钥。')
+  })
+})

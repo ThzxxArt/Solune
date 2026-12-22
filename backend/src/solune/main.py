@@ -22,6 +22,7 @@ from .api import api_router
 from .config import Settings
 from .context import AppContext, ensure_default_storage
 from .db import ensure_fts
+from .hardware import detect_hardware
 from .migrations_runner import run_migrations
 
 logger = structlog.get_logger("solune.app")
@@ -150,6 +151,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await ensure_default_storage(ctx)
         ctx.events.start()
         await ctx.jobs.start()
+        ctx.hardware = await detect_hardware(settings)
         ctx.transcode.start()
         await ctx.runtime.start_all(app)
         _mount_frontends(app, web_dist, admin_dist)

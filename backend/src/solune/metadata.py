@@ -25,6 +25,7 @@ from .models import (
     MediaItem,
     MetadataCache,
     Person,
+    as_utc,
     utcnow,
 )
 from .models import MetadataCandidate as CandidateRow
@@ -555,7 +556,7 @@ class MetadataService:
         row = await session.get(MetadataCache, key)
         if row is None:
             return None
-        if row.expires_at is not None and row.expires_at.replace(tzinfo=row.expires_at.tzinfo) <= utcnow():
+        if row.expires_at is not None and as_utc(row.expires_at) <= utcnow():
             return None
         return row.payload
 

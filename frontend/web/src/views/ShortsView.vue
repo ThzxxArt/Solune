@@ -97,6 +97,7 @@ async function load() {
     const lib = libraryStore.byKind['short_video']
     if (!lib) {
       items.value = []
+      loading.value = false
       return
     }
     const res = await api(`/libraries/${lib.id}/items`, { query: { sort: 'recent', page_size: 60 } })

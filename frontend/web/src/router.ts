@@ -25,6 +25,9 @@ const routes: RouteRecordRaw[] = [
     redirect: (to) => `/item/${to.params.id}`,
   },
   { path: '/shorts', name: 'shorts', component: () => import('@/views/ShortsView.vue') },
+  { path: '/collections', name: 'collections', component: () => import('@/views/CollectionsView.vue') },
+  { path: '/collections/:id', name: 'collection', component: () => import('@/views/CollectionDetailView.vue') },
+  { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
   { path: '/me', name: 'me', component: () => import('@/views/MyView.vue') },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]

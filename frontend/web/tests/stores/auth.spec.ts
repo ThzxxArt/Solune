@@ -1,0 +1,155 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { api, refreshSession, tokenStore } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth'
+import { useUiStore } from '@/stores/ui'
+import { freshPinia } from '../helpers'
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return {
+    ...actual,
+    api: vi.fn(),
+    refreshSession: vi.fn(),
+  }
+})
+
+const mockedApi = vi.mocked(api)
+const mockedRefresh = vi.mocked(refreshSession)
+let pinia: ReturnType<typeof freshPinia>
+
+const admin = { id: 'u1', username: 'admin', displayName: '管理员', role: 'admin', preferences: { theme: 'light' } }
+const member = { id: 'u2', username: 'member', displayName: '', role: 'user' }
+
+beforeEach(() => {
+  pinia = freshPinia()
+  localStorage.clear()
+  mockedApi.mockReset()
+  mockedRefresh.mockReset()
+  document.documentElement.dataset.theme = ''
+})
+
+describe('useAuthStore', () => {
+  it('starts logged out and derives isAdmin', () => {
+    const auth = useAuthStore(pinia)
+    expect(auth.user).toBeNull()
+    expect(auth.ready).toBe(false)
+    expect(auth.isAdmin).toBe(false)
+  })
+
+  it('bootstrap uses /auth/me when a token exists and syncs preferences', async () => {
+    tokenStore.set('tok')
+    mockedApi.mockResolvedValueOnce({ user: admin })
+    const auth = useAuthStore(pinia)
+    const ui = useUiStore(pinia)
+    await auth.bootstrap()
+    expect(mockedApi).toHaveBeenCalledWith('/auth/me')
+    expect(mockedRefresh).not.toHaveBeenCalled()
+    expect(auth.user).toEqual(admin)
+    expect(auth.isAdmin).toBe(true)
+    expect(auth.ready).toBe(true)
+    expect(ui.theme).toBe('light')
+  })
+
+  it('bootstrap clears invalid token and falls back to refreshSession', async () => {
+    tokenStore.set('stale')
+    mockedApi.mockRejectedValueOnce(new Error('401'))
+    mockedRefresh.mockResolvedValueOnce({ user: member })
+    const auth = useAuthStore(pinia)
+    await auth.bootstrap()
+    expect(tokenStore.get()).toBe('')
+    expect(auth.user).toEqual(member)
+    expect(auth.ready).toBe(true)
+  })
+
+  it('bootstrap refreshes when no token exists and handles missing user', async () => {
+    mockedRefresh.mockResolvedValueOnce({ user: admin })
+    const auth = useAuthStore(pinia)
+    await auth.bootstrap()
+    expect(mockedApi).not.toHaveBeenCalled()
+    expect(auth.user).toEqual(admin)
+
+    pinia = freshPinia()
+    mockedRefresh.mockResolvedValueOnce(null)
+    const auth2 = useAuthStore(pinia)
+    await auth2.bootstrap()
+    expect(auth2.user).toBeNull()
+    expect(auth2.ready).toBe(true)
+
+    pinia = freshPinia()
+    mockedRefresh.mockResolvedValueOnce({ accessToken: 'x' })
+    const auth3 = useAuthStore(pinia)
+    await auth3.bootstrap()
+    expect(auth3.user).toBeNull()
+    expect(auth3.ready).toBe(true)
+  })
+
+  it('bootstrap is a no-op once ready', async () => {
+    const auth = useAuthStore(pinia)
+    await auth.bootstrap()
+    expect(mockedRefresh).toHaveBeenCalledTimes(1)
+    mockedRefresh.mockClear()
+    mockedRefresh.mockResolvedValueOnce({ user: admin })
+    await auth.bootstrap()
+    expect(mockedRefresh).not.toHaveBeenCalled()
+    expect(auth.user).toBeNull()
+  })
+
+  it('logs in, applies token/user/preferences and returns the user', async () => {
+    mockedApi.mockResolvedValueOnce({ accessToken: 'new-token', user: admin })
+    const auth = useAuthStore(pinia)
+    const ui = useUiStore(pinia)
+    const user = await auth.login('admin', 'secret')
+    expect(mockedApi).toHaveBeenCalledWith('/auth/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'secret', deviceName: 'Web' },
+      auth: false,
+    })
+    expect(user).toEqual(admin)
+    expect(auth.user).toEqual(admin)
+    expect(tokenStore.get()).toBe('new-token')
+    expect(ui.theme).toBe('light')
+  })
+
+  it('sets up the first admin account', async () => {
+    mockedApi.mockResolvedValueOnce({ accessToken: 'setup-token', user: admin })
+    const auth = useAuthStore(pinia)
+    const user = await auth.setup('admin', 'password1', 'Boss')
+    expect(mockedApi).toHaveBeenCalledWith('/auth/setup', {
+      method: 'POST',
+      body: { username: 'admin', password: 'password1', displayName: 'Boss' },
+      auth: false,
+    })
+    expect(user).toEqual(admin)
+    expect(tokenStore.get()).toBe('setup-token')
+  })
+
+  it('updates the profile', async () => {
+    const updated = { ...member, displayName: 'New Name' }
+    mockedApi.mockResolvedValueOnce({ user: updated })
+    const auth = useAuthStore(pinia)
+    const result = await auth.updateProfile({ displayName: 'New Name' })
+    expect(mockedApi).toHaveBeenCalledWith('/auth/me', { method: 'PATCH', body: { displayName: 'New Name' } })
+    expect(result).toEqual(updated)
+    expect(auth.user).toEqual(updated)
+  })
+
+  it('logs out even when the server request fails', async () => {
+    mockedApi.mockResolvedValueOnce({ user: admin, accessToken: 't' })
+    const auth = useAuthStore(pinia)
+    await auth.login('admin', 'pw')
+    expect(tokenStore.get()).toBe('t')
+
+    mockedApi.mockResolvedValueOnce({})
+    await auth.logout()
+    expect(mockedApi).toHaveBeenLastCalledWith('/auth/logout', { method: 'POST', body: {} })
+    expect(tokenStore.get()).toBe('')
+    expect(auth.user).toBeNull()
+
+    tokenStore.set('t2')
+    auth.user = admin as any
+    mockedApi.mockRejectedValueOnce(new Error('offline'))
+    await auth.logout()
+    expect(tokenStore.get()).toBe('')
+    expect(auth.user).toBeNull()
+  })
+})

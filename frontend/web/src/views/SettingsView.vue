@@ -1,0 +1,731 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Moon,
+  Palette,
+  PlayCircle,
+  Save,
+  ShieldCheck,
+  Sun,
+  Trash2,
+  UserRound,
+} from 'lucide-vue-next'
+import { api, errorMessage, tokenStore } from '@/lib/api'
+import type { ThemeName } from '@/stores/ui'
+import { useAuthStore } from '@/stores/auth'
+import { useUiStore } from '@/stores/ui'
+
+const auth = useAuthStore()
+const ui = useUiStore()
+
+const nameDraft = ref(auth.user?.displayName || '')
+const savingName = ref(false)
+const autoplayNext = ref(auth.user?.preferences?.autoplayNext !== false)
+const savingAutoplay = ref(false)
+
+const password = reactive({ current: '', next: '', confirm: '' })
+const savingPassword = ref(false)
+
+const apiKeys = ref<any[]>([])
+const newKeyName = ref('')
+const createdKey = ref('')
+const creatingKey = ref(false)
+const copied = ref(false)
+
+const THEMES: { id: ThemeName; label: string; desc: string; icon: typeof Moon }[] = [
+  { id: 'dark', label: '墨夜', desc: '默认主题 · 暗夜流光影院感', icon: Moon },
+  { id: 'light', label: '宣纸白', desc: '温暖纸色 · 白天与明亮环境更舒适', icon: Sun },
+]
+
+onMounted(() => {
+  nameDraft.value = auth.user?.displayName || ''
+  void loadKeys()
+})
+
+async function savePreferences(patch: Record<string, any>, message = '偏好已保存') {
+  try {
+    await auth.updateProfile({ preferences: patch })
+    ui.toast(message, 'success', 1800)
+    return true
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+    return false
+  }
+}
+
+async function chooseTheme(theme: ThemeName) {
+  if (ui.theme === theme) return
+  ui.setTheme(theme)
+  const ok = await savePreferences({ theme }, theme === 'light' ? '已切换到宣纸白主题' : '已切换到墨夜主题')
+  if (!ok) ui.syncPreferences(auth.user?.preferences)
+}
+
+async function saveAutoplay() {
+  savingAutoplay.value = true
+  try {
+    await savePreferences({ autoplayNext: autoplayNext.value }, autoplayNext.value ? '已开启自动连播下一集' : '已关闭自动连播下一集')
+  } finally {
+    savingAutoplay.value = false
+  }
+}
+
+async function saveName() {
+  const value = nameDraft.value.trim()
+  if (!value) {
+    ui.toast('昵称不能为空', 'info')
+    return
+  }
+  savingName.value = true
+  try {
+    await auth.updateProfile({ displayName: value })
+    ui.toast('昵称已更新', 'success')
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    savingName.value = false
+  }
+}
+
+async function changePassword() {
+  if (!password.current || !password.next) {
+    ui.toast('请填写当前密码与新密码', 'info')
+    return
+  }
+  if (password.next.length < 8) {
+    ui.toast('新密码至少需要 8 位', 'info')
+    return
+  }
+  if (password.next !== password.confirm) {
+    ui.toast('两次输入的新密码不一致', 'info')
+    return
+  }
+  savingPassword.value = true
+  try {
+    const res = await api('/auth/me/password', {
+      method: 'POST',
+      body: { currentPassword: password.current, newPassword: password.next },
+    })
+    if (res.accessToken) tokenStore.set(res.accessToken)
+    password.current = ''
+    password.next = ''
+    password.confirm = ''
+    ui.toast('密码已更新，其他设备上的登录已全部退出', 'success', 3200)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    savingPassword.value = false
+  }
+}
+
+async function loadKeys() {
+  try {
+    const res = await api('/auth/me/api-keys')
+    apiKeys.value = res.items || []
+  } catch {
+    /* API keys are optional */
+  }
+}
+
+async function createKey() {
+  const name = newKeyName.value.trim()
+  if (!name) {
+    ui.toast('请为密钥起一个名字', 'info')
+    return
+  }
+  creatingKey.value = true
+  try {
+    const res = await api('/auth/me/api-keys', { method: 'POST', body: { name } })
+    createdKey.value = res.key
+    copied.value = false
+    newKeyName.value = ''
+    await loadKeys()
+    ui.toast('API 密钥已创建，请立即复制保存', 'success')
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    creatingKey.value = false
+  }
+}
+
+async function copyKey() {
+  try {
+    await navigator.clipboard.writeText(createdKey.value)
+    copied.value = true
+    window.setTimeout(() => (copied.value = false), 1600)
+  } catch {
+    ui.toast('复制失败，请手动选择密钥文本复制', 'error')
+  }
+}
+
+async function deleteKey(key: any) {
+  try {
+    await api(`/auth/me/api-keys/${key.id}`, { method: 'DELETE' })
+    ui.toast('API 密钥已删除', 'success')
+    await loadKeys()
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  }
+}
+
+function fmtDate(value?: string | null): string {
+  if (!value) return '从未使用'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { hour12: false })
+}
+</script>
+
+<template>
+  <div class="container settings">
+    <header class="settings-head">
+      <p class="settings-head__eyebrow"><Palette :size="14" /> 设置</p>
+      <h1>把拾光，调成<span class="text-gradient">你喜欢的样子</span></h1>
+      <p class="settings-head__desc">主题与播放偏好会跟随你的账号同步到每一台设备；账户安全设置仅对当前账号生效。</p>
+    </header>
+
+    <!-- Appearance -->
+    <section class="set-card glass">
+      <div class="set-card__head">
+        <span class="set-card__icon"><Palette :size="19" /></span>
+        <div>
+          <h2>外观主题</h2>
+          <p>切换后会立即生效，并保存到你的账号偏好中。</p>
+        </div>
+      </div>
+      <div class="theme-options">
+        <button
+          v-for="themeOption in THEMES"
+          :key="themeOption.id"
+          class="theme-option"
+          :class="{ active: ui.theme === themeOption.id }"
+          type="button"
+          :aria-pressed="ui.theme === themeOption.id"
+          @click="chooseTheme(themeOption.id)"
+        >
+          <span class="theme-option__swatch" :class="`swatch--${themeOption.id}`">
+            <i></i><i></i><i></i>
+          </span>
+          <span class="theme-option__text">
+            <strong><component :is="themeOption.icon" :size="15" /> {{ themeOption.label }}</strong>
+            <small>{{ themeOption.desc }}</small>
+          </span>
+          <span class="theme-option__check"><Check v-if="ui.theme === themeOption.id" :size="14" :stroke-width="3" /></span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Playback -->
+    <section class="set-card glass">
+      <div class="set-card__head">
+        <span class="set-card__icon"><PlayCircle :size="19" /></span>
+        <div>
+          <h2>播放偏好</h2>
+          <p>控制剧集、综艺与短剧的连播行为。</p>
+        </div>
+      </div>
+      <div class="set-row">
+        <div>
+          <strong>自动连播下一集</strong>
+          <small>当前一集播放结束后，自动进入下一集（可在播放器里随时手动切换）。</small>
+        </div>
+        <button
+          class="switch"
+          :class="{ on: autoplayNext }"
+          type="button"
+          role="switch"
+          :aria-checked="autoplayNext"
+          :disabled="savingAutoplay"
+          @click="autoplayNext = !autoplayNext; saveAutoplay()"
+        >
+          <span></span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Account -->
+    <section class="set-card glass">
+      <div class="set-card__head">
+        <span class="set-card__icon"><UserRound :size="19" /></span>
+        <div>
+          <h2>账户资料</h2>
+          <p>昵称会显示在侧边栏、首页问候语与一起看放映厅中。</p>
+        </div>
+      </div>
+      <form class="inline-form" @submit.prevent="saveName">
+        <label class="field-input">
+          <span>昵称</span>
+          <input v-model="nameDraft" type="text" maxlength="64" placeholder="你的昵称" />
+        </label>
+        <button class="btn btn-primary" type="submit" :disabled="savingName"><Save :size="16" /> 保存昵称</button>
+      </form>
+      <p class="set-note">登录用户名：<code>@{{ auth.user?.username }}</code> · 角色：{{ auth.isAdmin ? '管理员' : '成员' }}</p>
+    </section>
+
+    <!-- Security -->
+    <section class="set-card glass">
+      <div class="set-card__head">
+        <span class="set-card__icon"><ShieldCheck :size="19" /></span>
+        <div>
+          <h2>修改密码</h2>
+          <p>修改后，其他设备上的登录会话会全部失效，仅当前设备保持登录。</p>
+        </div>
+      </div>
+      <form class="password-form" @submit.prevent="changePassword">
+        <label class="field-input">
+          <span>当前密码</span>
+          <input v-model="password.current" type="password" autocomplete="current-password" placeholder="输入当前密码" />
+        </label>
+        <label class="field-input">
+          <span>新密码</span>
+          <input v-model="password.next" type="password" autocomplete="new-password" placeholder="至少 8 位" />
+        </label>
+        <label class="field-input">
+          <span>确认新密码</span>
+          <input v-model="password.confirm" type="password" autocomplete="new-password" placeholder="再输入一次新密码" />
+        </label>
+        <button class="btn btn-primary" type="submit" :disabled="savingPassword"><ShieldCheck :size="16" /> 更新密码</button>
+      </form>
+    </section>
+
+    <!-- API keys -->
+    <section class="set-card glass">
+      <div class="set-card__head">
+        <span class="set-card__icon"><KeyRound :size="19" /></span>
+        <div>
+          <h2>个人 API 密钥</h2>
+          <p>用于脚本或第三方播放器访问拾光 API（作为 <code>Authorization: Bearer sl_…</code> 使用）。密钥只会完整显示一次。</p>
+        </div>
+      </div>
+
+      <transition name="fade">
+        <div v-if="createdKey" class="created-key">
+          <div class="created-key__text">
+            <small>请立即复制保存，关闭后将无法再次查看：</small>
+            <code class="created-key__value">{{ createdKey }}</code>
+          </div>
+          <button class="btn btn-ghost btn-sm" type="button" @click="copyKey">
+            <Check v-if="copied" :size="15" />
+            <Copy v-else :size="15" />
+            {{ copied ? '已复制' : '复制密钥' }}
+          </button>
+        </div>
+      </transition>
+
+      <form class="inline-form" @submit.prevent="createKey">
+        <label class="field-input">
+          <span>新密钥名称</span>
+          <input v-model="newKeyName" type="text" maxlength="120" placeholder="例如：客厅电视、自动化脚本" />
+        </label>
+        <button class="btn btn-ghost" type="submit" :disabled="creatingKey"><KeyRound :size="16" /> 创建密钥</button>
+      </form>
+
+      <ul v-if="apiKeys.length" class="key-list">
+        <li v-for="key in apiKeys" :key="key.id" class="key-item">
+          <span class="key-item__icon"><KeyRound :size="16" /></span>
+          <div class="key-item__text">
+            <strong class="clamp-1">{{ key.name }}</strong>
+            <small><code>{{ key.prefix }}…</code> · 创建于 {{ fmtDate(key.createdAt) }} · 最近使用：{{ fmtDate(key.lastUsedAt) }}</small>
+          </div>
+          <button class="btn-icon key-item__delete" type="button" :aria-label="`删除密钥 ${key.name}`" title="删除密钥" @click="deleteKey(key)">
+            <Trash2 :size="15" />
+          </button>
+        </li>
+      </ul>
+      <p v-else class="set-note">还没有创建任何 API 密钥。</p>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.settings {
+  padding-top: 22px;
+  padding-bottom: 44px;
+  max-width: 980px;
+}
+.settings-head__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: var(--sol-gold);
+  text-transform: uppercase;
+}
+.settings-head h1 {
+  margin-top: 10px;
+  font-size: clamp(26px, 3.2vw, 40px);
+  font-weight: 800;
+  line-height: 1.2;
+}
+.settings-head__desc {
+  margin-top: 10px;
+  max-width: 640px;
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--sol-text-2);
+}
+.set-card {
+  margin-top: 18px;
+  padding: clamp(18px, 2.2vw, 26px);
+  border-radius: 22px;
+}
+.set-card__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+}
+.set-card__icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  color: var(--sol-gold-soft);
+  background: rgba(246, 182, 75, 0.1);
+  border: 1px solid rgba(246, 182, 75, 0.22);
+}
+.set-card__head h2 {
+  font-size: 17px;
+  font-weight: 700;
+}
+.set-card__head p {
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--sol-text-3);
+}
+.set-card__head code,
+.set-note code {
+  color: var(--sol-gold-soft);
+  background: rgba(246, 182, 75, 0.1);
+}
+.set-note {
+  margin-top: 14px;
+  font-size: 12.5px;
+  color: var(--sol-text-3);
+}
+
+.theme-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+.theme-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  text-align: left;
+  background: var(--sol-surface);
+  border: 1px solid var(--sol-border);
+  transition:
+    border-color 0.2s,
+    transform 0.2s var(--sol-ease-out),
+    box-shadow 0.2s;
+}
+.theme-option:hover {
+  transform: translateY(-2px);
+  border-color: var(--sol-border-strong);
+}
+.theme-option.active {
+  border-color: rgba(246, 182, 75, 0.6);
+  box-shadow: 0 0 0 3px rgba(246, 182, 75, 0.12);
+}
+.theme-option__swatch {
+  position: relative;
+  flex-shrink: 0;
+  width: 74px;
+  height: 52px;
+  border-radius: 11px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: block;
+}
+.theme-option__swatch i {
+  position: absolute;
+  border-radius: 4px;
+}
+.swatch--dark {
+  background: linear-gradient(135deg, #10142a, #070810);
+}
+.swatch--dark i:nth-child(1) {
+  left: 8px;
+  top: 8px;
+  width: 20px;
+  height: 36px;
+  background: rgba(255, 255, 255, 0.1);
+}
+.swatch--dark i:nth-child(2) {
+  left: 34px;
+  top: 10px;
+  width: 30px;
+  height: 14px;
+  background: linear-gradient(90deg, #f6b64b, #8b6cff);
+}
+.swatch--dark i:nth-child(3) {
+  left: 34px;
+  top: 29px;
+  width: 30px;
+  height: 14px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.swatch--light {
+  background: linear-gradient(135deg, #fbf6ee, #efe6d7);
+}
+.swatch--light i:nth-child(1) {
+  left: 8px;
+  top: 8px;
+  width: 20px;
+  height: 36px;
+  background: rgba(120, 84, 40, 0.12);
+}
+.swatch--light i:nth-child(2) {
+  left: 34px;
+  top: 10px;
+  width: 30px;
+  height: 14px;
+  background: linear-gradient(90deg, #c07614, #6b4fd8);
+}
+.swatch--light i:nth-child(3) {
+  left: 34px;
+  top: 29px;
+  width: 30px;
+  height: 14px;
+  background: rgba(120, 84, 40, 0.14);
+}
+.theme-option__text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.theme-option__text strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14.5px;
+  font-weight: 700;
+}
+.theme-option__text small {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--sol-text-3);
+}
+.theme-option__check {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: #1a1206;
+  background: var(--sol-gold-grad);
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity 0.2s,
+    transform 0.25s var(--sol-ease-spring);
+}
+.theme-option.active .theme-option__check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--sol-surface);
+  border: 1px solid var(--sol-border);
+}
+.set-row strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+.set-row small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--sol-text-3);
+}
+.switch {
+  flex-shrink: 0;
+  position: relative;
+  width: 48px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--sol-surface-3);
+  border: 1px solid var(--sol-border-strong);
+  transition: background 0.25s;
+}
+.switch span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--sol-text-3);
+  transition:
+    transform 0.3s var(--sol-ease-spring),
+    background 0.25s;
+}
+.switch.on {
+  background: var(--sol-gold-grad);
+  border-color: transparent;
+}
+.switch.on span {
+  transform: translateX(20px);
+  background: #fff;
+}
+
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 18px;
+}
+.inline-form .field-input {
+  flex: 1;
+  min-width: 220px;
+}
+.field-input {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--sol-text-2);
+}
+.field-input input {
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 14px;
+  color: var(--sol-text);
+  background: var(--sol-surface);
+  border: 1px solid var(--sol-border);
+  outline: none;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s;
+}
+.field-input input:focus {
+  border-color: rgba(246, 182, 75, 0.65);
+  box-shadow: 0 0 0 4px rgba(246, 182, 75, 0.12);
+}
+.field-input input::placeholder {
+  color: var(--sol-text-3);
+}
+.password-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+  margin-top: 18px;
+}
+.password-form .btn {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.created-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(246, 182, 75, 0.1);
+  border: 1px solid rgba(246, 182, 75, 0.3);
+}
+.created-key__text {
+  flex: 1;
+  min-width: 220px;
+  display: grid;
+  gap: 4px;
+}
+.created-key__text small {
+  font-size: 12px;
+  color: var(--sol-text-2);
+}
+.created-key__value {
+  font-size: 12.5px;
+  word-break: break-all;
+  background: rgba(0, 0, 0, 0.24);
+  color: var(--sol-gold-soft);
+  padding: 6px 9px;
+  border-radius: 8px;
+  user-select: all;
+}
+.key-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+.key-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--sol-surface);
+  border: 1px solid var(--sol-border);
+}
+.key-item__icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  color: var(--sol-gold-soft);
+}
+.key-item__text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.key-item__text strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.key-item__text small {
+  font-size: 11.5px;
+  color: var(--sol-text-3);
+}
+.key-item__text code {
+  background: var(--sol-surface-2);
+  color: var(--sol-text-2);
+}
+.key-item__delete {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+.key-item__delete:hover {
+  color: var(--sol-danger);
+  border-color: rgba(242, 109, 109, 0.4);
+}
+@media (max-width: 720px) {
+  .theme-options {
+    grid-template-columns: 1fr;
+  }
+  .password-form {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

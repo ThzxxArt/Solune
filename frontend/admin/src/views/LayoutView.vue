@@ -4,12 +4,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { NButton, NPopconfirm, NTooltip } from 'naive-ui'
 import {
   ExternalLink,
+  Film,
   LayoutDashboard,
   Library,
   ListChecks,
   ListTodo,
   LogOut,
-  Plug,
   Puzzle,
   Settings2,
   Sparkles,
@@ -30,6 +30,7 @@ const collapsed = ref(false)
 const NAV: { to: string; label: string; icon: Component; name: string; badge?: 'review' | 'jobs' }[] = [
   { to: '/', label: '总览', icon: LayoutDashboard, name: 'dashboard' },
   { to: '/libraries', label: '媒体库', icon: Library, name: 'libraries' },
+  { to: '/items', label: '内容', icon: Film, name: 'items' },
   { to: '/review', label: '待确认', icon: ListChecks, name: 'review', badge: 'review' },
   { to: '/users', label: '用户', icon: Users, name: 'users' },
   { to: '/plugins', label: '插件中心', icon: Puzzle, name: 'plugins' },

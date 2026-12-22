@@ -5,7 +5,10 @@
   "description": "Solune (拾光) frontends — user web app & admin console",
   "packageManager": "pnpm@10.0.0",
   "pnpm": {
-    "onlyBuiltDependencies": ["esbuild", "vue-demi"]
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "vue-demi"
+    ]
   },
   "scripts": {
     "dev:web": "pnpm --filter @solune/web dev",
@@ -13,6 +16,13 @@
     "build": "pnpm --filter @solune/web build && pnpm --filter @solune/admin build",
     "build:web": "pnpm --filter @solune/web build",
     "build:admin": "pnpm --filter @solune/admin build",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test:coverage"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "^3.0.5",
+    "@vue/test-utils": "^2.4.6",
+    "jsdom": "^26.0.0",
+    "vitest": "^3.0.5"
   }
 }

@@ -342,6 +342,21 @@ class CollectionItem(Base):
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class IntroMark(Base):
+    """Per-user intro/outro timestamps for a series (episodes inherit) or a single item."""
+
+    __tablename__ = "intro_marks"
+    __table_args__ = (UniqueConstraint("user_id", "item_id", "kind", name="uq_intro_mark"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    item_id: Mapped[str] = mapped_column(ForeignKey("media_items.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    start_ms: Mapped[int] = mapped_column(Integer, default=0)
+    end_ms: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 # --------------------------------------------------------------------------- #
 # Plugins, jobs, ops
 # --------------------------------------------------------------------------- #

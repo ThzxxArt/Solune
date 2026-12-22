@@ -28,9 +28,9 @@
 | 400 | `invalid_password` |
 | 401 | `unauthorized`、`invalid_credentials`、`invalid_refresh_token` |
 | 403 | `forbidden`、`account_disabled` |
-| 404 | `not_found`、`library_not_found`、`file_missing`、`session_not_found` |
+| 404 | `not_found`、`library_not_found`、`collection_not_found`、`file_missing`、`room_not_found`、`session_not_found` |
 | 409 | `already_initialized`、`username_taken`、`not_cancellable` |
-| 422 | `validation_error`、`unknown_kind`、`invalid_path`、`not_playable`、`last_admin`、`cannot_disable_self` |
+| 422 | `validation_error`、`unknown_kind`、`invalid_path`、`invalid_kind`、`invalid_mark`、`invalid_name`、`not_playable`、`last_admin`、`cannot_disable_self` |
 
 ## 2. 认证与个人
 
@@ -42,7 +42,7 @@
 | POST | `/auth/refresh` | 刷新令牌 | 轮换刷新令牌并返回新令牌对 |
 | POST | `/auth/logout` | 任意 | 撤销刷新令牌并清除 Cookie |
 | GET | `/auth/me` | 登录 | `{ user, permissions: { isAdmin }, server }` |
-| PATCH | `/auth/me` | 登录 | 修改 `displayName`、合并 `preferences` |
+| PATCH | `/auth/me` | 登录 | 修改 `displayName`、合并 `preferences`（如 `theme: "dark" \| "light"`、`autoplayNext: true \| false`） |
 | POST | `/auth/me/password` | 登录 | `{ currentPassword, newPassword }` → 撤销旧会话并返回新令牌 |
 | GET / POST | `/auth/me/api-keys` | 登录 | 列出 / 创建个人 API Key（密钥仅创建时返回一次） |
 | DELETE | `/auth/me/api-keys/{id}` | 登录 | 删除 API Key |
@@ -65,6 +65,28 @@
 `Item` 关键字段：`id, kind, title, originalTitle, year, poster, backdrop, rating, ratings, genres, tags, overview, durationMs, libraryId, seriesId, parentId, seasonNumber, episodeNumber, airDate, extra, status, progress, favorite, playable, files, cast, children, childrenTotal, library, series, season`。
 
 `poster` / `backdrop` 是内容哈希，拼接 `/api/v1/media/images/{hash}?size=sm|md|lg|orig&token=…` 获取；图片条目的 `poster` 形如 `file:<fileId>`，对应 `/api/v1/media/photos/{fileId}?size=…&token=…`。
+
+### 3.1 片单 / 合集（`/me/collections`，登录用户）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/me/collections?itemId=` | 我的片单列表（含条目摘要、封面、`itemCount`；传 `itemId` 时每个片单带 `contains` 布尔值） |
+| POST | `/me/collections` | 新建片单 `{ name, description?, isPublic? }` → `{ collection }` |
+| GET | `/me/collections/{id}` | 片单详情（只能访问自己的片单） |
+| PATCH | `/me/collections/{id}` | 修改 `name` / `description` / `isPublic` |
+| DELETE | `/me/collections/{id}` | 删除片单（不会删除作品本身） |
+| POST | `/me/collections/{id}/items` | 加入条目 `{ itemId }`（重复加入幂等，按位置排序） |
+| DELETE | `/me/collections/{id}/items/{itemId}` | 从片单移除条目 |
+
+### 3.2 跳过片头片尾（`/items/{id}/skip-marks`，按用户存储）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/items/{id}/skip-marks` | `{ targetId, intro: { startMs, endMs } \| null, outro: … \| null }` |
+| PUT | `/items/{id}/skip-marks/{intro\|outro}` | `{ startMs, endMs }`（`endMs > startMs`；upsert） |
+| DELETE | `/items/{id}/skip-marks/{intro\|outro}` | 清除该标记 |
+
+剧集（`*.episode`）的标记统一归属到所属剧集（`targetId` 为剧集 ID），因此同剧所有剧集自动继承；电影、短视频、综艺等条目按自身存储。
 
 ## 4. 搜索
 
@@ -129,9 +151,10 @@
 |---|---|---|
 | 容器、视频编码、音频编码均被客户端支持且分辨率不超限 | `direct` | 直链 `GET /media/files/{id}/stream?token=…`（HTTP Range） |
 | 视频编码兼容但容器或音频不兼容 | `remux` | ffmpeg `-c:v copy`（音频不兼容时 `-c:a aac`）输出 fMP4 HLS |
-| 视频编码不兼容或分辨率超限 | `transcode` | libx264 + AAC 输出 fMP4 HLS，按档位限高限码率 |
+| 视频编码不兼容或分辨率超限 | `transcode` | 优先使用探测到的硬件编码器（NVENC / QSV / AMF / VideoToolbox），失败或不可用时自动回退 `libx264` + AAC，输出 fMP4 HLS 并按档位限高限码率 |
 
 - 转码档位：内置 `auto` / `1080p` / `720p` / `480p`，插件可通过 `transcode.profile` 覆盖或新增；`preferences.quality` 指定档位（`auto` 会结合带宽估算与源分辨率选择）。
+- 硬件加速：启动时执行 `detect_hardware` 探测可用编码器；`GET /admin/system` 与 `/admin/overview` 的 `hardware` 字段返回 `{ encoder, name, acceleration, hardware, availableEncoders }`。
 - 转码/重封装会话在空闲 `transcode_idle_seconds`（默认 60 秒）后自动回收，目录为 `<data_dir>/transcodes/{playbackId}`。
 - 直链 URL 中的 `token` 是当前登录凭据；HLS 清单内的分片 URI 为相对路径，自动继承路径中的会话 token。
 
@@ -163,6 +186,29 @@
 3. 服务端推送：`{ "type": "event", "event": "job.updated", "payload": {…} }`。
 
 转发的事件：`job.updated`、`library.scanned`、`item.imported`、`item.metadata.updated`、`playback.started`、`playback.stopped`、`playback.sync`。客户端可发送 `ping` 收到 `{"type":"pong"}`。
+
+### 7.1 一起看 Watch Party
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/party` | 创建放映厅 `{ itemId }` → `{ room }`（含 `roomId`、`hostId`、`itemId`、`members`、`chats`） |
+| GET | `/party/{roomId}` | 查询房间快照（房间不存在 → 404 `room_not_found`） |
+| WS | `/party/{roomId}/ws?ticket=<ticket>` | 加入房间；ticket 通过 `POST /ws/ticket` 获取，一次性 60 秒有效 |
+
+WebSocket 消息（JSON 文本帧）：
+
+| 方向 | 消息 | 说明 |
+|---|---|---|
+| 客户端 → 服务端 | `{ "type": "control", "action": "play"\|"pause"\|"seek", "positionMs": 12345 }` | 仅房主有效；其他成员发送会收到 `error`（`code: "not_host"`） |
+| 客户端 → 服务端 | `{ "type": "chat", "text": "…" }` | 发送聊天消息（最长 300 字） |
+| 客户端 → 服务端 | `{ "type": "sync_request" }` / `{ "type": "ping" }` | 请求当前同步状态 / 心跳 |
+| 服务端 → 客户端 | `{ "type": "state", roomId, itemId, hostId, members, chats, positionMs, paused, at }` | 加入房间后的完整快照 |
+| 服务端 → 客户端 | `{ "type": "sync", roomId, itemId, hostId, positionMs, paused, at, by? }` | 房主播放 / 暂停 / 跳转时广播（`at` 为毫秒时间戳，客户端据此外推进度）；`sync_request` 的响应 |
+| 服务端 → 客户端 | `{ "type": "members", hostId, members }` | 成员加入 / 离开 |
+| 服务端 → 客户端 | `{ "type": "chat", userId, name, text, at? }` | 聊天消息广播 |
+| 服务端 → 客户端 | `{ "type": "error", code, message }` | 错误（如 `invalid_action` / `not_host`） |
+
+房主断开或离开后放映厅结束；前端在 `?party=<roomId>` 参数下自动调用 `sync_request` 并跟随房主同步播放、暂停与进度。
 
 ## 8. 插件与前端扩展
 
@@ -196,7 +242,7 @@
 | GET | `/admin/jobs` | 任务列表：`status`、`type`、分页 |
 | GET | `/admin/jobs/{id}` | 单个任务 |
 | POST | `/admin/jobs/{id}/cancel` / `retry` | 取消 / 重新排队（`failed`、`cancelled` 可重试） |
-| GET | `/admin/system` | 版本、Python、ffmpeg 可用性、数据目录、缓存大小、扩展点列表、任务类型 |
+| GET | `/admin/system` | 版本、Python、ffmpeg 可用性、硬件编码器 `hardware`、数据目录、缓存大小、扩展点列表、任务类型 |
 | GET | `/admin/audit-logs` | 审计日志（分页） |
 
 管理写操作会记录到 `audit_logs`（`auth.login`、`library.create/update/delete/scan`、`item.match/ignore/enrich/update`、`user.*`、`plugin.*`、`job.cancel/retry`）。

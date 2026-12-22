@@ -1,0 +1,551 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '@/lib/api'
+import { usePlayerStore, type Track } from '@/stores/player'
+import { useUiStore } from '@/stores/ui'
+import { freshPinia } from '../helpers'
+
+vi.mock('@/lib/api', () => ({
+  api: vi.fn(),
+}))
+
+const mockedApi = vi.mocked(api)
+
+class MockAudio extends EventTarget {
+  static instances: MockAudio[] = []
+  preload = ''
+  volume = 1
+  muted = false
+  paused = true
+  ended = false
+  duration = 0
+  currentTime = 0
+  src = ''
+  play = vi.fn(async () => {
+    this.paused = false
+    this.dispatchEvent(new Event('play'))
+  })
+  pause = vi.fn(() => {
+    this.paused = true
+    this.dispatchEvent(new Event('pause'))
+  })
+  load = vi.fn()
+  constructor() {
+    super()
+    MockAudio.instances.push(this)
+  }
+  getAttribute(name: string) {
+    return name === 'src' ? this.src || null : null
+  }
+  removeAttribute(name: string) {
+    if (name === 'src') this.src = ''
+  }
+  emit(type: string) {
+    this.dispatchEvent(new Event(type))
+  }
+}
+
+let pinia: ReturnType<typeof freshPinia>
+let apiCalls: Array<{ path: string; options: any }>
+
+async function flushAsync() {
+  for (let i = 0; i < 8; i++) await Promise.resolve()
+}
+
+const t1: Track = { id: 't1', title: 'Track One', artist: 'Artist A', album: 'Album', durationMs: 120_000 }
+const t2: Track = { id: 't2', title: 'Track Two', durationMs: 180_000 }
+const t3: Track = { id: 't3', title: 'Track Three' }
+
+beforeEach(() => {
+  pinia = freshPinia()
+  MockAudio.instances = []
+  vi.stubGlobal('Audio', MockAudio)
+  vi.useFakeTimers()
+  mockedApi.mockReset()
+  apiCalls = []
+  mockedApi.mockImplementation(async (path: string, options?: any) => {
+    apiCalls.push({ path, options })
+    if (path === '/playback/decide') {
+      const itemId = options?.body?.itemId
+      return { url: `https://media.test/${itemId}.mp3`, playbackId: `pb-${itemId}` }
+    }
+    return {}
+  })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+function lastAudio() {
+  return MockAudio.instances[MockAudio.instances.length - 1]
+}
+
+describe('usePlayerStore', () => {
+  it('initializes with defaults and ensures a single audio element', () => {
+    const player = usePlayerStore(pinia)
+    expect(player.queue).toEqual([])
+    expect(player.index).toBe(-1)
+    expect(player.playing).toBe(false)
+    expect(player.loading).toBe(false)
+    expect(player.currentTime).toBe(0)
+    expect(player.duration).toBe(0)
+    expect(player.volume).toBe(0.8)
+    expect(player.muted).toBe(false)
+    expect(player.expanded).toBe(false)
+    expect(player.repeat).toBe('all')
+    expect(player.shuffle).toBe(false)
+    expect(player.current).toBeNull()
+    expect(player.progress).toBe(0)
+
+    player.init()
+    player.init()
+    expect(MockAudio.instances).toHaveLength(1)
+    expect(lastAudio().preload).toBe('auto')
+    expect(lastAudio().volume).toBe(0.8)
+  })
+
+  it('plays a queue, syncs media events and reports progress on intervals', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1, t2], 0)
+    const audio = lastAudio()
+    expect(player.queue.map((t) => t.id)).toEqual(['t1', 't2'])
+    expect(player.index).toBe(0)
+    expect(player.current?.id).toBe('t1')
+    expect(player.playing).toBe(true)
+    expect(player.loading).toBe(false)
+    expect(audio.src).toBe('https://media.test/t1.mp3')
+    expect(audio.load).toHaveBeenCalled()
+    expect(audio.play).toHaveBeenCalled()
+    const decideCall = apiCalls.find((c) => c.path === '/playback/decide')!
+    expect(decideCall.options.method).toBe('POST')
+    expect(decideCall.options.body.itemId).toBe('t1')
+    expect(decideCall.options.body.capabilities.hls).toBe(true)
+    expect(decideCall.options.body.preferences).toEqual({})
+
+    audio.currentTime = 12.5
+    audio.emit('timeupdate')
+    expect(player.currentTime).toBe(12.5)
+    audio.duration = 100
+    audio.emit('durationchange')
+    expect(player.duration).toBe(100)
+    expect(player.progress).toBeCloseTo(0.125)
+    audio.duration = 120
+    audio.emit('loadedmetadata')
+    expect(player.duration).toBe(120)
+    // non-positive durations are ignored
+    audio.duration = 0
+    audio.emit('loadedmetadata')
+    expect(player.duration).toBe(120)
+
+    // interval reporting every 10s
+    apiCalls.length = 0
+    vi.advanceTimersByTime(10_000)
+    await Promise.resolve()
+    expect(apiCalls.some((c) => c.path === '/playback/progress')).toBe(true)
+
+    // pause reports progress and stops playing
+    audio.currentTime = 2
+    audio.paused = true
+    audio.emit('pause')
+    await Promise.resolve()
+    expect(player.playing).toBe(false)
+    const progressCall = apiCalls.filter((c) => c.path === '/playback/progress').pop()!
+    expect(progressCall.options.body).toMatchObject({
+      itemId: 't1',
+      positionMs: 2000,
+      durationMs: 120000,
+      finished: false,
+    })
+
+    // paused while ended is ignored
+    audio.ended = true
+    audio.emit('pause')
+    expect(player.playing).toBe(false)
+  })
+
+  it('skips progress reports for short positions and swallows progress errors', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1], 0)
+    const audio = lastAudio()
+    audio.currentTime = 0.4
+    audio.emit('pause')
+    await Promise.resolve()
+    expect(apiCalls.filter((c) => c.path === '/playback/progress')).toHaveLength(0)
+
+    // progress error is best-effort
+    mockedApi.mockImplementationOnce(async (path: string, options?: any) => {
+      apiCalls.push({ path, options })
+      throw new Error('offline')
+    })
+    audio.currentTime = 5
+    audio.emit('timeupdate')
+    audio.emit('pause')
+    await flushAsync()
+    expect(apiCalls.some((c) => c.path === '/playback/progress')).toBe(true)
+  })
+
+  it('reports progress with duration from store when audio duration is not finite', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1], 0)
+    const audio = lastAudio()
+    audio.duration = Number.NaN
+    audio.currentTime = 3
+    audio.emit('pause')
+    await Promise.resolve()
+    const call = apiCalls.filter((c) => c.path === '/playback/progress').pop()!
+    expect(call.options.body.durationMs).toBe(120000)
+  })
+
+  it('handles audio error events with and without a source', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1], 0)
+    const audio = lastAudio()
+    player.loading = true
+    audio.emit('error')
+    expect(player.playing).toBe(false)
+    expect(player.loading).toBe(false)
+
+    // no src: error is ignored
+    player.playing = true
+    audio.removeAttribute('src')
+    audio.emit('error')
+    expect(player.playing).toBe(true)
+  })
+
+  it('returns early for empty queues and toggles the existing queue', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([], 0)
+    expect(MockAudio.instances).toHaveLength(0)
+
+    await player.playQueue([t1, t2], 0)
+    const audio = lastAudio()
+    audio.paused = false
+    await player.playQueue([t1, t2], 0)
+    expect(audio.pause).toHaveBeenCalled()
+
+    audio.paused = true
+    await player.playQueue([t1, t2], 0)
+    expect(audio.play).toHaveBeenCalledTimes(2)
+
+    // same queue, different index starts that track
+    await player.playQueue([t1, t2], 1)
+    expect(player.index).toBe(1)
+    expect(player.current?.id).toBe('t2')
+  })
+
+  it('replaces a different queue, reports old progress, and clamps start index', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1], 0)
+    const audio = lastAudio()
+    audio.currentTime = 4
+    apiCalls.length = 0
+    await player.playQueue([t2, t3], 99)
+    await Promise.resolve()
+    expect(apiCalls.some((c) => c.path === '/playback/progress')).toBe(true)
+    expect(player.index).toBe(1)
+    expect(player.current?.id).toBe('t3')
+    expect(player.queue.map((t) => t.id)).toEqual(['t2', 't3'])
+  })
+
+  it('ignores stale decide responses when the index changed meanwhile', async () => {
+    const player = usePlayerStore(pinia)
+    let resolveDecide!: (value: any) => void
+    mockedApi.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDecide = resolve
+        }),
+    )
+    const pending = player.playQueue([t1], 0)
+    await Promise.resolve()
+    player.index = 5
+    resolveDecide({ url: 'https://media.test/stale.mp3', playbackId: null })
+    await pending
+    expect(lastAudio().src).toBe('')
+    expect(player.loading).toBe(false)
+  })
+
+  it('toasts errors from decide and autoplay failures', async () => {
+    const player = usePlayerStore(pinia)
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    mockedApi.mockRejectedValueOnce(new Error('decide failed'))
+    await player.playQueue([t1], 0)
+    expect(toastSpy).toHaveBeenCalledWith('decide failed', 'error')
+    expect(player.playing).toBe(false)
+    expect(player.loading).toBe(false)
+
+    mockedApi.mockRejectedValueOnce('nope')
+    await player.playQueue([t1], 0)
+    expect(toastSpy).toHaveBeenCalledWith('无法播放这首歌', 'error')
+
+    mockedApi.mockImplementation(async (path: string, options?: any) => {
+      apiCalls.push({ path, options })
+      if (path === '/playback/decide') return { url: 'https://media.test/x.mp3', playbackId: 'pb-x' }
+      return {}
+    })
+    await player.playQueue([t2], 0)
+    const audio = lastAudio()
+    audio.play.mockRejectedValueOnce(new Error('autoplay blocked'))
+    await player.playQueue([t3], 0)
+    expect(toastSpy).toHaveBeenCalledWith('autoplay blocked', 'error')
+    expect(player.loading).toBe(false)
+  })
+
+  it('handles ended with repeat all, one and off', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1, t2], 0)
+    const audio = lastAudio()
+    audio.currentTime = 1
+    apiCalls.length = 0
+    audio.ended = true
+    audio.emit('ended')
+    await flushAsync()
+    expect(apiCalls.some((c) => c.path === '/playback/progress' && c.options.body.finished === true)).toBe(true)
+    expect(player.index).toBe(1)
+
+    // repeat one restarts the same track
+    player.repeat = 'one'
+    const second = lastAudio()
+    second.currentTime = 30
+    second.ended = true
+    second.paused = true
+    const playCalls = second.play.mock.calls.length
+    second.emit('ended')
+    await flushAsync()
+    expect(second.currentTime).toBe(0)
+    expect(second.play.mock.calls.length).toBe(playCalls + 1)
+
+    // repeat off at end stops
+    player.repeat = 'off'
+    const third = lastAudio()
+    third.ended = true
+    third.emit('ended')
+    await flushAsync()
+    expect(player.playing).toBe(false)
+    expect(player.currentTime).toBe(0)
+  })
+
+  it('picks shuffle tracks and handles a single-track shuffle queue', async () => {
+    const player = usePlayerStore(pinia)
+    player.shuffle = true
+    await player.playQueue([t1], 0)
+    const audio = lastAudio()
+    audio.ended = true
+    audio.emit('ended')
+    await Promise.resolve()
+    await Promise.resolve()
+    // single-track shuffle picks index 0 again
+    expect(player.index).toBe(0)
+
+    player.shuffle = true
+    await player.playQueue([t1, t2], 0)
+    const audio2 = lastAudio()
+    vi.spyOn(Math, 'random').mockReturnValue(0.9)
+    audio2.ended = true
+    audio2.emit('ended')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(player.index).toBe(1)
+    expect(player.current?.id).toBe('t2')
+  })
+
+  it('handles ended without a queue', async () => {
+    const player = usePlayerStore(pinia)
+    player.init()
+    const audio = lastAudio()
+    audio.ended = true
+    audio.emit('ended')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(player.playing).toBe(false)
+  })
+
+  it('playSingle toggles current, reuses existing entries and appends new ones', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1, t2], 1)
+    const audio = lastAudio()
+    audio.paused = false
+    await player.playSingle(t1)
+    expect(player.index).toBe(0)
+    expect(player.queue.map((t) => t.id)).toEqual(['t1', 't2'])
+
+    // playing current again toggles pause
+    audio.paused = false
+    await player.playSingle(t1)
+    expect(audio.pause).toHaveBeenCalled()
+
+    // new track gets appended
+    audio.paused = true
+    await player.playSingle(t3)
+    expect(player.queue.map((t) => t.id)).toEqual(['t1', 't2', 't3'])
+    expect(player.index).toBe(2)
+  })
+
+  it('toggle handles no track, missing source and play/pause', async () => {
+    const player = usePlayerStore(pinia)
+    player.toggle()
+    expect(MockAudio.instances).toHaveLength(0)
+
+    player.queue = [t1]
+    player.index = 0
+    player.toggle()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(lastAudio().src).toBe('https://media.test/t1.mp3')
+
+    const audio = lastAudio()
+    audio.paused = false
+    player.toggle()
+    expect(audio.pause).toHaveBeenCalled()
+    audio.paused = true
+    player.toggle()
+    await Promise.resolve()
+    expect(audio.play).toHaveBeenCalled()
+  })
+
+  it('navigates next/prev with wrap, restart threshold and empty queue', async () => {
+    const player = usePlayerStore(pinia)
+    await player.prev()
+    expect(MockAudio.instances).toHaveLength(1)
+    await player.next()
+    expect(player.index).toBe(-1)
+
+    await player.playQueue([t1, t2], 0)
+    const audio = lastAudio()
+
+    audio.currentTime = 5
+    await player.prev()
+    expect(audio.currentTime).toBe(0)
+
+    audio.currentTime = 0
+    await player.prev()
+    expect(player.index).toBe(1)
+
+    await player.next()
+    // end of queue with repeat all wraps to 0
+    expect(player.index).toBe(0)
+
+    player.repeat = 'off'
+    player.index = 1
+    await player.next()
+    // manual next wraps to the start even with repeat off
+    expect(player.index).toBe(0)
+  })
+
+  it('seekRatio validates source and duration and clamps', async () => {
+    const player = usePlayerStore(pinia)
+    player.seekRatio(0.5)
+    expect(lastAudio().currentTime).toBe(0)
+
+    await player.playQueue([t1], 0)
+    const audio = lastAudio()
+    audio.duration = 0
+    player.seekRatio(0.5)
+    expect(audio.currentTime).toBe(0)
+
+    audio.duration = 100
+    player.seekRatio(2)
+    expect(audio.currentTime).toBe(100)
+    expect(player.currentTime).toBe(100)
+    player.seekRatio(-1)
+    expect(audio.currentTime).toBe(0)
+    player.seekRatio(0.25)
+    expect(audio.currentTime).toBe(25)
+  })
+
+  it('clamps volume, unmutes when raising volume, toggles mute/shuffle/repeat', () => {
+    const player = usePlayerStore(pinia)
+    const audio = lastAudioOrInit(player)
+    player.setVolume(2)
+    expect(player.volume).toBe(1)
+    expect(audio.volume).toBe(1)
+    player.setVolume(-1)
+    expect(player.volume).toBe(0)
+    expect(audio.volume).toBe(0)
+
+    player.toggleMute()
+    expect(player.muted).toBe(true)
+    expect(audio.muted).toBe(true)
+    player.setVolume(0)
+    expect(player.muted).toBe(true)
+    player.setVolume(0.5)
+    expect(player.muted).toBe(false)
+    expect(audio.muted).toBe(false)
+    player.toggleMute()
+    expect(player.muted).toBe(true)
+    player.toggleMute()
+    expect(player.muted).toBe(false)
+
+    player.toggleShuffle()
+    expect(player.shuffle).toBe(true)
+    player.toggleShuffle()
+    expect(player.shuffle).toBe(false)
+
+    player.cycleRepeat()
+    expect(player.repeat).toBe('one')
+    player.cycleRepeat()
+    expect(player.repeat).toBe('off')
+    player.cycleRepeat()
+    expect(player.repeat).toBe('all')
+  })
+
+  it('close stops playback, reports progress and clears state', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1, t2], 0)
+    const audio = lastAudio()
+    audio.currentTime = 3
+    player.expanded = true
+    apiCalls.length = 0
+    await player.close()
+    await Promise.resolve()
+    expect(apiCalls.some((c) => c.path === '/playback/progress')).toBe(true)
+    expect(apiCalls.some((c) => c.path === '/playback/sessions/pb-t1/stop' && c.options.method === 'POST')).toBe(true)
+    expect(audio.pause).toHaveBeenCalled()
+    expect(audio.src).toBe('')
+    expect(audio.load).toHaveBeenCalled()
+    expect(player.queue).toEqual([])
+    expect(player.index).toBe(-1)
+    expect(player.currentTime).toBe(0)
+    expect(player.duration).toBe(0)
+    expect(player.expanded).toBe(false)
+    expect(player.playing).toBe(false)
+  })
+
+  it('close skips stop call when there is no playbackId', async () => {
+    mockedApi.mockImplementation(async (path: string) => {
+      if (path === '/playback/decide') return { url: 'https://media.test/x.mp3', playbackId: null }
+      return {}
+    })
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1], 0)
+    apiCalls.length = 0
+    await player.close()
+    await Promise.resolve()
+    expect(apiCalls.some((c) => c.path.includes('/stop'))).toBe(false)
+  })
+
+  it('tolerates missing token/duration combinations in progress', async () => {
+    const player = usePlayerStore(pinia)
+    mockedApi.mockImplementation(async (path: string, options?: any) => {
+      apiCalls.push({ path, options })
+      if (path === '/playback/decide') return { url: 'https://media.test/x.mp3', playbackId: 'pb' }
+      return {}
+    })
+    await player.playQueue([t1], 0)
+    const audio = lastAudio()
+    audio.currentTime = 0
+    audio.emit('ended')
+    await flushAsync()
+    // finished report with zero position is still sent
+    const prog = apiCalls.filter((c) => c.path === '/playback/progress')
+    expect(prog.some((c) => c.options.body.finished === true)).toBe(true)
+  })
+})
+
+function lastAudioOrInit(player: ReturnType<typeof usePlayerStore>) {
+  player.init()
+  return lastAudio()
+}

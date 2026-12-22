@@ -7,9 +7,11 @@ import {
   Heart,
   History,
   LogOut,
+  ListVideo,
   Play,
   Settings2,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   UserPen,
 } from 'lucide-vue-next'
@@ -149,6 +151,8 @@ async function logout() {
         <div><strong>{{ favoritesTotal }}</strong><span>收藏</span></div>
       </div>
       <div class="profile__actions">
+        <router-link class="btn btn-ghost btn-sm" to="/collections"><ListVideo :size="15" /> 我的片单</router-link>
+        <router-link class="btn btn-ghost btn-sm" to="/settings"><SlidersHorizontal :size="15" /> 设置</router-link>
         <a v-if="auth.isAdmin" class="btn btn-ghost btn-sm" href="/admin/"><Settings2 :size="15" /> 管理后台</a>
         <button class="btn btn-ghost btn-sm" type="button" @click="logout"><LogOut :size="15" /> 退出登录</button>
       </div>

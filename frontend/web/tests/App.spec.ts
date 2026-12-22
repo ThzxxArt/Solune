@@ -1,0 +1,79 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import App from '@/App.vue'
+import { loadUiPlugins } from '@/lib/plugins'
+import { useAuthStore } from '@/stores/auth'
+import { freshPinia } from './helpers'
+
+vi.mock('@/lib/plugins', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/plugins')>()
+  return { ...actual, loadUiPlugins: vi.fn() }
+})
+
+const mockedLoadPlugins = vi.mocked(loadUiPlugins)
+
+const BareView = defineComponent({ render: () => h('div', { class: 'bare-view' }, 'bare') })
+const WrappedView = defineComponent({ render: () => h('div', { class: 'wrapped-view' }, 'wrapped') })
+const ShellStub = defineComponent({
+  name: 'AppShellStub',
+  setup(_, { slots }) {
+    return () => h('div', { class: 'shell-stub' }, slots.default?.())
+  },
+})
+
+let pinia: ReturnType<typeof freshPinia>
+
+async function makeRouter(path: string) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/bare', name: 'bare', meta: { bare: true }, component: BareView },
+      { path: '/wrapped', name: 'wrapped', component: WrappedView },
+      { path: '/:pathMatch(.*)*', redirect: '/wrapped' },
+    ],
+  })
+  await router.push(path)
+  await router.isReady()
+  return router
+}
+
+beforeEach(() => {
+  pinia = freshPinia()
+  mockedLoadPlugins.mockReset().mockResolvedValue(undefined)
+})
+
+describe('App', () => {
+  it('renders the bare layout for routes with meta.bare and skips plugin loading when logged out', async () => {
+    const router = await makeRouter('/bare')
+    const auth = useAuthStore(pinia)
+    auth.user = null
+    const wrapper = mount(App, {
+      global: { plugins: [pinia, router], stubs: { AppShell: ShellStub } },
+    })
+    await flushPromises()
+    expect(wrapper.find('.bare-view').exists()).toBe(true)
+    expect(wrapper.find('.shell-stub').exists()).toBe(false)
+    expect(wrapper.find('.aurora-bg').exists()).toBe(true)
+    expect(mockedLoadPlugins).not.toHaveBeenCalled()
+  })
+
+  it('renders the shell layout, loads plugins for signed-in users and reacts to route changes', async () => {
+    const router = await makeRouter('/wrapped')
+    const auth = useAuthStore(pinia)
+    auth.user = { id: 'u1', username: 'admin', displayName: 'Admin', role: 'admin' }
+    const wrapper = mount(App, {
+      global: { plugins: [pinia, router], stubs: { AppShell: ShellStub } },
+    })
+    await flushPromises()
+    expect(wrapper.find('.shell-stub .wrapped-view').exists()).toBe(true)
+    expect(wrapper.find('.bare-view').exists()).toBe(false)
+    expect(mockedLoadPlugins).toHaveBeenCalledTimes(1)
+
+    await router.push('/bare')
+    await flushPromises()
+    expect(wrapper.find('.bare-view').exists()).toBe(true)
+    expect(wrapper.find('.shell-stub').exists()).toBe(false)
+  })
+})

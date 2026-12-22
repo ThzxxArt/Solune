@@ -7,12 +7,14 @@ import {
   House,
   Image as ImageIcon,
   LayoutGrid,
+  ListVideo,
   LogOut,
   Mic,
   Music,
   PlaySquare,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Tv,
   User as UserIcon,
@@ -154,6 +156,14 @@ async function logout() {
         <router-link to="/me" class="side-link" :class="{ active: route.name === 'me' }">
           <UserIcon :size="18" />
           <span>播放记录与收藏</span>
+        </router-link>
+        <router-link to="/collections" class="side-link" :class="{ active: route.name === 'collections' || route.name === 'collection' }">
+          <ListVideo :size="18" />
+          <span>我的片单</span>
+        </router-link>
+        <router-link to="/settings" class="side-link" :class="{ active: route.name === 'settings' }">
+          <SlidersHorizontal :size="18" />
+          <span>设置</span>
         </router-link>
         <a v-if="auth.isAdmin" href="/admin/" class="side-link">
           <ShieldCheck :size="18" />

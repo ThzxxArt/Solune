@@ -132,6 +132,8 @@ class GuardedHttp:
 
     def is_allowed(self, url: str) -> bool:
         host = (urlparse(str(url)).hostname or "").lower().rstrip(".")
+        if not host:
+            return False
         for pattern in self._allowed:
             if pattern == "*":
                 return True

@@ -43,6 +43,32 @@ logger = structlog.get_logger("solune.scanner")
 AUDIO_EXTS = {"mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "wma", "ape", "alac"}
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "heic", "heif", "avif"}
 SUB_EXTS = {"srt", "ass", "ssa", "vtt"}
+
+
+def subtitle_matches_stem(stem: str, sibling_stem: str) -> bool:
+    """Whether an external subtitle belongs to the video identified by ``stem``.
+
+    Accepts both ``movie.1080p.mkv`` + ``movie.1080p.zh-Hans.srt`` and the common
+    ``Show.S01E02.1080p.mkv`` + ``Show.S01E02.zh-Hans.srt`` layouts.
+    """
+
+    if sibling_stem == stem or sibling_stem.startswith(stem + "."):
+        return True
+    marker = re.search(r"(?i)s(\d{1,2})e(\d{1,3})", stem)
+    if marker is None:
+        return False
+    prefix = stem[: marker.start()].rstrip(" ._-").lower()
+    sibling = re.search(r"(?i)s(\d{1,2})e(\d{1,3})", sibling_stem)
+    if sibling is None:
+        return False
+    sibling_prefix = sibling_stem[: sibling.start()].rstrip(" ._-").lower()
+    return (
+        prefix == sibling_prefix
+        and int(sibling.group(1)) == int(marker.group(1))
+        and int(sibling.group(2)) == int(marker.group(2))
+    )
+
+
 _GENERIC_STEMS = re.compile(r"(?i)^(movie|video|index|main|film|\d{1,3}|正片|电影|sample)$")
 
 
@@ -877,7 +903,7 @@ class Scanner:
             if ext not in SUB_EXTS:
                 continue
             sib_stem = sibling.stem
-            if not (sib_stem == stem or sib_stem.startswith(stem + ".")):
+            if not subtitle_matches_stem(stem, sib_stem):
                 continue
             rel = f"{rel_dir}/{sibling.name}" if rel_dir else sibling.name
             label = sib_stem[len(stem) :]
@@ -889,7 +915,7 @@ class Scanner:
                     kind="subtitle",
                     codec=ext,
                     language=language,
-                    title=sibling.name,
+                    title=None,
                     is_external=True,
                     path=f"{entry.root_path.rstrip('/')}/{rel}",
                     format=ext,

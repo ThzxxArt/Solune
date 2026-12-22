@@ -305,6 +305,7 @@ async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
             "version": __version__,
             "apiVersion": API_VERSION,
             "ffmpeg": ffmpeg_ok,
+            "hardware": ctx.hardware.to_dict(),
             "dataDir": str(ctx.settings.data_dir),
             "dbBytes": db_bytes,
             "disk": disk_info,
@@ -795,11 +796,10 @@ async def admin_update_user(
     if body.role is not None:
         if body.role not in {"admin", "user"}:
             raise api_error(422, "invalid_role", "角色只能是 admin 或 user")
-        if user.role == "admin" and body.role != "admin":
-            if await _admin_count(db) <= 1:
-                raise api_error(422, "last_admin", "不能降级最后一个管理员")
-            changes["role"] = body.role
-            user.role = body.role
+        if user.role == "admin" and body.role != "admin" and await _admin_count(db) <= 1:
+            raise api_error(422, "last_admin", "不能降级最后一个管理员")
+        changes["role"] = body.role
+        user.role = body.role
     if body.disabled is not None:
         if body.disabled and user.id == admin.id:
             raise api_error(422, "cannot_disable_self", "不能禁用当前登录的账号")
@@ -982,6 +982,7 @@ async def admin_system(ctx: CtxDep, admin: AdminUser) -> dict[str, Any]:
         "python": sys.version.split()[0],
         "platform": sys.platform,
         "ffmpeg": ffmpeg_ok,
+        "hardware": ctx.hardware.to_dict(),
         "dataDir": str(ctx.settings.data_dir),
         "dbUrl": "sqlite" if ctx.settings.async_db_url().startswith("sqlite") else "postgresql",
         "imageCacheBytes": await __import__("asyncio").to_thread(ctx.images.cache_size_bytes),

@@ -97,6 +97,15 @@ const logColumns: DataTableColumns<any> = [
             <span v-if="system.ffmpeg" class="ok"><CheckCircle2 :size="15" /> 可用</span>
             <span v-else class="bad"><XCircle :size="15" /> 不可用（探测与转码受限）</span>
           </li>
+          <li v-if="system.hardware">
+            <span>转码编码器</span>
+            <span class="val">
+              {{ system.hardware.name }}
+              <template v-if="system.hardware.availableEncoders?.length">
+                · <span class="muted">已探测 {{ system.hardware.availableEncoders.join('、') }}</span>
+              </template>
+            </span>
+          </li>
           <li><span>运行中的插件</span><span class="val">{{ system.plugins.running }} / {{ system.plugins.total }}</span></li>
           <li><span><Database :size="13" /> 图片与缩略图缓存</span><span class="val">{{ formatSize(system.imageCacheBytes) }}</span></li>
           <li><span><FolderCog :size="13" /> 已注册任务类型</span><span class="val">{{ system.jobTypes.join('、') || '—' }}</span></li>

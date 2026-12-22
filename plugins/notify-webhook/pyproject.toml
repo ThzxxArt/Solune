@@ -1,0 +1,17 @@
+[project]
+name = "solune-plugin-notify-webhook"
+version = "0.1.0"
+description = "Webhook notification channel for Solune (item.imported, library.scanned, item.metadata.updated)"
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = ["solune-plugin-sdk"]
+
+[project.entry-points."solune.plugins"]
+notify-webhook = "solune_notify_webhook:plugin"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solune_notify_webhook"]

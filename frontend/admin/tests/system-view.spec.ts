@@ -1,0 +1,200 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+
+vi.mock('naive-ui', () => import('./helpers/naive-mock'))
+vi.mock('@/lib/api', () => import('./helpers/api-mock'))
+vi.mock('@/ui', () => import('./helpers/ui-mock'))
+
+import { api } from '@/lib/api'
+import { message } from '@/ui'
+import SystemView from '@/views/SystemView.vue'
+
+const mockApi = vi.mocked(api)
+
+function mountView() {
+  return mount(SystemView)
+}
+
+function buttonWithText(root: { findAll: (selector: string) => any[] }, text: string) {
+  const button = root.findAll('button').find((b) => b.text().includes(text))
+  if (!button) throw new Error(`button not found: ${text}`)
+  return button
+}
+
+const system = {
+  version: '0.1.0',
+  kernelApi: '2.0',
+  python: '3.12.1',
+  platform: 'linux',
+  dbUrl: 'sqlite:///data/solune.db',
+  dataDir: '/data/solune',
+  transcodeDir: '/tmp/solune-transcode',
+  ffmpeg: true,
+  hardware: { name: 'Intel QSV', availableEncoders: ['h264_qsv', 'hevc_qsv'] },
+  plugins: { running: 4, total: 6 },
+  imageCacheBytes: 1536,
+  jobTypes: ['scan.library', 'enrich'],
+  extensionPoints: ['media.kind', 'metadata.provider'],
+}
+
+const logs = [
+  {
+    id: 'a1',
+    createdAt: '2026-01-02T03:04:05Z',
+    actorName: 'root',
+    action: 'user.login',
+    target: 'u1',
+    ip: '127.0.0.1',
+    detail: { ok: true },
+  },
+  { id: 'a2', createdAt: 'bad-date', actorName: '', action: 'user.update', target: '', ip: '', detail: undefined },
+  { id: 'a3', createdAt: null, actorName: null, action: 'job.cancel', target: null, ip: null, detail: {} },
+]
+
+describe('SystemView.vue', () => {
+  beforeEach(() => {
+    mockApi.mockReset()
+    vi.mocked(message.error).mockClear()
+  })
+
+  it('loads system info and audit logs and renders all fields', async () => {
+    let resolveSystem!: (value: any) => void
+    let resolveLogs!: (value: any) => void
+    mockApi.mockImplementation((path: string) => {
+      if (path === '/admin/system') return new Promise((resolve) => (resolveSystem = resolve))
+      return new Promise((resolve) => (resolveLogs = resolve))
+    })
+    const wrapper = mountView()
+    await nextTick()
+    expect(wrapper.find('.n-data-table').attributes('data-loading')).toBe('true')
+    resolveSystem(system)
+    resolveLogs({ items: logs, total: 40 })
+    await flushPromises()
+
+    expect(mockApi).toHaveBeenCalledWith('/admin/system')
+    expect(mockApi).toHaveBeenCalledWith('/admin/audit-logs', { query: { page: 1, page_size: 15 } })
+    expect(wrapper.text()).toContain('v0.1.0')
+    expect(wrapper.text()).toContain('2.0')
+    expect(wrapper.text()).toContain('3.12.1 · linux')
+    expect(wrapper.text()).toContain('sqlite:///data/solune.db')
+    expect(wrapper.text()).toContain('/data/solune')
+    expect(wrapper.text()).toContain('/tmp/solune-transcode')
+    expect(wrapper.text()).toContain('可用')
+    expect(wrapper.text()).toContain('Intel QSV')
+    expect(wrapper.text()).toContain('已探测 h264_qsv、hevc_qsv')
+    expect(wrapper.text()).toContain('4 / 6')
+    expect(wrapper.text()).toContain('1.5 KB')
+    expect(wrapper.text()).toContain('scan.library、enrich')
+    expect(wrapper.text()).toContain('2 个扩展点正在被插件使用')
+    expect(wrapper.text()).toContain('media.kind')
+    expect(wrapper.text()).toContain('metadata.provider')
+    expect(wrapper.text()).toContain('共 40 条')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(3)
+    expect(wrapper.text()).toContain('user.login')
+    expect(wrapper.text()).toContain('127.0.0.1')
+    expect(wrapper.text()).toContain('{"ok":true}')
+    expect(wrapper.text()).toContain('job.cancel')
+    const formatted = new Date('2026-01-02T03:04:05Z').toLocaleString('zh-CN', { hour12: false })
+    expect(wrapper.text()).toContain(formatted)
+    expect(wrapper.findAll('.n-data-table-row')[1].find('.cell-actorName').text()).toBe('—')
+    expect(wrapper.findAll('.n-data-table-row')[1].find('.cell-target').text()).toBe('—')
+    expect(wrapper.findAll('.n-data-table-row')[1].find('.cell-ip').text()).toBe('—')
+    expect(wrapper.findAll('.n-data-table-row')[2].find('.cell-detail').text()).toBe('{}')
+  })
+
+  it('renders fallback values when system capabilities are unavailable', async () => {
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === '/admin/system') {
+        return {
+          ...system,
+          ffmpeg: false,
+          hardware: undefined,
+          imageCacheBytes: 0,
+          jobTypes: [],
+          extensionPoints: [],
+        }
+      }
+      return { items: [], total: 0 }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('不可用（探测与转码受限）')
+    expect(wrapper.text()).not.toContain('转码编码器')
+    expect(wrapper.text()).toContain('0 B')
+    expect(wrapper.text()).toContain('第 1 / 1 页')
+    for (const button of wrapper.findAll('.pager button')) {
+      expect(button.attributes('disabled')).toBeDefined()
+    }
+  })
+
+  it('shows hardware without encoder list and another size unit', async () => {
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === '/admin/system') {
+        return {
+          ...system,
+          hardware: { name: 'Software', availableEncoders: [] },
+          imageCacheBytes: 1024 ** 4 * 2,
+          jobTypes: ['only'],
+        }
+      }
+      return { items: [], total: 0 }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Software')
+    expect(wrapper.text()).not.toContain('已探测')
+    expect(wrapper.text()).toContain('2.0 TB')
+    expect(wrapper.text()).toContain('only')
+  })
+
+  it('paginates audit logs', async () => {
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === '/admin/system') return system
+      return { items: logs, total: 40 }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('第 1 / 3 页')
+    const [prev, next] = wrapper.findAll('.pager button')
+    expect(prev.attributes('disabled')).toBeDefined()
+    await next.trigger('click')
+    await flushPromises()
+    expect(mockApi).toHaveBeenLastCalledWith('/admin/audit-logs', { query: { page: 2, page_size: 15 } })
+    expect(wrapper.text()).toContain('第 2 / 3 页')
+    await wrapper.findAll('.pager button')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('第 3 / 3 页')
+    expect(wrapper.findAll('.pager button')[1].attributes('disabled')).toBeDefined()
+    await wrapper.findAll('.pager button')[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('第 2 / 3 页')
+  })
+
+  it('reports system and log load errors independently', async () => {
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === '/admin/system') throw new Error('系统信息失败')
+      throw new Error('日志加载失败')
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(message.error).toHaveBeenCalledWith('系统信息失败')
+    expect(message.error).toHaveBeenCalledWith('日志加载失败')
+    expect(wrapper.find('.sys-grid').exists()).toBe(false)
+  })
+
+  it('refreshes system info from toolbar without reloading logs', async () => {
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === '/admin/system') return system
+      return { items: [], total: 0 }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(2)
+    await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(3)
+    expect(mockApi.mock.calls.filter(([path]) => path === '/admin/system')).toHaveLength(2)
+    expect(mockApi.mock.calls.filter(([path]) => path === '/admin/audit-logs')).toHaveLength(1)
+  })
+})

@@ -1,0 +1,176 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, h, nextTick } from 'vue'
+
+vi.mock('naive-ui', () => import('./helpers/naive-mock'))
+vi.mock('@/lib/api', () => import('./helpers/api-mock'))
+vi.mock('vue-router', () => import('./helpers/router-mock'))
+
+import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth'
+import { push, route, resetRouterMock } from './helpers/router-mock'
+import LayoutView from '@/views/LayoutView.vue'
+
+const mockApi = vi.mocked(api)
+
+const RouterLinkStub = defineComponent({
+  name: 'RouterLink',
+  props: { to: [String, Object] },
+  setup(props, { slots }) {
+    return () => h('a', { class: 'router-link-stub', 'data-to': String(props.to) }, slots.default?.())
+  },
+})
+
+const RouterViewStub = defineComponent({
+  name: 'RouterView',
+  setup(_, { slots }) {
+    const Child = defineComponent({
+      name: 'ChildView',
+      render() {
+        return h('div', { class: 'child-view' }, 'child')
+      },
+    })
+    return () => h('div', { class: 'router-view-stub' }, slots.default ? slots.default({ Component: Child }) : [])
+  },
+})
+
+const mountedWrappers: ReturnType<typeof mount>[] = []
+
+function mountLayout() {
+  const wrapper = mount(LayoutView, {
+    global: {
+      stubs: {
+        RouterLink: RouterLinkStub,
+        RouterView: RouterViewStub,
+      },
+    },
+  })
+  mountedWrappers.push(wrapper)
+  return wrapper
+}
+
+describe('LayoutView.vue', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    setActivePinia(createPinia())
+    mockApi.mockReset()
+    resetRouterMock()
+    push.mockReset()
+    push.mockResolvedValue(undefined)
+    route.name = 'dashboard'
+    route.meta = { title: '总览', subtitle: '媒体库运行状态一览' }
+  })
+
+  afterEach(() => {
+    for (const wrapper of mountedWrappers.splice(0)) wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('renders navigation, user info, title and badges from overview', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' }
+    mockApi.mockResolvedValue({ stats: { reviewPending: 3 }, jobs: [{ status: 'running' }, { status: 'pending' }, { status: 'succeeded' }] })
+
+    const wrapper = mountLayout()
+    await flushPromises()
+
+    expect(mockApi).toHaveBeenCalledWith('/admin/overview')
+    expect(wrapper.find('h2').text()).toBe('总览')
+    expect(wrapper.find('.admin-top__sub').text()).toBe('媒体库运行状态一览')
+    expect(wrapper.find('.admin-avatar').text()).toBe('R')
+    expect(wrapper.find('.admin-user__meta strong').text()).toBe('Root')
+    expect(wrapper.find('.admin-user__meta small').text()).toBe('管理员 · @root')
+    expect(wrapper.findAll('.admin-nav__item')).toHaveLength(8)
+    expect(wrapper.find('.admin-nav__badge.review').text()).toBe('3')
+    expect(wrapper.find('.admin-nav__badge.jobs').text()).toBe('2')
+    expect(wrapper.find('.child-view').exists()).toBe(true)
+  })
+
+  it('handles missing statistics and failed overview requests silently', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 'u1', username: 'root', displayName: '', role: 'admin' }
+    mockApi.mockResolvedValueOnce({ stats: {} })
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(wrapper.find('.admin-avatar').text()).toBe('r')
+    expect(wrapper.find('.admin-nav__badge').exists()).toBe(false)
+
+    mockApi.mockRejectedValueOnce(new Error('offline'))
+    await wrapper.find('.admin-top__actions button').trigger('click')
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('falls back to username, generic title and default avatar', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 'u1', username: 'guest', displayName: '', role: 'admin' }
+    route.meta = {}
+    mockApi.mockResolvedValue({ stats: { reviewPending: 0 }, jobs: [] })
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(wrapper.find('h2').text()).toBe('管理后台')
+    expect(wrapper.find('.admin-top__sub').text()).toBe('')
+    expect(wrapper.find('.admin-avatar').text()).toBe('g')
+    expect(wrapper.find('.admin-nav__badge').exists()).toBe(false)
+  })
+
+  it('uses default avatar when no user is loaded', async () => {
+    route.meta = { title: 123 }
+    mockApi.mockResolvedValue({ stats: { reviewPending: 0 }, jobs: [] })
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(wrapper.find('.admin-avatar').text()).toBe('A')
+    expect(wrapper.find('h2').text()).toBe('123')
+  })
+
+  it('refreshes badges when route name changes and on timer', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' }
+    mockApi.mockResolvedValue({ stats: { reviewPending: 1 }, jobs: [] })
+    mountLayout()
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(1)
+
+    route.name = 'libraries'
+    await nextTick()
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(15000)
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(3)
+  })
+
+  it('logs out from the popconfirm and navigates to login', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' }
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === '/admin/overview') return { stats: { reviewPending: 0 }, jobs: [] }
+      return {}
+    })
+    const wrapper = mountLayout()
+    await flushPromises()
+
+    expect(wrapper.find('.admin-logout').exists()).toBe(true)
+    expect(wrapper.text()).toContain('确定要退出管理后台吗')
+    await wrapper.find('.popconfirm-confirm').trigger('click')
+    await flushPromises()
+
+    expect(mockApi).toHaveBeenCalledWith('/auth/logout', { method: 'POST', body: {} })
+    expect(auth.user).toBeNull()
+    expect(push).toHaveBeenCalledWith('/login')
+  })
+
+  it('re-invokes badge refresh on button click', async () => {
+    mockApi.mockResolvedValue({ stats: { reviewPending: 2 }, jobs: [{ status: 'running' }] })
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(1)
+    await wrapper.find('.admin-top__actions button').trigger('click')
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.admin-nav__badge.review').text()).toBe('2')
+    expect(wrapper.find('.admin-nav__badge.jobs').text()).toBe('1')
+  })
+})

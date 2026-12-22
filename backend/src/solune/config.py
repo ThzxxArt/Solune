@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     allow_registration: bool = False
     ffmpeg: str = "ffmpeg"
     ffprobe: str = "ffprobe"
+    hwaccel: str = "auto"  # auto | none | nvenc | qsv | amf | videotoolbox
     transcode_idle_seconds: int = 60
     transcode_max_concurrent: int = 2
     image_cache_mb: int = 1024

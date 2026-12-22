@@ -175,10 +175,13 @@ class SearchService:
             tokens = self.tokenize(query)
             if tokens:
                 add(await self._fts_ids(session, " AND ".join(self._quoted(t) for t in tokens), limit))
-                if len(ordered) < 5 and len(tokens) > 1:
-                    add(await self._fts_ids(session, " OR ".join(self._quoted(t) for t in tokens), limit))
+            # Loose OR recall only uses meaningful tokens: single-character stop
+            # characters such as "的" would otherwise drag in unrelated titles.
+            loose = [t for t in tokens if len(t) >= 2] or tokens
+            if loose and len(ordered) < 5 and len(loose) > 1:
+                add(await self._fts_ids(session, " OR ".join(self._quoted(t) for t in loose), limit))
             add(await self._like_ids(session, query, limit))
-            if tokens and len(ordered) < limit:
-                add(await self._fts_ids(session, " OR ".join(self._quoted(t) for t in tokens), limit))
+            if loose and len(ordered) < limit:
+                add(await self._fts_ids(session, " OR ".join(self._quoted(t) for t in loose), limit))
 
         return ordered[:limit]

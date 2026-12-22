@@ -63,10 +63,12 @@ def normalize_container(format_name: str, ext: str = "") -> str:
     ext = ext.lower().lstrip(".")
     if "mp4" in fname:
         return "mp4"
-    if ext == "webm" or "webm" in fname:
+    if ext == "webm":
         return "webm"
     if "matroska" in fname:
         return "mkv"
+    if "webm" in fname:
+        return "webm"
     if "avi" in fname:
         return "avi"
     if "mpegts" in fname or "mpeg-ts" in fname:

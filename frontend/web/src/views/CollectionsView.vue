@@ -1,0 +1,389 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { Film, ListVideo, Plus, Trash2, X } from 'lucide-vue-next'
+import MediaImage from '@/components/MediaImage.vue'
+import { api, errorMessage } from '@/lib/api'
+import type { Collection } from '@/lib/types'
+import { gradientFor } from '@/lib/media'
+import { useUiStore } from '@/stores/ui'
+
+const router = useRouter()
+const ui = useUiStore()
+
+const items = ref<Collection[]>([])
+const loading = ref(true)
+const error = ref('')
+const creating = ref(false)
+const newName = ref('')
+const newDesc = ref('')
+const saving = ref(false)
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const res = await api<{ items: Collection[] }>('/me/collections')
+    items.value = res.items || []
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
+
+async function create() {
+  const name = newName.value.trim()
+  if (!name) {
+    ui.toast('请填写片单名称', 'info')
+    return
+  }
+  saving.value = true
+  try {
+    const res = await api('/me/collections', {
+      method: 'POST',
+      body: { name, description: newDesc.value.trim() },
+    })
+    items.value = [res.collection, ...items.value]
+    newName.value = ''
+    newDesc.value = ''
+    creating.value = false
+    ui.toast('片单已创建', 'success')
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function remove(collection: Collection) {
+  if (!window.confirm(`确定删除片单「${collection.name}」吗？（不会删除作品本身）`)) return
+  try {
+    await api(`/me/collections/${collection.id}`, { method: 'DELETE' })
+    items.value = items.value.filter((entry) => entry.id !== collection.id)
+    ui.toast('片单已删除', 'success')
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  }
+}
+
+function openCollection(collection: Collection) {
+  router.push(`/collections/${collection.id}`)
+}
+</script>
+
+<template>
+  <div class="container collections">
+    <header class="page-head">
+      <div>
+        <p class="page-head__eyebrow"><ListVideo :size="14" /> 我的片单</p>
+        <h1>把喜欢的作品，<span class="text-gradient">收进自己的片单</span></h1>
+        <p class="page-head__desc">按主题、心情或片单场合整理电影、剧集、综艺、音乐与相册；在任意详情页点击「加入片单」即可收藏进来。</p>
+      </div>
+      <button class="btn btn-primary" type="button" @click="creating = !creating">
+        <X v-if="creating" :size="17" />
+        <Plus v-else :size="17" />
+        {{ creating ? '取消' : '新建片单' }}
+      </button>
+    </header>
+
+    <transition name="fade">
+      <form v-if="creating" class="create-card glass" @submit.prevent="create">
+        <div class="create-card__fields">
+          <label class="field-input">
+            <span>片单名称</span>
+            <input v-model="newName" type="text" maxlength="120" placeholder="例如：周末重温、华语悬疑、治愈系动画" autofocus />
+          </label>
+          <label class="field-input">
+            <span>一句话描述（可选）</span>
+            <input v-model="newDesc" type="text" maxlength="200" placeholder="这个片单收录些什么？" />
+          </label>
+        </div>
+        <button class="btn btn-primary" type="submit" :disabled="saving">
+          <Plus :size="16" /> 创建片单
+        </button>
+      </form>
+    </transition>
+
+    <div v-if="loading" class="collection-grid">
+      <div v-for="i in 4" :key="i" class="skeleton collection-skeleton"></div>
+    </div>
+
+    <div v-else-if="error" class="collections-empty glass">
+      <h3>加载失败</h3>
+      <p>{{ error }}</p>
+      <button class="btn btn-primary btn-sm" type="button" @click="load">重试</button>
+    </div>
+
+    <div v-else-if="!items.length" class="collections-empty glass">
+      <span class="collections-empty__icon"><ListVideo :size="28" /></span>
+      <h3>还没有片单</h3>
+      <p>创建一个片单，然后在任意作品详情页点击「加入片单」把作品放进来。</p>
+      <button class="btn btn-primary btn-sm" type="button" @click="creating = true"><Plus :size="15" /> 创建第一个片单</button>
+    </div>
+
+    <div v-else class="collection-grid">
+      <article v-for="collection in items" :key="collection.id" class="collection-card" role="link" tabindex="0" @click="openCollection(collection)" @keydown.enter="openCollection(collection)">
+        <div class="collection-card__cover" :style="!collection.cover ? { background: gradientFor(collection.name) } : undefined">
+          <MediaImage v-if="collection.cover" :source="collection.cover" size="md" :title="collection.name" alt="" />
+          <span v-else class="collection-card__glyph">{{ collection.name.slice(0, 2) }}</span>
+          <span class="collection-card__shade"></span>
+          <span class="collection-card__count">{{ collection.itemCount }} 部</span>
+        </div>
+        <div class="collection-card__body">
+          <strong class="clamp-1">{{ collection.name }}</strong>
+          <p class="clamp-1">{{ collection.description || '还没有写描述' }}</p>
+        </div>
+        <button class="collection-card__delete" type="button" title="删除片单" aria-label="删除片单" @click.stop="remove(collection)">
+          <Trash2 :size="15" />
+        </button>
+      </article>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.collections {
+  padding-top: 22px;
+  padding-bottom: 40px;
+}
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+.page-head__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: var(--sol-gold);
+  text-transform: uppercase;
+}
+.page-head h1 {
+  margin-top: 10px;
+  font-size: clamp(26px, 3.2vw, 42px);
+  font-weight: 800;
+  line-height: 1.2;
+}
+.page-head__desc {
+  margin-top: 10px;
+  max-width: 640px;
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--sol-text-2);
+}
+.create-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+  margin-top: 22px;
+  padding: 18px 20px;
+  border-radius: 20px;
+}
+.create-card__fields {
+  flex: 1;
+  min-width: 240px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+}
+.field-input {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--sol-text-2);
+}
+.field-input input {
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 14px;
+  color: var(--sol-text);
+  background: var(--sol-surface);
+  border: 1px solid var(--sol-border);
+  outline: none;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s;
+}
+.field-input input:focus {
+  border-color: rgba(246, 182, 75, 0.65);
+  box-shadow: 0 0 0 4px rgba(246, 182, 75, 0.12);
+}
+.field-input input::placeholder {
+  color: var(--sol-text-3);
+}
+.collection-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 18px;
+  margin-top: 26px;
+}
+.collection-skeleton {
+  aspect-ratio: 4 / 3.6;
+  border-radius: 20px;
+}
+.collection-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--sol-surface);
+  border: 1px solid var(--sol-border);
+  cursor: pointer;
+  transition:
+    transform 0.35s var(--sol-ease-out),
+    border-color 0.25s,
+    box-shadow 0.35s var(--sol-ease);
+}
+.collection-card:hover {
+  transform: translateY(-5px);
+  border-color: var(--sol-border-strong);
+  box-shadow: var(--sol-shadow);
+}
+.collection-card__cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: #121628;
+}
+.collection-card__cover :deep(.media-image) {
+  position: absolute;
+  inset: 0;
+}
+.collection-card__glyph {
+  position: relative;
+  z-index: 1;
+  font-size: 40px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.92);
+  letter-spacing: 0.08em;
+  text-shadow: 0 8px 26px rgba(0, 0, 0, 0.35);
+}
+.collection-card__shade {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: linear-gradient(180deg, transparent 50%, rgba(5, 6, 12, 0.6) 100%);
+  pointer-events: none;
+}
+.collection-card__count {
+  position: absolute;
+  z-index: 3;
+  right: 12px;
+  bottom: 12px;
+  height: 26px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(7, 8, 16, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+}
+.collection-card__body {
+  padding: 14px 16px 16px;
+  display: grid;
+  gap: 4px;
+}
+.collection-card__body strong {
+  font-size: 16px;
+  font-weight: 700;
+}
+.collection-card__body p {
+  font-size: 12.5px;
+  color: var(--sol-text-3);
+}
+.collection-card__delete {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(7, 8, 16, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  transition:
+    opacity 0.2s,
+    background 0.2s,
+    color 0.2s;
+}
+.collection-card:hover .collection-card__delete,
+.collection-card:focus-within .collection-card__delete {
+  opacity: 1;
+}
+.collection-card__delete:hover {
+  background: rgba(242, 109, 109, 0.85);
+}
+.collections-empty {
+  margin-top: 26px;
+  padding: 52px 24px;
+  border-radius: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+.collections-empty__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 20px;
+  color: var(--sol-gold);
+  background: rgba(246, 182, 75, 0.1);
+  border: 1px solid rgba(246, 182, 75, 0.2);
+  margin-bottom: 6px;
+}
+.collections-empty h3 {
+  font-size: 18px;
+}
+.collections-empty p {
+  max-width: 440px;
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--sol-text-2);
+  margin-bottom: 10px;
+}
+@media (max-width: 640px) {
+  .collection-grid {
+    grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+    gap: 12px;
+  }
+  .collection-card {
+    border-radius: 16px;
+  }
+  .collection-card__delete {
+    opacity: 1;
+  }
+  .collection-card__body {
+    padding: 11px 12px 13px;
+  }
+  .collection-card__body strong {
+    font-size: 14px;
+  }
+}
+</style>

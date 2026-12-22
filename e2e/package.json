@@ -1,0 +1,20 @@
+{
+  "name": "solune-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Solune (拾光) end-to-end & visual regression tests (Playwright)",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:ui": "playwright test --ui",
+    "test:update": "playwright test --update-snapshots",
+    "report": "playwright show-report",
+    "docs:screenshots": "E2E_DOCS=1 playwright test docs.screenshots.spec.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "^24.0.0",
+    "typescript": "~5.7.2"
+  }
+}

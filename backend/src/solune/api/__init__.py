@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from . import admin, auth, library, media, playback, plugins, search, ws
+from . import admin, auth, collections, library, marks, media, party, playback, plugins, search, ws
 
 api_router = APIRouter()
 api_router.include_router(auth.router)
 api_router.include_router(library.router)
+api_router.include_router(marks.router)
+api_router.include_router(collections.router)
+api_router.include_router(party.router)
 api_router.include_router(playback.router)
 api_router.include_router(media.router)
 api_router.include_router(plugins.router)

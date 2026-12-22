@@ -166,7 +166,7 @@ async def resolve_play_target(
         chosen_files = await _active_files(db, chosen.id)
         return (chosen, chosen_files[0]) if chosen_files else None
     if spec is not None and spec.structure == "album":
-        track = (
+        tracks = list(
             (
                 await db.execute(
                     select(MediaItem)
@@ -176,12 +176,12 @@ async def resolve_play_target(
                         MediaItem.id.in_(_has_file_subquery()),
                     )
                     .order_by(MediaItem.sort_index)
-                    .limit(1)
                 )
             )
             .scalars()
-            .first()
+            .all()
         )
+        track = await _pick_episode(db, tracks, user_id)
         if track is not None:
             track_files = await _active_files(db, track.id)
             return (track, track_files[0]) if track_files else None

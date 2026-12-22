@@ -293,6 +293,7 @@ def build_ffmpeg_args(
     profile: dict[str, Any],
     source_height: int,
     has_video: bool = True,
+    video_encoder: str = "libx264",
 ) -> list[str]:
     """Build the ffmpeg argument vector for an HLS (fMP4) transcode or remux session."""
 
@@ -305,20 +306,83 @@ def build_ffmpeg_args(
         if video_copy:
             args += ["-c:v", "copy"]
         else:
-            args += [
-                "-c:v",
-                "libx264",
-                "-preset",
-                str(profile.get("preset") or "veryfast"),
-                "-crf",
-                str(profile.get("crf") or 23),
-                "-pix_fmt",
-                "yuv420p",
-                "-profile:v",
-                "high",
-            ]
+            encoder = video_encoder or "libx264"
+            preset = str(profile.get("preset") or "veryfast")
+            crf = str(profile.get("crf") or 23)
             maxrate = int(profile.get("maxrate_kbps") or 5000)
-            args += ["-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate * 2}k"]
+            rate = ["-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate * 2}k"]
+            if encoder == "h264_nvenc":
+                args += [
+                    "-c:v",
+                    "h264_nvenc",
+                    "-preset",
+                    "p4",
+                    "-rc",
+                    "vbr",
+                    "-cq",
+                    crf,
+                    "-b:v",
+                    f"{maxrate}k",
+                    *rate,
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-profile:v",
+                    "high",
+                ]
+            elif encoder == "h264_qsv":
+                args += [
+                    "-c:v",
+                    "h264_qsv",
+                    "-preset",
+                    "veryfast",
+                    "-global_quality",
+                    crf,
+                    *rate,
+                    "-pix_fmt",
+                    "nv12",
+                    "-profile:v",
+                    "high",
+                ]
+            elif encoder == "h264_amf":
+                args += [
+                    "-c:v",
+                    "h264_amf",
+                    "-quality",
+                    "balanced",
+                    "-rc",
+                    "cbr",
+                    "-b:v",
+                    f"{maxrate}k",
+                    *rate,
+                    "-pix_fmt",
+                    "yuv420p",
+                ]
+            elif encoder == "h264_videotoolbox":
+                args += [
+                    "-c:v",
+                    "h264_videotoolbox",
+                    "-b:v",
+                    f"{maxrate}k",
+                    *rate,
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-profile:v",
+                    "high",
+                ]
+            else:
+                args += [
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    preset,
+                    "-crf",
+                    crf,
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-profile:v",
+                    "high",
+                    *rate,
+                ]
             if source_height and source_height > max_height:
                 args += ["-vf", f"scale=-2:{max_height}"]
     if audio_copy:
@@ -372,6 +436,37 @@ class TranscodeManager:
         if session_id in self._last_access:
             self._last_access[session_id] = time.monotonic()
 
+    async def _launch(
+        self,
+        hls_dir: Path,
+        source: Path,
+        decision: dict[str, Any],
+        profile: dict[str, Any],
+        file: MediaFile,
+        encoder: str,
+    ) -> tuple[asyncio.subprocess.Process, Path]:
+        args = build_ffmpeg_args(
+            self.settings.ffmpeg,
+            source,
+            hls_dir,
+            mode=decision["mode"],
+            video_copy=bool(decision.get("videoCopy")),
+            audio_copy=bool(decision.get("audioCopy")),
+            profile=profile,
+            source_height=int(file.height or 0),
+            has_video=bool(decision.get("hasVideo", True)),
+            video_encoder=encoder,
+        )
+        log_path = hls_dir / "ffmpeg.log"
+        with log_path.open("ab") as log_file:
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=log_file,
+                stdin=asyncio.subprocess.DEVNULL,
+            )
+        return proc, log_path
+
     async def create_session(
         self,
         *,
@@ -403,41 +498,45 @@ class TranscodeManager:
         if mode != "direct":
             hls_dir.mkdir(parents=True, exist_ok=True)
             source = Path(file.root_path).expanduser() / file.rel_path
-            args = build_ffmpeg_args(
-                self.settings.ffmpeg,
-                source,
-                hls_dir,
-                mode=mode,
-                video_copy=bool(decision.get("videoCopy")),
-                audio_copy=bool(decision.get("audioCopy")),
-                profile=profile,
-                source_height=int(file.height or 0),
-                has_video=bool(decision.get("hasVideo", True)),
-            )
+            preferred = "libx264" if decision.get("videoCopy") else self.ctx.hardware.encoder
+            encoders = [preferred] if preferred == "libx264" else [preferred, "libx264"]
             log_path = hls_dir / "ffmpeg.log"
-            try:
-                with log_path.open("ab") as log_file:
-                    proc = await asyncio.create_subprocess_exec(
-                        *args,
-                        stdout=asyncio.subprocess.DEVNULL,
-                        stderr=log_file,
-                        stdin=asyncio.subprocess.DEVNULL,
-                    )
-            except (FileNotFoundError, OSError) as exc:
-                await asyncio.to_thread(shutil.rmtree, hls_dir, True)
-                raise RuntimeError("无法启动 ffmpeg，请确认服务器已安装 ffmpeg") from exc
-            self._procs[session_id] = proc
-            self._last_access[session_id] = time.monotonic()
-            ready = await self._wait_ready(hls_dir, proc)
-            if not ready:
+            ready = False
+            last_error = ""
+            for encoder in encoders:
+                try:
+                    proc, log_path = await self._launch(hls_dir, source, decision, profile, file, encoder)
+                except (FileNotFoundError, OSError) as exc:
+                    await asyncio.to_thread(shutil.rmtree, hls_dir, True)
+                    raise RuntimeError("无法启动 ffmpeg，请确认服务器已安装 ffmpeg") from exc
+                self._procs[session_id] = proc
+                self._last_access[session_id] = time.monotonic()
+                ready = await self._wait_ready(hls_dir, proc)
+                if ready:
+                    if encoder != "libx264":
+                        logger.info(
+                            "transcoding with hardware encoder", encoder=encoder, session_id=session_id
+                        )
+                    break
                 with contextlib.suppress(Exception):
                     proc.kill()
                     await proc.wait()
                 self._procs.pop(session_id, None)
                 self._last_access.pop(session_id, None)
                 tail = await asyncio.to_thread(self._tail_log, log_path)
+                last_error = tail or "ffmpeg 未生成播放列表"
                 await asyncio.to_thread(shutil.rmtree, hls_dir, True)
-                raise RuntimeError(f"转码启动失败：{tail or 'ffmpeg 未生成播放列表'}")
+                hls_dir.mkdir(parents=True, exist_ok=True)
+                if encoder == "libx264":
+                    break
+                logger.warning(
+                    "hardware transcode failed, falling back to libx264",
+                    encoder=encoder,
+                    session_id=session_id,
+                )
+            if not ready:
+                await asyncio.to_thread(shutil.rmtree, hls_dir, True)
+                raise RuntimeError(f"转码启动失败：{last_error}")
         async with self.ctx.sessionmaker() as session_db:
             session_db.add(session)
             await session_db.commit()

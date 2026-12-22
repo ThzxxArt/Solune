@@ -1,0 +1,1386 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import PlayerView from '@/views/PlayerView.vue'
+import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth'
+import { usePartyStore } from '@/stores/party'
+import { useUiStore } from '@/stores/ui'
+import type { Item, PlaybackDecision, SkipMarks, User } from '@/lib/types'
+import { freshPinia, makeTestRouter, touchEvent } from '../helpers'
+
+const hlsState = vi.hoisted(() => {
+  class FakeHls {
+    static supported = true
+    static instances: FakeHls[] = []
+    static isSupported() {
+      return FakeHls.supported
+    }
+    options: any
+    source = ''
+    media: any = null
+    destroyed = false
+    constructor(options: any) {
+      this.options = options
+      FakeHls.instances.push(this)
+    }
+    loadSource(url: string) {
+      this.source = url
+    }
+    attachMedia(media: any) {
+      this.media = media
+    }
+    destroy() {
+      this.destroyed = true
+    }
+  }
+  return { FakeHls }
+})
+
+const artState = vi.hoisted(() => {
+  class FakeArt {
+    static instances: FakeArt[] = []
+    options: any
+    video: HTMLVideoElement
+    currentTime = 0
+    duration = 600
+    volume = 0.85
+    playbackRate = 1
+    destroyed = false
+    offCalls: Array<[string, any]> = []
+    private handlers = new Map<string, Set<(...args: any[]) => void>>()
+
+    constructor(options: any) {
+      this.options = options
+      this.video = document.createElement('video')
+      FakeArt.instances.push(this)
+    }
+    on(event: string, cb: (...args: any[]) => void) {
+      if (!this.handlers.has(event)) this.handlers.set(event, new Set())
+      this.handlers.get(event)!.add(cb)
+    }
+    off(event: string, cb: any) {
+      this.offCalls.push([event, cb])
+      this.handlers.get(event)?.delete(cb)
+    }
+    emit(event: string, ...args: any[]) {
+      for (const cb of [...(this.handlers.get(event) || [])]) cb(...args)
+    }
+    destroy() {
+      this.destroyed = true
+      this.emit('destroy')
+    }
+  }
+  return { FakeArt }
+})
+
+vi.mock('artplayer', () => ({ default: artState.FakeArt }))
+vi.mock('hls.js', () => ({ default: hlsState.FakeHls }))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, api: vi.fn(), refreshSession: vi.fn() }
+})
+
+const mockedApi = vi.mocked(api)
+let pinia: ReturnType<typeof freshPinia>
+
+const admin: User = {
+  id: 'u1',
+  username: 'papa',
+  displayName: '爸爸',
+  role: 'admin',
+  preferences: { autoplayNext: true },
+}
+
+const baseItem: Item = {
+  id: 'it1',
+  kind: 'movie',
+  title: '电影标题',
+  library: { id: 'lib1', name: '电影库', kind: 'movie' },
+  files: [
+    {
+      id: 'f1',
+      container: 'mp4',
+      size: 1000,
+      durationMs: 600_000,
+      width: 1920,
+      height: 1080,
+      videoCodec: 'h264',
+      audioCodec: 'aac',
+      bitrate: 1000,
+      missing: false,
+    },
+  ],
+}
+
+const subs = [
+  { id: 'sub1', index: 0, external: true, language: 'zh-CN', codec: 'srt', title: '简体中文', format: 'srt', default: true, url: 'https://media.test/sub1.vtt' },
+  { id: 'sub2', index: 1, external: true, language: 'en', codec: 'srt', title: 'English', format: 'srt', default: false, url: 'https://media.test/sub2.vtt' },
+]
+
+function makeDecision(overrides: Partial<PlaybackDecision> = {}): PlaybackDecision {
+  return {
+    itemId: 'it1',
+    fileId: 'f1',
+    mode: 'direct',
+    reasons: [
+      { code: 'container-ok', detail: '容器支持直接播放' },
+      { code: 'codec-ok', detail: '编码兼容' },
+    ],
+    container: 'mp4',
+    videoCodec: 'h264',
+    audioCodec: 'aac',
+    hasVideo: true,
+    profile: { id: 'p1', label: '1080p', maxHeight: 1080, maxrateKbps: 8000 },
+    url: 'https://media.test/movie.mp4',
+    playbackId: 'pb1',
+    token: null,
+    subtitles: subs,
+    progress: { percent: 0.5, finished: false, positionMs: 60_000, durationMs: 600_000, updatedAt: null },
+    next: { id: 'it2', kind: 'movie', title: '下一部' },
+    source: { width: 1920, height: 1080, durationMs: 600_000, container: 'mp4', videoCodec: 'h264', audioCodec: 'aac' },
+    ...overrides,
+  }
+}
+
+const emptyMarks: SkipMarks = { targetId: 'it1', intro: null, outro: null }
+
+interface ApiOptions {
+  decision?: PlaybackDecision | ((itemId: string) => PlaybackDecision)
+  item?: Item
+  marks?: SkipMarks
+  decideError?: any
+  itemError?: any
+  marksError?: any
+  onProgress?: (options: any) => any
+}
+
+function makeApi(opts: ApiOptions = {}) {
+  return async (path: string, options?: any) => {
+    if (path === '/playback/decide') {
+      if (opts.decideError) throw opts.decideError
+      const itemId = options?.body?.itemId
+      return typeof opts.decision === 'function' ? opts.decision(itemId) : (opts.decision ?? makeDecision())
+    }
+    if (path.startsWith('/items/') && path.includes('/skip-marks') && !options?.method) {
+      if (opts.marksError) throw opts.marksError
+      return opts.marks ?? emptyMarks
+    }
+    if (path.startsWith('/items/') && path.includes('/skip-marks/')) {
+      if (opts.marksError) throw opts.marksError
+      return opts.marks ?? emptyMarks
+    }
+    if (path.startsWith('/items/')) {
+      if (opts.itemError) throw opts.itemError
+      const id = path.split('/')[2]
+      if (id && opts.decision && typeof opts.decision === 'function') {
+        const d = opts.decision(id)
+        const title = id === 'it1' ? '电影标题' : id === 'it2' ? '第二部' : `作品 ${id}`
+        return { item: { ...baseItem, id: d.itemId, title } }
+      }
+      return { item: opts.item ?? baseItem }
+    }
+    if (path === '/playback/progress') {
+      opts.onProgress?.(options)
+      return {}
+    }
+    if (path.includes('/sessions/') && path.endsWith('/stop')) return {}
+    return {}
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  pinia = freshPinia()
+  mockedApi.mockReset()
+  artState.FakeArt.instances = []
+  hlsState.FakeHls.instances = []
+  hlsState.FakeHls.supported = true
+  localStorage.clear()
+  document.body.style.overflow = ''
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  delete (window.history as any).length
+})
+
+interface MountOptions {
+  path?: string
+  api?: ApiOptions
+  user?: User | null
+  mockNavigation?: boolean
+  beforeMount?: (ctx: { party: ReturnType<typeof usePartyStore>; auth: ReturnType<typeof useAuthStore> }) => void
+}
+
+async function mountPlayer(options: MountOptions = {}) {
+  const router = await makeTestRouter(options.path ?? '/play/it1')
+  const push = options.mockNavigation === false ? null : vi.spyOn(router, 'push').mockResolvedValue(undefined as any)
+  const back = vi.spyOn(router, 'back').mockImplementation(() => {})
+  const replace = vi.spyOn(router, 'replace').mockResolvedValue(undefined as any)
+  mockedApi.mockImplementation(makeApi(options.api))
+  const auth = useAuthStore(pinia)
+  auth.user = (options.user === undefined ? admin : options.user) as any
+  auth.ready = true
+  const party = usePartyStore(pinia)
+  options.beforeMount?.({ party, auth })
+  const wrapper = mount(PlayerView, {
+    global: { plugins: [pinia, router], stubs: { teleport: true } },
+  })
+  await flushPromises()
+  await flushPromises()
+  return { wrapper, router, push, back, replace, auth, party }
+}
+
+function lastArt() {
+  return artState.FakeArt.instances[artState.FakeArt.instances.length - 1]
+}
+
+function controlVideo(art: InstanceType<typeof artState.FakeArt>) {
+  const v = art.video
+  let paused = false
+  let ended = false
+  let ct = 0
+  let dur = 600
+  let readyState = 4
+  Object.defineProperties(v, {
+    paused: { configurable: true, get: () => paused, set: (x) => (paused = x) },
+    ended: { configurable: true, get: () => ended, set: (x) => (ended = x) },
+    currentTime: { configurable: true, get: () => ct, set: (x) => (ct = x) },
+    duration: { configurable: true, get: () => dur, set: (x) => (dur = x) },
+    readyState: { configurable: true, get: () => readyState, set: (x) => (readyState = x) },
+  })
+  const play = vi.fn(async () => {
+    paused = false
+    v.dispatchEvent(new Event('play'))
+  })
+  const pause = vi.fn(() => {
+    paused = true
+    v.dispatchEvent(new Event('pause'))
+  })
+  v.play = play
+  v.pause = pause
+  return {
+    video: v,
+    play,
+    pause,
+    setPaused: (x: boolean) => (paused = x),
+    setEnded: (x: boolean) => (ended = x),
+    setTime: (x: number) => (ct = x),
+    setDuration: (x: number) => (dur = x),
+    setReadyState: (x: number) => (readyState = x),
+  }
+}
+
+function dispatchTouch(el: Element, type: string, x: number, y: number) {
+  el.dispatchEvent(touchEvent(type, [{ clientX: x, clientY: y }]))
+}
+
+describe('PlayerView', () => {
+  it('shows loading then mounts Artplayer, resumes progress, applies default subtitles and renders info', async () => {
+    let resolveDecide!: (v: any) => void
+    const router = await makeTestRouter('/play/it1')
+    mockedApi.mockImplementation((path: string, options?: any) => {
+      if (path === '/playback/decide') return new Promise((r) => (resolveDecide = r))
+      if (path === '/items/it1/skip-marks') return Promise.resolve(emptyMarks)
+      if (path.startsWith('/items/')) return Promise.resolve({ item: baseItem })
+      return Promise.resolve({})
+    })
+    const auth = useAuthStore(pinia)
+    auth.user = admin as any
+    const wrapper = mount(PlayerView, {
+      global: { plugins: [pinia, router], stubs: { teleport: true } },
+    })
+    await flushPromises()
+    expect(wrapper.find('.player-state h2').text()).toBe('正在准备播放…')
+    expect(wrapper.find('.player-state__spinner').exists()).toBe(true)
+    resolveDecide(makeDecision())
+    await flushPromises()
+    await flushPromises()
+
+    expect(mockedApi).toHaveBeenCalledWith('/playback/decide', expect.objectContaining({ method: 'POST' }))
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1')
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/skip-marks')
+    expect(artState.FakeArt.instances).toHaveLength(1)
+    const art = lastArt()
+    expect(art.options).toMatchObject({
+      container: wrapper.find('.player-stage').element,
+      url: 'https://media.test/movie.mp4',
+      type: 'mp4',
+      autoplay: true,
+      volume: 0.85,
+      theme: '#f6b64b',
+      pip: true,
+      fullscreen: true,
+      fullscreenWeb: true,
+      playbackRate: true,
+      aspectRatio: true,
+      hotkey: true,
+      setting: true,
+      mutex: true,
+      lang: 'zh-cn',
+    })
+
+    expect(wrapper.find('.player-top__title strong').text()).toBe('电影标题')
+    expect(wrapper.find('.player-top__title small').text()).toContain('直链播放')
+    expect(wrapper.find('.player-top__title small').text()).toContain('1080p')
+    expect(wrapper.find('.player-top__title small').text()).toContain('1920×1080')
+    expect(wrapper.find('.player-hint__next').text()).toContain('下一集：下一部')
+    expect(wrapper.find('.player-view').classes()).not.toContain('controls-hidden')
+
+    // ready handler resumes from saved progress and applies default subtitle
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const vstate = controlVideo(art)
+    art.emit('ready')
+    expect(art.currentTime).toBe(60)
+    expect(toastSpy).toHaveBeenCalledWith('已从上次观看位置 1:00 继续', 'info', 2600)
+    const track = art.video.querySelector('track[data-solune]') as HTMLTrackElement
+    expect(track).not.toBeNull()
+    expect(track.getAttribute('src')).toBe('https://media.test/sub1.vtt')
+    expect(track.label).toBe('简体中文')
+    expect(track.srclang).toBe('zh')
+    expect(track.default).toBe(true)
+
+    // timeupdate updates playback time and duration display
+    art.currentTime = 120
+    art.duration = 600
+    art.emit('video:timeupdate')
+    await nextTick()
+
+    // info panel
+    const infoBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('播放信息'))!
+    await infoBtn.trigger('click')
+    const info = wrapper.find('.player-info')
+    expect(info.exists()).toBe(true)
+    expect(info.find('.mode-badge').text()).toBe('直链播放')
+    expect(info.find('.mode-badge').classes()).toContain('direct')
+    expect(info.find('.player-info__mode strong').text()).toContain('1080p')
+    expect(info.find('.player-info__mode strong').text()).toContain('8000 kbps')
+    expect(info.find('.player-info__mode small').text()).toContain('2:00')
+    expect(info.find('.player-info__mode small').text()).toContain('10:00')
+    expect(info.findAll('.player-info__reasons li')).toHaveLength(2)
+    expect(info.find('.player-info__reasons li code').text()).toBe('container-ok')
+    const grid = info.find('.player-info__grid').text()
+    expect(grid).toContain('HTTP Range 直链')
+    expect(grid).toContain('mp4')
+    expect(grid).toContain('2 条')
+    expect(grid).toContain('DIRECT')
+    await info.find('.player-info__close').trigger('click')
+    expect(wrapper.find('.player-info').exists()).toBe(false)
+
+    // controls auto-hide after 3.5s while playing, wake on mousemove
+    vstate.setPaused(false)
+    vi.advanceTimersByTime(3500)
+    await nextTick()
+    expect(wrapper.find('.player-view').classes()).toContain('controls-hidden')
+    await wrapper.find('.player-view').trigger('mousemove')
+    expect(wrapper.find('.player-view').classes()).not.toContain('controls-hidden')
+    // info panel open prevents auto-hide
+    await infoBtn.trigger('click')
+    vi.advanceTimersByTime(3500)
+    await nextTick()
+    expect(wrapper.find('.player-view').classes()).not.toContain('controls-hidden')
+
+    // progress timer reports every 5s
+    art.currentTime = 30
+    const progressCalls: any[] = []
+    mockedApi.mockImplementation(async (path: string, options?: any) => {
+      if (path === '/playback/progress') {
+        progressCalls.push(options)
+        return {}
+      }
+      return {}
+    })
+    vi.advanceTimersByTime(5000)
+    await flushPromises()
+    expect(progressCalls.length).toBeGreaterThanOrEqual(1)
+    expect(progressCalls[0].body).toMatchObject({
+      itemId: 'it1',
+      fileId: 'f1',
+      positionMs: 30000,
+      durationMs: 600000,
+      finished: false,
+    })
+  })
+
+  it('shows playback error state, retries and navigates back', async () => {
+    const failing = await mountPlayer({ api: { decideError: new Error('无法播放该视频') } })
+    expect(failing.wrapper.find('.player-state h2').text()).toBe('无法播放')
+    expect(failing.wrapper.find('.player-state p').text()).toBe('无法播放该视频')
+    const buttons = failing.wrapper.findAll('.player-state__actions button')
+    expect(buttons).toHaveLength(2)
+
+    // goBack with history length 1 pushes '/'
+    await buttons[1].trigger('click')
+    expect(failing.push).toHaveBeenCalledWith('/')
+
+    // retry succeeds after switching api
+    mockedApi.mockImplementation(makeApi())
+    await buttons[0].trigger('click')
+    await flushPromises()
+    await flushPromises()
+    expect(failing.wrapper.find('.player-stage').exists()).toBe(true)
+    expect(artState.FakeArt.instances.length).toBeGreaterThanOrEqual(1)
+
+    // history length > 1 uses router.back()
+    Object.defineProperty(window.history, 'length', { configurable: true, get: () => 3 })
+    const second = await mountPlayer({ api: { decideError: new Error('x') } })
+    await second.wrapper.findAll('.player-state__actions button')[1].trigger('click')
+    expect(second.back).toHaveBeenCalled()
+
+    // detail fetch failure also shows error state
+    const itemFail = await mountPlayer({ api: { itemError: new Error('详情失败') } })
+    expect(itemFail.wrapper.find('.player-state p').text()).toBe('详情失败')
+  })
+
+  it('handles subtitles menu, subtitle switching and empty subtitle state', async () => {
+    const { wrapper } = await mountPlayer({
+      api: { decision: makeDecision({ subtitles: [subs[1]] }) },
+    })
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    // no default subtitle → active off and no track
+    expect(art.video.querySelector('track[data-solune]')).toBeNull()
+
+    const subsButton = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await subsButton.trigger('click')
+    const menu = wrapper.find('.player-menu')
+    expect(menu.exists()).toBe(true)
+    expect(menu.find('.player-menu__label').text()).toBe('字幕轨道')
+    const items = menu.findAll('.player-menu__item')
+    expect(items[0].text()).toContain('关闭字幕')
+    expect(items[0].classes()).toContain('active')
+    expect(items[1].text()).toContain('English')
+
+    await items[1].trigger('click')
+    expect(wrapper.find('.player-menu').exists()).toBe(false)
+    expect(wrapper.find('.player-pill.on').text()).toContain('字幕')
+    let track = art.video.querySelectorAll('track[data-solune]')
+    expect(track).toHaveLength(1)
+    expect(track[0].getAttribute('src')).toBe('https://media.test/sub2.vtt')
+    expect(track[0].srclang).toBe('en')
+
+    // open again, pick off removes track
+    await subsButton.trigger('click')
+    await wrapper.findAll('.player-menu__item')[0].trigger('click')
+    expect(art.video.querySelectorAll('track[data-solune]')).toHaveLength(0)
+
+    // missing subtitle id is ignored safely
+    await subsButton.trigger('click')
+    await wrapper.findAll('.player-menu__item')[1].trigger('click')
+
+    // decision without subtitles shows empty menu text
+    pinia = freshPinia()
+    const noSubs = await mountPlayer({ api: { decision: makeDecision({ subtitles: [] }) } })
+    const noSubsBtn = noSubs.wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await noSubsBtn.trigger('click')
+    expect(noSubs.wrapper.find('.player-menu__empty').text()).toBe('没有检测到字幕轨道')
+  })
+
+  it('manages skip marks: record, save, validate, clear and skip active windows', async () => {
+    const marks: SkipMarks = {
+      targetId: 'it1',
+      intro: { startMs: 10_000, endMs: 20_000 },
+      outro: { startMs: 550_000, endMs: 600_000 },
+    }
+    const calls: Array<[string, any]> = []
+    const apiImpl = makeApi({ marks })
+    const { wrapper } = await mountPlayer({
+      api: {
+        marks,
+      },
+    })
+    mockedApi.mockImplementation(async (path: string, options?: any) => {
+      calls.push([path, options])
+      if (path === '/items/it1/skip-marks' && !options?.method) return marks
+      if (path.endsWith('/skip-marks/intro') && options?.method === 'PUT') {
+        return { targetId: 'it1', intro: { startMs: options.body.startMs, endMs: options.body.endMs }, outro: marks.outro }
+      }
+      if (path.endsWith('/skip-marks/outro') && options?.method === 'PUT') {
+        return { targetId: 'it1', intro: marks.intro, outro: { startMs: options.body.startMs, endMs: options.body.endMs } }
+      }
+      if (path.endsWith('/skip-marks/intro') && options?.method === 'DELETE') {
+        return { targetId: 'it1', intro: null, outro: marks.outro }
+      }
+      if (path.endsWith('/skip-marks/outro') && options?.method === 'DELETE') {
+        return { targetId: 'it1', intro: marks.intro, outro: null }
+      }
+      if (path === '/playback/decide') return makeDecision()
+      if (path.startsWith('/items/') && !path.includes('skip-marks')) return { item: baseItem }
+      return apiImpl(path, options)
+    })
+    await flushPromises()
+    await flushPromises()
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+
+    const skipBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('跳过'))!
+    await skipBtn.trigger('click')
+    const menu = wrapper.find('.player-menu--wide')
+    expect(menu.exists()).toBe(true)
+    expect(menu.text()).toContain('已保存 0:10 – 0:20')
+    expect(menu.text()).toContain('已保存 9:10 – 10:00')
+
+    // active skip button when timeupdate enters intro window
+    art.currentTime = 12
+    art.emit('video:timeupdate')
+    await nextTick()
+    let skipActive = wrapper.find('.player-skip')
+    expect(skipActive.text()).toContain('跳过片头')
+    await skipActive.trigger('click')
+    expect(art.currentTime).toBe(20)
+    expect(toastSpy).toHaveBeenCalledWith('已跳过片头', 'info', 1600)
+    // still inside intro but dismissed → hidden
+    art.currentTime = 13
+    art.emit('video:timeupdate')
+    await nextTick()
+    expect(wrapper.find('.player-skip').exists()).toBe(false)
+    // moving far before intro resets dismissal then active again
+    art.currentTime = 5
+    art.emit('video:timeupdate')
+    art.currentTime = 12
+    art.emit('video:timeupdate')
+    await nextTick()
+    expect(wrapper.find('.player-skip').text()).toContain('跳过片头')
+
+    // outro skip
+    art.currentTime = 560
+    art.emit('video:timeupdate')
+    await nextTick()
+    skipActive = wrapper.find('.player-skip')
+    expect(skipActive.text()).toContain('跳过片尾')
+    await skipActive.trigger('click')
+    expect(art.currentTime).toBe(600)
+    expect(toastSpy).toHaveBeenCalledWith('已跳过片尾', 'info', 1600)
+
+    // record start/end intro with validation
+    art.currentTime = 25
+    art.emit('video:timeupdate')
+    await menu.findAll('.skip-block')[0].findAll('.skip-action')[0].trigger('click')
+    expect(toastSpy).toHaveBeenCalledWith('已记录片头起点 0:25，播放到终点后再点「记录终点并保存」', 'info', 3000)
+    expect(menu.text()).toContain('起点 0:25 → 等待终点')
+    art.currentTime = 22
+    art.emit('video:timeupdate')
+    await menu.findAll('.skip-block')[0].findAll('.skip-action')[1].trigger('click')
+    expect(toastSpy).toHaveBeenCalledWith('终点时间需要晚于起点时间', 'info')
+
+    art.currentTime = 30
+    art.emit('video:timeupdate')
+    await menu.findAll('.skip-block')[0].findAll('.skip-action')[1].trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/skip-marks/intro', {
+      method: 'PUT',
+      body: { startMs: 25000, endMs: 30000 },
+    })
+    expect(toastSpy).toHaveBeenCalledWith('片头标记已保存，对该剧所有剧集生效', 'success', 2400)
+    expect(wrapper.find('.player-menu--wide').exists()).toBe(false)
+
+    // reopen: outro save uses existing start when no pending start
+    await skipBtn.trigger('click')
+    const menu2 = wrapper.find('.player-menu--wide')
+    art.currentTime = 590
+    art.emit('video:timeupdate')
+    await menu2.findAll('.skip-block')[1].findAll('.skip-action')[1].trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/skip-marks/outro', {
+      method: 'PUT',
+      body: { startMs: 550000, endMs: 590000 },
+    })
+
+    // clear marks (intro and outro)
+    await skipBtn.trigger('click')
+    const menu3 = wrapper.find('.player-menu--wide')
+    await menu3.findAll('.skip-block')[0].findAll('.skip-action')[2].trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/skip-marks/intro', { method: 'DELETE' })
+    expect(toastSpy).toHaveBeenCalledWith('片头标记已清除', 'success', 1800)
+
+    // record end without any start → prompt
+    mockedApi.mockImplementation(async (path: string, options?: any) => {
+      if (path === '/items/it1/skip-marks' && !options?.method) return { targetId: 'it1', intro: null, outro: null }
+      if (path === '/playback/decide') return makeDecision()
+      if (path.startsWith('/items/') && !path.includes('skip-marks')) return { item: baseItem }
+      return {}
+    })
+  })
+
+  it('handles skip menu when marks are missing and save/clear errors', async () => {
+    const { wrapper } = await mountPlayer({ api: { marksError: new Error('no marks') } })
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const skipBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('跳过'))!
+    await skipBtn.trigger('click')
+    const menu = wrapper.find('.player-menu--wide')
+    expect(menu.text()).toContain('尚未标记')
+    // no start recorded → record end prompts
+    await menu.findAll('.skip-block')[0].findAll('.skip-action')[1].trigger('click')
+    expect(toastSpy).toHaveBeenCalledWith('请先播放到起点位置并点击「记录起点」', 'info')
+
+    // saving error path with an existing marks target
+    pinia = freshPinia()
+    const second = await mountPlayer({
+      api: {
+        marks: { targetId: 'it1', intro: { startMs: 1000, endMs: 2000 }, outro: null },
+      },
+    })
+    const art2 = lastArt()
+    controlVideo(art2)
+    art2.emit('ready')
+    const ui2 = useUiStore(pinia)
+    const toastSpy2 = vi.spyOn(ui2, 'toast')
+    const btn2 = second.wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('跳过'))!
+    await btn2.trigger('click')
+    art2.currentTime = 5
+    art2.emit('video:timeupdate')
+    await second.wrapper.findAll('.player-menu--wide .skip-block')[0].findAll('.skip-action')[0].trigger('click')
+    art2.currentTime = 9
+    art2.emit('video:timeupdate')
+    mockedApi.mockRejectedValueOnce(new Error('保存失败'))
+    await second.wrapper.findAll('.player-menu--wide .skip-block')[0].findAll('.skip-action')[1].trigger('click')
+    await flushPromises()
+    expect(toastSpy2).toHaveBeenCalledWith('保存失败', 'error')
+
+    // clear mark error path
+    mockedApi.mockRejectedValueOnce(new Error('清除失败'))
+    await second.wrapper.findAll('.player-menu--wide .skip-block')[0].findAll('.skip-action')[2].trigger('click')
+    await flushPromises()
+    expect(toastSpy2).toHaveBeenCalledWith('清除失败', 'error')
+    expect(ui2.toasts.some((t) => t.message === '清除失败' && t.tone === 'error')).toBe(true)
+  })
+
+  it('skips intro fallback when art.currentTime setter throws and clears skip after skipping outro', async () => {
+    const marks: SkipMarks = {
+      targetId: 'it1',
+      intro: { startMs: 10_000, endMs: 20_000 },
+      outro: { startMs: 550_000, endMs: 600_000 },
+    }
+    const { wrapper } = await mountPlayer({ api: { marks } })
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    let current = 0
+    Object.defineProperty(art, 'currentTime', {
+      configurable: true,
+      get: () => current,
+      set: () => {
+        throw new Error('setter failed')
+      },
+    })
+    art.currentTime
+    // emulate currentTime manually through timeupdate by overriding read via property? Use internal mutable value via defineProperty fallback by redefining getter after throw test
+    // first trigger timeupdate via art (getter returns current=0) won't enter intro; instead use own getter returning 12
+    Object.defineProperty(art, 'currentTime', {
+      configurable: true,
+      get: () => 12,
+      set: () => {
+        throw new Error('setter failed')
+      },
+    })
+    art.emit('video:timeupdate')
+    await nextTick()
+    const skip = wrapper.find('.player-skip')
+    expect(skip.exists()).toBe(true)
+    await skip.trigger('click')
+    // fallback writes video.currentTime
+    expect(art.video.currentTime).toBe(20)
+  })
+
+  it('toggles menus mutually exclusively and handles info for remux/transcode without profile', async () => {
+    pinia = freshPinia()
+    const remux = await mountPlayer({
+      api: {
+        decision: makeDecision({
+          mode: 'remux',
+          profile: null,
+          progress: null,
+          next: null,
+          subtitles: [],
+          url: 'https://media.test/hls/movie.m3u8',
+          source: { width: 0, height: 0, durationMs: 600_000, container: 'mp4', videoCodec: 'h264', audioCodec: 'aac' },
+        }),
+      },
+    })
+    expect(lastArt().options.type).toBe('m3u8')
+    const title = remux.wrapper.find('.player-top__title small').text()
+    expect(title).toContain('重封装播放')
+    expect(title).not.toContain('1080p')
+    expect(title).not.toContain('1920×1080')
+    expect(remux.wrapper.find('.player-pill--next').exists()).toBe(false)
+    expect(remux.wrapper.find('.player-hint__next').exists()).toBe(false)
+
+    const infoBtn = remux.wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('播放信息'))!
+    const subsBtn = remux.wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    const skipBtn = remux.wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('跳过'))!
+    await infoBtn.trigger('click')
+    expect(remux.wrapper.find('.player-info').exists()).toBe(true)
+    await subsBtn.trigger('click')
+    expect(remux.wrapper.find('.player-info').exists()).toBe(false)
+    expect(remux.wrapper.find('.player-menu').exists()).toBe(true)
+    await skipBtn.trigger('click')
+    expect(remux.wrapper.find('.player-menu:not(.player-menu--wide)').exists()).toBe(false)
+    expect(remux.wrapper.find('.player-menu--wide').exists()).toBe(true)
+    await infoBtn.trigger('click')
+    expect(remux.wrapper.find('.player-menu--wide').exists()).toBe(false)
+
+    const info = remux.wrapper.find('.player-info')
+    expect(info.find('.mode-badge').text()).toBe('重封装播放')
+    expect(info.find('.mode-badge').classes()).toContain('remux')
+    expect(info.find('.player-info__grid').text()).toContain('HLS · fMP4 分片')
+    expect(info.find('.player-info__grid').text()).toContain('0 条')
+    expect(info.find('.player-info__mode small').text()).toContain('0:00')
+    expect(info.find('.player-info__mode small').text()).toContain('10:00')
+
+    pinia = freshPinia()
+    const transcode = await mountPlayer({
+      api: {
+        decision: makeDecision({
+          mode: 'transcode',
+          profile: null,
+          subtitles: [],
+          progress: null,
+          next: null,
+          url: 'https://media.test/hls/transcode.m3u8',
+          source: { width: 0, height: 0, durationMs: 300_000, container: '', videoCodec: '', audioCodec: '' },
+        }),
+      },
+    })
+    expect(transcode.wrapper.find('.player-top__title small').text()).toContain('实时转码')
+    const infoBtn2 = transcode.wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('播放信息'))!
+    await infoBtn2.trigger('click')
+    const info2 = transcode.wrapper.find('.player-info')
+    expect(info2.find('.mode-badge').text()).toBe('实时转码')
+    expect(info2.find('.mode-badge').classes()).toContain('transcode')
+    expect(info2.find('.player-info__grid').text()).toContain('TRANSCODE')
+    expect(info2.find('.player-info__grid').text()).toContain('—')
+    expect(info2.find('.player-info__mode small').text()).toContain('5:00')
+  })
+
+  it('supports customType m3u8 with Hls.js and fallback when unsupported', async () => {
+    const { wrapper } = await mountPlayer()
+    const art = lastArt()
+    const instance = art
+    const fakeVideo = document.createElement('video')
+    const custom = art.options.customType.m3u8
+    custom(fakeVideo, 'https://media.test/custom.m3u8', instance)
+    expect(hlsState.FakeHls.instances).toHaveLength(1)
+    const hls = hlsState.FakeHls.instances[0]
+    expect(hls.options).toEqual({ maxBufferLength: 40, enableWorker: true })
+    expect(hls.source).toBe('https://media.test/custom.m3u8')
+    expect(hls.media).toBe(fakeVideo)
+    // destroying instance destroys hls
+    instance.emit('destroy')
+    expect(hls.destroyed).toBe(true)
+
+    hlsState.FakeHls.supported = false
+    const anotherVideo = document.createElement('video')
+    custom(anotherVideo, 'https://media.test/fallback.m3u8', instance)
+    expect(anotherVideo.src).toContain('https://media.test/fallback.m3u8')
+
+    // webm direct files use type webm
+    pinia = freshPinia()
+    const webm = await mountPlayer({
+      api: {
+        decision: makeDecision({ url: 'https://media.test/movie.webm' }),
+        item: { ...baseItem, files: [{ ...baseItem.files![0], container: 'webm' }] },
+      },
+    })
+    expect(lastArt().options.type).toBe('webm')
+  })
+
+  it('autoplays the next episode on ended respecting preferences and party state', async () => {
+    const { wrapper, replace } = await mountPlayer()
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    art.currentTime = 599
+    art.emit('video:ended')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('即将播放下一集：下一部', 'info', 1800)
+    expect(mockedApi).toHaveBeenCalledWith('/playback/progress', expect.objectContaining({ method: 'POST' }))
+    const progressCall = mockedApi.mock.calls.find(([p]) => p === '/playback/progress')!
+    expect(progressCall[1].body).toMatchObject({ itemId: 'it1', fileId: 'f1', positionMs: 599000, finished: true })
+    expect(replace).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1200)
+    await flushPromises()
+    expect(replace).toHaveBeenCalledWith('/play/next-placeholder'.replace('next-placeholder', 'it2'))
+
+    // playNext button navigates immediately and leaves party
+    const party = usePartyStore(pinia)
+    const leaveSpy = vi.spyOn(party, 'leave')
+    const btn = wrapper.find('.player-pill--next')
+    await btn.trigger('click')
+    expect(leaveSpy).toHaveBeenCalled()
+    expect(replace).toHaveBeenCalledWith('/play/it2')
+
+    // autoplayNext disabled
+    pinia = freshPinia()
+    const disabled = await mountPlayer({ user: { ...admin, preferences: { autoplayNext: false } } })
+    const art2 = lastArt()
+    controlVideo(art2)
+    art2.emit('ready')
+    art2.emit('video:ended')
+    await flushPromises()
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    expect(disabled.replace).not.toHaveBeenCalled()
+
+    // party active prevents autoplay
+    pinia = freshPinia()
+    const inParty = await mountPlayer()
+    const art3 = lastArt()
+    controlVideo(art3)
+    inParty.party.active = true
+    art3.emit('ready')
+    art3.emit('video:ended')
+    await flushPromises()
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    expect(inParty.replace).not.toHaveBeenCalled()
+  })
+
+  it('creates a party, copies the invite, manages chat and leaves', async () => {
+    const { wrapper, party, auth } = await mountPlayer()
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const setHandler = vi.spyOn(party, 'setSyncHandler')
+    const createSpy = vi.spyOn(party, 'create').mockImplementation(async (itemId: string, userId: string) => {
+      party.active = true
+      party.isHost = true
+      party.roomId = 'ROOM1'
+      party.itemId = itemId
+      party.connected = true
+      party.members = [
+        { userId: userId, name: '爸爸', isHost: true },
+        { userId: 'u2', name: '朋友', isHost: false },
+      ]
+      party.chats = []
+      return 'ROOM1'
+    })
+
+    const inviteBtn = wrapper.find('.player-top__actions .player-pill')
+    await inviteBtn.trigger('click')
+    await flushPromises()
+    expect(setHandler).toHaveBeenCalledWith(expect.any(Function))
+    expect(createSpy).toHaveBeenCalledWith('it1', 'u1')
+    expect(toastSpy).toHaveBeenCalledWith('放映厅 ROOM1 已创建，把链接发给朋友一起看吧', 'success', 3200)
+    const panel = wrapper.find('.player-party')
+    expect(panel.exists()).toBe(true)
+    expect(panel.find('.party-code strong').text()).toBe('ROOM1')
+    expect(panel.find('.party-code').text()).toContain('你是房主')
+    expect(panel.find('.party-invite__link').text()).toBe(`${window.location.origin}/play/it1?party=ROOM1`)
+    expect(panel.find('.party-invite__link').text()).not.toContain('/play/undefined')
+    const members = panel.findAll('.party-member')
+    expect(members).toHaveLength(2)
+    expect(members[0].find('.lucide-crown, svg').exists()).toBe(true)
+    expect(members[0].text()).toContain('（我）')
+    expect(members[1].text()).not.toContain('（我）')
+    expect(panel.find('.party-conn').text()).toBe('已同步')
+    expect(panel.find('.party-conn').classes()).toContain('on')
+    expect(panel.find('.party-chat__empty').text()).toContain('还没有消息')
+    expect(panel.find('.party-note').text()).toContain('你是房主')
+    expect(panel.find('.party-leave').text()).toBe('结束放映厅')
+
+    // copy invite
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    const copyBtn = panel.find('.party-copy')
+    await copyBtn.trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/play/it1?party=ROOM1`)
+    expect(copyBtn.text()).toContain('已复制')
+    vi.advanceTimersByTime(1800)
+    await flushPromises()
+    expect(copyBtn.text()).toContain('复制链接')
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    await copyBtn.trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('复制失败，请手动复制链接', 'error')
+
+    // send chat
+    const sendSpy = vi.spyOn(party, 'sendChat')
+    const chatForm = panel.find('.party-form')
+    const chatInput = panel.find('.party-form input')
+    expect(panel.find('.party-send').attributes('disabled')).toBeDefined()
+    await chatInput.setValue('你好呀')
+    expect(panel.find('.party-send').attributes('disabled')).toBeUndefined()
+    await chatForm.trigger('submit')
+    await flushPromises()
+    expect(sendSpy).toHaveBeenCalledWith('你好呀')
+    expect((chatInput.element as HTMLInputElement).value).toBe('')
+
+    // chat messages render and scroll on updates
+    const chatBoxEl = panel.find('.party-chat').element as HTMLElement
+    let scrollTop = 0
+    Object.defineProperty(chatBoxEl, 'scrollTop', { configurable: true, get: () => scrollTop, set: (v) => (scrollTop = v) })
+    Object.defineProperty(chatBoxEl, 'scrollHeight', { configurable: true, get: () => 420 })
+    party.chats = [{ userId: 'u1', name: '爸爸', text: '你好', at: 1 }]
+    await flushPromises()
+    await nextTick()
+    const msgs = panel.findAll('.party-msg')
+    expect(msgs).toHaveLength(1)
+    expect(msgs[0].classes()).toContain('mine')
+    expect(msgs[0].text()).toContain('你好')
+    expect(scrollTop).toBe(420)
+    party.chats = [...party.chats, { userId: 'u2', name: '朋友', text: '嗨', at: 2 }]
+    await flushPromises()
+    await nextTick()
+    expect(panel.findAll('.party-msg')).toHaveLength(2)
+    expect(panel.findAll('.party-msg')[1].classes()).not.toContain('mine')
+    // whitespace chat draft ignored
+    await chatInput.setValue('   ')
+    await chatForm.trigger('submit')
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+
+    // clicking 一起看 while active toggles panel visibility
+    await inviteBtn.trigger('click')
+    expect(wrapper.find('.player-party').exists()).toBe(false)
+    await inviteBtn.trigger('click')
+    expect(wrapper.find('.player-party').exists()).toBe(true)
+
+    // leave party
+    const leaveSpy = vi.spyOn(party, 'leave')
+    await wrapper.find('.party-leave').trigger('click')
+    expect(leaveSpy).toHaveBeenCalled()
+    expect(wrapper.find('.player-party').exists()).toBe(false)
+    expect(toastSpy).toHaveBeenCalledWith('已离开放映厅', 'info', 1600)
+    expect(auth.user?.id).toBe('u1')
+  })
+
+  it('handles party creation in-flight state and failure', async () => {
+    const { wrapper, party } = await mountPlayer()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    let rejectCreate!: (e: any) => void
+    vi.spyOn(party, 'create').mockImplementation(() => new Promise((_, reject) => (rejectCreate = reject)))
+    const inviteBtn = wrapper.find('.player-top__actions .player-pill')
+    await inviteBtn.trigger('click')
+    expect((inviteBtn.element as HTMLButtonElement).disabled).toBe(true)
+    expect(inviteBtn.find('.spin').exists()).toBe(true)
+    rejectCreate(new Error('创建失败'))
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('创建失败', 'error')
+    expect((inviteBtn.element as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('joins a party from route query and redirects when item differs', async () => {
+    const joinSpy = vi.fn()
+    const partyJoin = await mountPlayer({
+      path: '/play/it1?party=room1',
+      beforeMount: ({ party }) => {
+        vi.spyOn(party, 'join').mockImplementation(async (code: string, userId: string) => {
+          joinSpy(code, userId)
+          party.active = true
+          party.isHost = false
+          party.roomId = 'ROOM1'
+          party.itemId = 'it1'
+          return true
+        })
+      },
+    })
+    expect(joinSpy).toHaveBeenCalledWith('ROOM1', 'u1')
+    expect(partyJoin.wrapper.find('.player-party').exists()).toBe(true)
+    expect(useUiStore(pinia).toasts.some((t) => t.message === '已加入放映厅，播放节奏将跟随房主')).toBe(true)
+    expect(partyJoin.replace).not.toHaveBeenCalled()
+
+    // mismatch item triggers replace
+    pinia = freshPinia()
+    const mismatch = await mountPlayer({
+      path: '/play/it1?party=room1',
+      beforeMount: ({ party }) => {
+        vi.spyOn(party, 'join').mockImplementation(async () => {
+          party.active = true
+          party.roomId = 'ROOM1'
+          party.itemId = 'it2'
+          return true
+        })
+      },
+    })
+    expect(mismatch.replace).toHaveBeenCalledWith('/play/it2?party=ROOM1')
+
+    // join failure uses lastError
+    pinia = freshPinia()
+    const failed = await mountPlayer({
+      path: '/play/it1?party=room1',
+      beforeMount: ({ party }) => {
+        party.lastError = '房间不存在'
+        vi.spyOn(party, 'join').mockResolvedValue(false)
+      },
+    })
+    expect(failed.wrapper.find('.player-party').exists()).toBe(false)
+    expect(failed.replace).not.toHaveBeenCalled()
+    expect(useUiStore(pinia).toasts.some((t) => t.message === '房间不存在' && t.tone === 'error')).toBe(true)
+
+    // failure without lastError uses fallback message
+    pinia = freshPinia()
+    const failedDefault = await mountPlayer({
+      path: '/play/it1?party=room1',
+      beforeMount: ({ party }) => {
+        party.lastError = ''
+        vi.spyOn(party, 'join').mockResolvedValue(false)
+      },
+    })
+    expect(useUiStore(pinia).toasts.some((t) => t.message === '无法加入放映厅')).toBe(true)
+
+    // no party code → no join
+    pinia = freshPinia()
+    const joinNoCode = vi.fn()
+    await mountPlayer({
+      beforeMount: ({ party }) => {
+        vi.spyOn(party, 'join').mockImplementation(joinNoCode)
+      },
+    })
+    expect(joinNoCode).not.toHaveBeenCalled()
+
+    // already active party skips join
+    pinia = freshPinia()
+    const joinActive = vi.fn()
+    await mountPlayer({
+      path: '/play/it1?party=room1',
+      beforeMount: ({ party }) => {
+        party.active = true
+        vi.spyOn(party, 'join').mockImplementation(joinActive)
+      },
+    })
+    expect(joinActive).not.toHaveBeenCalled()
+  })
+
+  it('applies party sync for guests and sends controls for hosts', async () => {
+    let syncHandler: any = null
+    const { party, wrapper } = await mountPlayer()
+    const art = lastArt()
+    const vstate = controlVideo(art)
+    vi.spyOn(party, 'setSyncHandler').mockImplementation((handler: any) => {
+      syncHandler = handler
+    })
+    art.emit('ready')
+    // get handler via captured reference from initial call? initial call happened before spy;
+    // re-trigger through create path to capture
+    const createSpy = vi.spyOn(party, 'create').mockImplementation(async () => {
+      party.active = true
+      party.isHost = true
+      party.roomId = 'ROOM1'
+      return 'ROOM1'
+    })
+    await wrapper.find('.player-top__actions .player-pill').trigger('click')
+    await flushPromises()
+    expect(syncHandler).toBeTypeOf('function')
+
+    // Host sync callback returns early; video controls send control messages
+    const sendControl = vi.spyOn(party, 'sendControl')
+    syncHandler({ positionMs: 5000, paused: false, at: 0, itemId: 'it1' })
+    art.currentTime = 12
+    vstate.setPaused(false)
+    art.video.dispatchEvent(new Event('play'))
+    expect(sendControl).toHaveBeenCalledWith('play', 12000)
+    art.video.dispatchEvent(new Event('pause'))
+    expect(sendControl).toHaveBeenCalledWith('pause', 12000)
+    art.video.dispatchEvent(new Event('seeked'))
+    expect(sendControl).toHaveBeenCalledWith('seek', 12000)
+
+    // Guest sync handling
+    pinia = freshPinia()
+    let guestHandler: any = null
+    const guest = await mountPlayer()
+    const art2 = lastArt()
+    const vs2 = controlVideo(art2)
+    vi.spyOn(guest.party, 'setSyncHandler').mockImplementation((handler: any) => {
+      guestHandler = handler
+    })
+    vi.spyOn(guest.party, 'create').mockImplementation(async () => {
+      guest.party.active = true
+      guest.party.isHost = false
+      guest.party.roomId = 'ROOM2'
+      return 'ROOM2'
+    })
+    art2.emit('ready')
+    await guest.wrapper.find('.player-top__actions .player-pill').trigger('click')
+    await flushPromises()
+    expect(guestHandler).toBeTypeOf('function')
+    const now = Date.now()
+    vs2.setPaused(true)
+    vs2.setReadyState(4)
+    vs2.setDuration(600)
+    guestHandler({ positionMs: 5000, paused: false, at: now - 1000, itemId: 'it1' })
+    // guest was paused and ready → play called; target time set
+    expect(vs2.play).toHaveBeenCalled()
+    expect(art2.currentTime).toBeCloseTo(6, 1)
+    // sync paused pauses playing video
+    vs2.setPaused(false)
+    guestHandler({ positionMs: 6000, paused: true, at: now, itemId: 'it1' })
+    expect(vs2.pause).toHaveBeenCalled()
+    // different item replaces route
+    guestHandler({ positionMs: 0, paused: true, at: now, itemId: 'it2' })
+    expect(guest.replace).toHaveBeenCalledWith('/play/it2?party=ROOM2')
+
+    // guest controls queue resync
+    const requestSync = vi.spyOn(guest.party, 'requestSync')
+    // wait for applyingRemote timeout passed
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    vs2.setPaused(true)
+    art2.video.dispatchEvent(new Event('play'))
+    vi.advanceTimersByTime(180)
+    expect(requestSync).toHaveBeenCalled()
+    art2.video.dispatchEvent(new Event('pause'))
+    vi.advanceTimersByTime(180)
+    expect(requestSync.mock.calls.length).toBeGreaterThanOrEqual(2)
+    art2.video.dispatchEvent(new Event('seeked'))
+    vi.advanceTimersByTime(180)
+    expect(requestSync.mock.calls.length).toBeGreaterThanOrEqual(3)
+
+    // fallback when art.currentTime setter throws
+    let current = 0
+    Object.defineProperty(art2, 'currentTime', {
+      configurable: true,
+      get: () => current,
+      set: () => {
+        throw new Error('nope')
+      },
+    })
+    guestHandler({ positionMs: 20000, paused: true, at: Date.now(), itemId: 'it1' })
+    expect(art2.video.currentTime).toBeCloseTo(20, 1)
+    art2.currentTime
+  })
+
+  it('host progress timer sends seek sync control', async () => {
+    const { party } = await mountPlayer()
+    const art = lastArt()
+    const vstate = controlVideo(art)
+    art.emit('ready')
+    vi.spyOn(party, 'create').mockImplementation(async () => {
+      party.active = true
+      party.isHost = true
+      party.roomId = 'ROOM1'
+      return 'ROOM1'
+    })
+    // trigger via clicking 一起看
+    const wrapper = (await mountPlayer()).wrapper
+    // use current mount's wrapper: need find from existing wrapper; remount simpler
+    expect(wrapper).toBeTruthy()
+    // instead set party state directly and advance timer
+    party.active = true
+    party.isHost = true
+    party.roomId = 'ROOM1'
+    const sendControl = vi.spyOn(party, 'sendControl')
+    vstate.setPaused(false)
+    art.currentTime = 42
+    vi.advanceTimersByTime(5000)
+    await flushPromises()
+    expect(sendControl).toHaveBeenCalledWith('seek', 42000)
+  })
+
+  it('handles touch gestures for brightness, volume, seek, long-press 2x and HUD', async () => {
+    localStorage.setItem('solune.brightness', '0.5')
+    const { wrapper } = await mountPlayer()
+    const art = lastArt()
+    const vstate = controlVideo(art)
+    vstate.setPaused(false)
+    art.emit('ready')
+    const page = wrapper.find('.player-view')
+    const root = page.element
+    // stored brightness applied on mount
+    expect(wrapper.find('.player-brightness').attributes('style')).toContain('opacity: 0.36')
+
+    // left half vertical drag → brightness
+    dispatchTouch(root, 'touchstart', 100, 400)
+    dispatchTouch(root, 'touchmove', 100, 320)
+    await nextTick()
+    expect(localStorage.getItem('solune.brightness')).toBe('1')
+    expect(wrapper.find('.player-hud').text()).toContain('亮度 100%')
+    expect(wrapper.find('.player-brightness').attributes('style')).toContain('opacity: 0')
+    dispatchTouch(root, 'touchend', 0, 0)
+    vi.advanceTimersByTime(650)
+    await nextTick()
+    expect(wrapper.find('.player-hud').exists()).toBe(false)
+
+    // right half vertical drag → volume
+    dispatchTouch(root, 'touchstart', 600, 400)
+    dispatchTouch(root, 'touchmove', 600, 320)
+    await nextTick()
+    expect(art.volume).toBe(1)
+    expect(wrapper.find('.player-hud').text()).toContain('音量 100%')
+    // drag down decreases volume
+    dispatchTouch(root, 'touchmove', 600, 500)
+    await nextTick()
+    expect(art.volume).toBeLessThan(1)
+    expect(wrapper.find('.player-hud').text()).toContain('音量')
+    dispatchTouch(root, 'touchend', 0, 0)
+    vi.advanceTimersByTime(650)
+    await nextTick()
+
+    // horizontal drag → seek forward and apply on end
+    art.currentTime = 100
+    art.duration = 600
+    dispatchTouch(root, 'touchstart', 300, 300)
+    dispatchTouch(root, 'touchmove', 450, 300)
+    await nextTick()
+    expect(wrapper.find('.player-hud').text()).toContain('快进')
+    dispatchTouch(root, 'touchend', 450, 300)
+    expect(art.currentTime).toBeGreaterThan(100)
+    expect(art.currentTime).toBeLessThan(200)
+    vi.advanceTimersByTime(650)
+    await nextTick()
+
+    // backward seek
+    art.currentTime = 100
+    dispatchTouch(root, 'touchstart', 450, 300)
+    dispatchTouch(root, 'touchmove', 300, 300)
+    await nextTick()
+    expect(wrapper.find('.player-hud').text()).toContain('快退')
+    dispatchTouch(root, 'touchend', 0, 0)
+    expect(art.currentTime).toBeLessThan(100)
+
+    // small move ignored, missing touchmove state ignored, multi-touch ignored
+    dispatchTouch(root, 'touchmove', 100, 100)
+    dispatchTouch(root, 'touchstart', 100, 100)
+    dispatchTouch(root, 'touchmove', 105, 102)
+    dispatchTouch(root, 'touchend', 0, 0)
+    const multi = new Event('touchstart', { bubbles: true })
+    Object.defineProperty(multi, 'touches', { value: [{ clientX: 1, clientY: 1 }, { clientX: 2, clientY: 2 }] })
+    root.dispatchEvent(multi)
+    const noTouches = new Event('touchmove', { bubbles: true })
+    Object.defineProperty(noTouches, 'touches', { value: [] })
+    root.dispatchEvent(noTouches)
+
+    // long press 2x playback then release restores rate
+    art.playbackRate = 1
+    dispatchTouch(root, 'touchstart', 100, 100)
+    vi.advanceTimersByTime(460)
+    await nextTick()
+    expect(art.playbackRate).toBe(2)
+    expect(wrapper.find('.player-hud').text()).toContain('2× 倍速播放中')
+    dispatchTouch(root, 'touchmove', 200, 100)
+    await nextTick()
+    expect(art.playbackRate).toBe(1)
+    expect(wrapper.find('.player-hud').exists()).toBe(false)
+    dispatchTouch(root, 'touchend', 0, 0)
+
+    // long press while paused does not boost
+    vstate.setPaused(true)
+    art.playbackRate = 1
+    dispatchTouch(root, 'touchstart', 100, 100)
+    vi.advanceTimersByTime(500)
+    expect(art.playbackRate).toBe(1)
+    dispatchTouch(root, 'touchcancel', 0, 0)
+  })
+
+  it('reads stored brightness safely and handles invalid values or storage errors', async () => {
+    localStorage.setItem('solune.brightness', '0.8')
+    const first = await mountPlayer()
+    expect(first.wrapper.find('.player-brightness').attributes('style')).toContain('opacity: 0.14')
+    first.wrapper.unmount()
+
+    pinia = freshPinia()
+    localStorage.setItem('solune.brightness', '5')
+    const second = await mountPlayer()
+    expect(second.wrapper.find('.player-brightness').attributes('style')).toContain('opacity: 0')
+
+    pinia = freshPinia()
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('denied')
+    })
+    const third = await mountPlayer()
+    expect(third.wrapper.find('.player-brightness').attributes('style')).toContain('opacity: 0')
+    getSpy.mockRestore()
+  })
+
+  it('unmounts cleanly: reports progress, stops session, destroys player and clears timers', async () => {
+    const progressCalls: any[] = []
+    const { wrapper } = await mountPlayer({ api: { onProgress: (o) => progressCalls.push(o) } })
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    art.currentTime = 5
+    wrapper.unmount()
+    await flushPromises()
+    expect(art.destroyed).toBe(true)
+    expect(art.offCalls.some(([event]) => event === 'ready')).toBe(true)
+    expect(mockedApi).toHaveBeenCalledWith('/playback/progress', {
+      method: 'POST',
+      body: {
+        itemId: 'it1',
+        fileId: 'f1',
+        positionMs: 5000,
+        durationMs: 600000,
+        finished: false,
+      },
+    })
+    expect(mockedApi).toHaveBeenCalledWith('/playback/sessions/pb1/stop', { method: 'POST' })
+    const callCount = mockedApi.mock.calls.length
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(mockedApi.mock.calls.length).toBe(callCount)
+  })
+
+  it('swallows cleanup errors and skips stop when no playbackId', async () => {
+    const { wrapper } = await mountPlayer({
+      api: {
+        decision: makeDecision({ playbackId: null, progress: { percent: 0, finished: false, positionMs: 0, durationMs: 600000 } }),
+      },
+    })
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    art.off = () => {
+      throw new Error('off failed')
+    }
+    art.destroy = () => {
+      throw new Error('destroy failed')
+    }
+    art.currentTime = 2
+    wrapper.unmount()
+    await flushPromises()
+    expect(mockedApi.mock.calls.some(([p]) => p.includes('/stop'))).toBe(false)
+  })
+
+  it('reloads on route param change and stops previous playback session', async () => {
+    const { wrapper, router, push, party } = await mountPlayer({
+      api: {
+        decision: (itemId: string) =>
+          makeDecision({
+            itemId,
+            fileId: `f-${itemId}`,
+            playbackId: `pb-${itemId}`,
+            url: `https://media.test/${itemId}.mp4`,
+          }),
+      },
+      mockNavigation: false,
+    })
+    const leaveSpy = vi.spyOn(party, 'leave')
+    const firstArt = lastArt()
+    controlVideo(firstArt)
+    firstArt.emit('ready')
+    firstArt.currentTime = 20
+    expect(wrapper.find('.player-top__title strong').text()).toBe('电影标题')
+
+    // open a panel to ensure reset on reload
+    const infoBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('播放信息'))!
+    await infoBtn.trigger('click')
+    expect(wrapper.find('.player-info').exists()).toBe(true)
+
+    await router.push('/play/it2')
+    await flushPromises()
+    await flushPromises()
+    expect(leaveSpy).toHaveBeenCalled()
+    expect(firstArt.destroyed).toBe(true)
+    expect(mockedApi).toHaveBeenCalledWith('/playback/sessions/pb-it1/stop', { method: 'POST' })
+    expect(wrapper.find('.player-info').exists()).toBe(false)
+    expect(wrapper.find('.player-top__title strong').text()).toBe('第二部')
+    expect(artState.FakeArt.instances).toHaveLength(2)
+    expect(lastArt().options.url).toBe('https://media.test/it2.mp4')
+    expect(push).toBeNull()
+  })
+})

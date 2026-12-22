@@ -128,4 +128,4 @@ class EventBus:
             if inspect.isawaitable(result):
                 await asyncio.wait_for(result, timeout=self._handler_timeout)
         except Exception:
-            logger.exception("event handler failed", event=event_type, plugin=source)
+            logger.exception("event handler failed", event_type=event_type, plugin=source)

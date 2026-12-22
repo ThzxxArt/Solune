@@ -310,7 +310,10 @@ def test_series_scan_hierarchy_and_continue(admin_client, ffmpeg_available):
     ).json()
     assert decision["itemId"] == episodes[0]["id"]
     assert decision["next"]["id"] == episodes[1]["id"]
-    assert decision["mode"] == "direct"
+    # The episodes are MKV (H.264/AAC): browsers cannot play Matroska natively → zero-cost remux.
+    assert decision["mode"] == "remux"
+    assert decision["reasons"][0]["code"] == "container_unsupported"
+    assert decision["container"] == "mkv"
 
     # External subtitle track is attached and converted to WebVTT.
     subtitles = decision["subtitles"]

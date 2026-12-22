@@ -2,15 +2,18 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api, refreshSession, tokenStore } from '@/lib/api'
 import type { User } from '@/lib/types'
+import { useUiStore } from './ui'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
   const ready = ref(false)
   const isAdmin = computed(() => user.value?.role === 'admin')
+  const ui = useUiStore()
 
   function apply(payload: { accessToken: string; user: User }) {
     tokenStore.set(payload.accessToken)
     user.value = payload.user
+    ui.syncPreferences(payload.user?.preferences)
   }
 
   async function bootstrap() {
@@ -28,6 +31,7 @@ export const useAuthStore = defineStore('auth', () => {
         const data = await refreshSession()
         if (data?.user) user.value = data.user
       }
+      ui.syncPreferences(user.value?.preferences)
     } finally {
       ready.value = true
     }

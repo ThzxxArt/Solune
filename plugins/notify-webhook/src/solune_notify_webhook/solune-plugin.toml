@@ -1,0 +1,39 @@
+[plugin]
+id = "notify.webhook"
+name = "Webhook 通知渠道"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+description = "订阅领域事件（新作品入库、刮削完成、扫描结束）并向自定义 Webhook 地址推送 JSON。可对接企业微信机器人、Bark、n8n 等，实现追更提醒与自动化。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🔔"
+homepage = "https://github.com/ThzxxArt/Solune"
+
+[permissions]
+"net.outbound" = ["*"]
+"event.subscribe" = ["item.imported", "item.metadata.updated", "library.scanned"]
+
+[[capabilities]]
+point = "notification.channel"
+name = "webhook"
+priority = 50
+
+[capabilities.meta]
+label = "Webhook"
+description = "向任意 URL POST JSON 事件"
+
+[config]
+url = ""
+events = "item.imported,library.scanned"
+
+[config_schema.url]
+label = "Webhook 地址"
+type = "text"
+placeholder = "https://example.com/solune-hook"
+
+[config_schema.events]
+label = "订阅事件（逗号分隔）"
+type = "text"
+placeholder = "item.imported,item.metadata.updated,library.scanned"
+default = "item.imported,library.scanned"

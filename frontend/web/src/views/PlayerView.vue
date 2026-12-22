@@ -3,18 +3,39 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
-import { ArrowLeft, Check, Info, RotateCcw, SkipForward, Subtitles, X } from 'lucide-vue-next'
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Crown,
+  Info,
+  Loader2,
+  RotateCcw,
+  Scissors,
+  Send,
+  SkipForward,
+  Subtitles,
+  Sun,
+  Users,
+  Volume2,
+  X,
+  Zap,
+} from 'lucide-vue-next'
 import { api, errorMessage } from '@/lib/api'
 import { detectCapabilities } from '@/lib/capabilities'
 import { formatDuration, topKind } from '@/lib/media'
-import type { Item, PlaybackDecision } from '@/lib/types'
+import type { Item, PartySync, PlaybackDecision, SkipMark, SkipMarks } from '@/lib/types'
+import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
+import { usePartyStore } from '@/stores/party'
 import { useUiStore } from '@/stores/ui'
 
 const route = useRoute()
 const router = useRouter()
 const ui = useUiStore()
 const libraryStore = useLibraryStore()
+const auth = useAuthStore()
+const party = usePartyStore()
 
 const stageEl = ref<HTMLDivElement | null>(null)
 const item = ref<Item | null>(null)
@@ -23,17 +44,54 @@ const loading = ref(true)
 const error = ref('')
 const showInfo = ref(false)
 const showSubs = ref(false)
+const showSkip = ref(false)
+const showParty = ref(false)
 const activeSub = ref('off')
 const controlsVisible = ref(true)
 const playbackTime = ref(0)
 const playbackDuration = ref(0)
+const chatDraft = ref('')
+const chatList = ref<HTMLDivElement | null>(null)
+const copyState = ref(false)
+const partyBusy = ref(false)
+
+// Skip marks (片头 / 片尾)
+const marks = ref<SkipMarks | null>(null)
+const marksTargetId = ref('')
+const marksBusy = ref(false)
+const activeSkip = ref<'intro' | 'outro' | null>(null)
+const skipDismissed = ref({ intro: false, outro: false })
+const pendingIntroStart = ref<number | null>(null)
+const pendingOutroStart = ref<number | null>(null)
+
+// Touch gestures
+const HUD_INITIAL = { visible: false, kind: 'bright' as 'bright' | 'volume' | 'seek' | 'speed', label: '' }
+const hud = ref({ ...HUD_INITIAL })
+const brightness = ref(1)
 
 let art: InstanceType<typeof Artplayer> | null = null
 let hls: Hls | null = null
 let progressTimer: number | undefined
 let hideTimer: number | undefined
+let hudTimer: number | undefined
 let finished = false
 let readyHandler: (() => void) | null = null
+let attachedVideo: HTMLVideoElement | null = null
+let applyingRemote = false
+let resyncTimer: number | undefined
+let copyTimer: number | undefined
+let touchGesture: {
+  startX: number
+  startY: number
+  mode: 'none' | 'bright' | 'volume' | 'seek'
+  startVolume: number
+  startTime: number
+  moved: boolean
+  longTimer: number | null
+  seekTarget: number
+  rateBefore: number
+  boosting: boolean
+} | null = null
 
 const kind = computed(() => topKind(item.value?.kind, item.value?.library?.kind))
 const titleText = computed(() => {
@@ -53,6 +111,14 @@ const durationForDisplay = computed(() => {
   if (playbackDuration.value > 0) return playbackDuration.value * 1000
   return decision.value?.source.durationMs || 0
 })
+const autoplayNext = computed(() => auth.user?.preferences?.autoplayNext !== false)
+const inviteLink = computed(() => {
+  const current = decision.value
+  if (!current || !party.roomId) return ''
+  return `${window.location.origin}/play/${current.itemId}?party=${party.roomId}`
+})
+const brightnessStyle = computed(() => ({ opacity: Math.max(0, (1 - brightness.value) * 0.72) }))
+const partyMessages = computed(() => party.chats)
 
 function goBack() {
   if (window.history.length > 1) router.back()
@@ -93,6 +159,14 @@ async function stopSession() {
   }
 }
 
+function detachVideoListeners() {
+  if (!attachedVideo) return
+  attachedVideo.removeEventListener('play', onVideoPlay)
+  attachedVideo.removeEventListener('pause', onVideoPause)
+  attachedVideo.removeEventListener('seeked', onVideoSeeked)
+  attachedVideo = null
+}
+
 function destroyPlayer() {
   if (progressTimer) {
     window.clearInterval(progressTimer)
@@ -106,6 +180,7 @@ function destroyPlayer() {
     }
   }
   readyHandler = null
+  detachVideoListeners()
   if (hls) {
     hls.destroy()
     hls = null
@@ -119,6 +194,10 @@ function destroyPlayer() {
     art = null
   }
 }
+
+/* ------------------------------------------------------------------------- */
+/* Subtitles                                                                 */
+/* ------------------------------------------------------------------------- */
 
 function applySubtitle(id: string) {
   activeSub.value = id
@@ -144,11 +223,371 @@ function applySubtitle(id: string) {
   }
 }
 
+/* ------------------------------------------------------------------------- */
+/* 一起看 (Watch Party)                                                      */
+/* ------------------------------------------------------------------------- */
+
+function applyPartySync(sync: PartySync & { itemId?: string }) {
+  if (sync.itemId && item.value && sync.itemId !== item.value.id) {
+    void router.replace(`/play/${sync.itemId}?party=${party.roomId}`)
+    return
+  }
+  if (party.isHost || !art) return
+  const video = art.video
+  applyingRemote = true
+  const now = Date.now()
+  const target = (sync.positionMs + (sync.paused ? 0 : Math.max(0, now - sync.at))) / 1000
+  if (sync.paused && !video.paused) video.pause()
+  if (!sync.paused && video.paused && video.readyState >= 2) video.play().catch(() => undefined)
+  if (Number.isFinite(video.duration) && video.duration > 0 && Math.abs(video.currentTime - target) > 1.5) {
+    try {
+      art.currentTime = target
+    } catch {
+      video.currentTime = target
+    }
+  }
+  window.setTimeout(() => {
+    applyingRemote = false
+  }, 300)
+}
+
+function queueGuestResync() {
+  if (resyncTimer) window.clearTimeout(resyncTimer)
+  resyncTimer = window.setTimeout(() => {
+    if (party.active && !party.isHost && !applyingRemote) party.requestSync()
+  }, 180)
+}
+
+function onVideoPlay() {
+  if (!art) return
+  if (party.active && party.isHost) party.sendControl('play', (art.currentTime || 0) * 1000)
+  else if (party.active && !party.isHost && !applyingRemote) queueGuestResync()
+}
+
+function onVideoPause() {
+  if (!art) return
+  if (party.active && party.isHost) {
+    if (!finished) party.sendControl('pause', (art.currentTime || 0) * 1000)
+  } else if (party.active && !party.isHost && !applyingRemote && !finished) {
+    queueGuestResync()
+  }
+}
+
+function onVideoSeeked() {
+  if (!art) return
+  if (party.active && party.isHost) party.sendControl('seek', (art.currentTime || 0) * 1000)
+  else if (party.active && !party.isHost && !applyingRemote) queueGuestResync()
+}
+
+async function toggleParty() {
+  if (party.active) {
+    showParty.value = !showParty.value
+    return
+  }
+  const d = decision.value
+  if (!d) return
+  partyBusy.value = true
+  try {
+    showInfo.value = false
+    showSubs.value = false
+    showSkip.value = false
+    party.setSyncHandler(applyPartySync)
+    const roomId = await party.create(d.itemId, auth.user?.id || '')
+    showParty.value = true
+    ui.toast(`放映厅 ${roomId} 已创建，把链接发给朋友一起看吧`, 'success', 3200)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    partyBusy.value = false
+  }
+}
+
+function leaveParty(showToast = false) {
+  const wasActive = party.active
+  party.leave()
+  showParty.value = false
+  chatDraft.value = ''
+  if (showToast && wasActive) ui.toast('已离开放映厅', 'info', 1600)
+}
+
+async function setupPartyForItem(itemId: string) {
+  if (party.active) return
+  party.setSyncHandler(applyPartySync)
+  const code = typeof route.query.party === 'string' ? route.query.party.trim().toUpperCase() : ''
+  if (!code || !auth.user) return
+  const ok = await party.join(code, auth.user.id)
+  if (!ok) {
+    ui.toast(party.lastError || '无法加入放映厅', 'error')
+    return
+  }
+  showParty.value = true
+  ui.toast('已加入放映厅，播放节奏将跟随房主', 'info', 2600)
+  if (party.itemId && party.itemId !== itemId) {
+    await router.replace(`/play/${party.itemId}?party=${party.roomId}`)
+  }
+}
+
+async function copyInvite() {
+  const link = inviteLink.value
+  if (!link) return
+  try {
+    await navigator.clipboard.writeText(link)
+    copyState.value = true
+    if (copyTimer) window.clearTimeout(copyTimer)
+    copyTimer = window.setTimeout(() => (copyState.value = false), 1800)
+    ui.toast('邀请链接已复制', 'success', 1600)
+  } catch {
+    ui.toast('复制失败，请手动复制链接', 'error')
+  }
+}
+
+async function sendChat() {
+  const text = chatDraft.value.trim()
+  if (!text) return
+  party.sendChat(text)
+  chatDraft.value = ''
+  await nextTick()
+  if (chatList.value) chatList.value.scrollTop = chatList.value.scrollHeight
+}
+
+watch(
+  () => party.chats.length,
+  async () => {
+    await nextTick()
+    if (chatList.value) chatList.value.scrollTop = chatList.value.scrollHeight
+  },
+)
+
+/* ------------------------------------------------------------------------- */
+/* 跳过片头 / 片尾                                                           */
+/* ------------------------------------------------------------------------- */
+
+async function loadMarks(itemId: string) {
+  activeSkip.value = null
+  skipDismissed.value = { intro: false, outro: false }
+  pendingIntroStart.value = null
+  pendingOutroStart.value = null
+  try {
+    const res = await api<SkipMarks>(`/items/${itemId}/skip-marks`)
+    marks.value = res
+    marksTargetId.value = res.targetId
+  } catch {
+    marks.value = null
+    marksTargetId.value = ''
+  }
+}
+
+function updateSkipWindow() {
+  const ms = playbackTime.value * 1000
+  const current = marks.value
+  if (!current) {
+    activeSkip.value = null
+    return
+  }
+  const within = (mark: SkipMark | null) => !!mark && ms >= mark.startMs && ms < mark.endMs - 700
+  if (within(current.intro)) {
+    activeSkip.value = skipDismissed.value.intro ? null : 'intro'
+  } else if (within(current.outro)) {
+    activeSkip.value = skipDismissed.value.outro ? null : 'outro'
+  } else {
+    activeSkip.value = null
+    if (!current.intro || ms < current.intro.startMs - 1200) skipDismissed.value.intro = false
+    if (!current.outro || ms < current.outro.startMs - 1200) skipDismissed.value.outro = false
+  }
+}
+
+function skipActive() {
+  const target = activeSkip.value
+  const mark = target ? marks.value?.[target] : null
+  if (!target || !mark || !art) return
+  skipDismissed.value[target] = true
+  activeSkip.value = null
+  try {
+    art.currentTime = mark.endMs / 1000
+  } catch {
+    art.video.currentTime = mark.endMs / 1000
+  }
+  ui.toast(target === 'intro' ? '已跳过片头' : '已跳过片尾', 'info', 1600)
+}
+
+async function saveMark(kindName: 'intro' | 'outro', startMs: number, endMs: number) {
+  if (!marksTargetId.value) return
+  if (endMs <= startMs) {
+    ui.toast('终点时间需要晚于起点时间', 'info')
+    return
+  }
+  marksBusy.value = true
+  try {
+    const res = await api<SkipMarks>(`/items/${marksTargetId.value}/skip-marks/${kindName}`, {
+      method: 'PUT',
+      body: { startMs: Math.round(startMs), endMs: Math.round(endMs) },
+    })
+    marks.value = res
+    if (kindName === 'intro') pendingIntroStart.value = null
+    else pendingOutroStart.value = null
+    skipDismissed.value[kindName] = false
+    ui.toast(kindName === 'intro' ? '片头标记已保存，对该剧所有剧集生效' : '片尾标记已保存，对该剧所有剧集生效', 'success', 2400)
+    showSkip.value = false
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    marksBusy.value = false
+  }
+}
+
+async function clearMark(kindName: 'intro' | 'outro') {
+  if (!marksTargetId.value) return
+  try {
+    const res = await api<SkipMarks>(`/items/${marksTargetId.value}/skip-marks/${kindName}`, { method: 'DELETE' })
+    marks.value = res
+    ui.toast(kindName === 'intro' ? '片头标记已清除' : '片尾标记已清除', 'success', 1800)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  }
+}
+
+function recordMarkStart(kindName: 'intro' | 'outro') {
+  const ms = Math.round(playbackTime.value * 1000)
+  if (kindName === 'intro') pendingIntroStart.value = ms
+  else pendingOutroStart.value = ms
+  ui.toast(`已记录${kindName === 'intro' ? '片头' : '片尾'}起点 ${formatDuration(ms)}，播放到终点后再点「记录终点并保存」`, 'info', 3000)
+}
+
+function recordMarkEnd(kindName: 'intro' | 'outro') {
+  const pending = kindName === 'intro' ? pendingIntroStart.value : pendingOutroStart.value
+  const existing = marks.value?.[kindName]?.startMs ?? null
+  const startMs = pending ?? existing
+  if (startMs === null) {
+    ui.toast('请先播放到起点位置并点击「记录起点」', 'info')
+    return
+  }
+  void saveMark(kindName, startMs, Math.round(playbackTime.value * 1000))
+}
+
+/* ------------------------------------------------------------------------- */
+/* Touch gestures: brightness (left), volume (right), seek (horizontal), 2x  */
+/* ------------------------------------------------------------------------- */
+
+function showHud(kindOf: typeof HUD_INITIAL.kind, label: string, autoHide = true) {
+  hud.value = { visible: true, kind: kindOf, label }
+  if (hudTimer) window.clearTimeout(hudTimer)
+  if (autoHide) hudTimer = window.setTimeout(() => (hud.value.visible = false), 900)
+}
+
+function setBrightness(value: number) {
+  brightness.value = Math.max(0.25, Math.min(1, value))
+  try {
+    localStorage.setItem('solune.brightness', String(brightness.value))
+  } catch {
+    /* ignore */
+  }
+}
+
+function onTouchStart(event: TouchEvent) {
+  wake()
+  if (event.touches.length !== 1 || !art || loading.value || error.value) return
+  const point = event.touches[0]
+  const state = {
+    startX: point.clientX,
+    startY: point.clientY,
+    mode: 'none' as 'none' | 'bright' | 'volume' | 'seek',
+    startVolume: art.volume,
+    startTime: Number(art.currentTime) || 0,
+    moved: false,
+    longTimer: null as number | null,
+    seekTarget: Number(art.currentTime) || 0,
+    rateBefore: 1,
+    boosting: false,
+  }
+  touchGesture = state
+  state.longTimer = window.setTimeout(() => {
+    if (touchGesture === state && !state.moved && art && !art.video.paused) {
+      state.rateBefore = art.playbackRate
+      state.boosting = true
+      art.playbackRate = 2
+      showHud('speed', '2× 倍速播放中', false)
+      try {
+        navigator.vibrate?.(18)
+      } catch {
+        /* ignore */
+      }
+    }
+  }, 460)
+}
+
+function onTouchMove(event: TouchEvent) {
+  const state = touchGesture
+  const point = event.touches[0]
+  if (!state || !point || !art) return
+  const dx = point.clientX - state.startX
+  const dy = point.clientY - state.startY
+  if (!state.moved) {
+    if (Math.hypot(dx, dy) < 14) return
+    state.moved = true
+    if (state.longTimer) {
+      window.clearTimeout(state.longTimer)
+      state.longTimer = null
+    }
+    if (state.boosting) {
+      art.playbackRate = state.rateBefore
+      state.boosting = false
+      hud.value.visible = false
+      return
+    }
+    if (Math.abs(dy) >= Math.abs(dx)) state.mode = state.startX < window.innerWidth / 2 ? 'bright' : 'volume'
+    else state.mode = 'seek'
+  }
+  if (state.boosting) return
+  if (state.mode === 'bright') {
+    const next = Math.max(0.25, Math.min(1, 1 - dy / (window.innerHeight * 0.55)))
+    if (Math.abs(next - brightness.value) > 0.004) {
+      setBrightness(next)
+      showHud('bright', `亮度 ${Math.round(brightness.value * 100)}%`, false)
+    }
+  } else if (state.mode === 'volume') {
+    const next = Math.max(0, Math.min(1, state.startVolume - dy / (window.innerHeight * 0.55)))
+    if (Math.abs(next - art.volume) > 0.004) {
+      art.volume = next
+      showHud('volume', `音量 ${Math.round(next * 100)}%`, false)
+    }
+  } else if (state.mode === 'seek') {
+    const total = Number.isFinite(art.duration) && art.duration > 0 ? art.duration : (decision.value?.source.durationMs || 0) / 1000
+    const delta = (dx / window.innerWidth) * 180
+    state.seekTarget = Math.max(0, Math.min(total || Number.MAX_SAFE_INTEGER, state.startTime + delta))
+    const diff = state.seekTarget - state.startTime
+    showHud('seek', `${diff >= 0 ? '快进' : '快退'} ${Math.abs(Math.round(diff))} 秒`, false)
+  }
+}
+
+function onTouchEnd() {
+  const state = touchGesture
+  touchGesture = null
+  if (!state) return
+  if (state.longTimer) window.clearTimeout(state.longTimer)
+  if (state.boosting && art) {
+    art.playbackRate = state.rateBefore
+  } else if (state.mode === 'seek' && state.moved && art) {
+    try {
+      art.currentTime = state.seekTarget
+    } catch {
+      art.video.currentTime = state.seekTarget
+    }
+  }
+  if (hudTimer) window.clearTimeout(hudTimer)
+  hudTimer = window.setTimeout(() => (hud.value.visible = false), 650)
+}
+
+/* ------------------------------------------------------------------------- */
+/* Player lifecycle                                                          */
+/* ------------------------------------------------------------------------- */
+
 function wake() {
   controlsVisible.value = true
   if (hideTimer) window.clearTimeout(hideTimer)
   hideTimer = window.setTimeout(() => {
-    if (art && !art.video.paused && !showInfo.value && !showSubs.value) controlsVisible.value = false
+    if (art && !art.video.paused && !showInfo.value && !showSubs.value && !showSkip.value && !showParty.value) {
+      controlsVisible.value = false
+    }
   }, 3500)
 }
 
@@ -203,18 +642,24 @@ function mountPlayer(d: PlaybackDecision) {
       ui.toast(`已从上次观看位置 ${formatDuration(p.positionMs)} 继续`, 'info', 2600)
     }
     if (d.subtitles.length) applySubtitle(d.subtitles.find((s) => s.default)?.id || 'off')
+    attachedVideo = player.video
+    attachedVideo.addEventListener('play', onVideoPlay)
+    attachedVideo.addEventListener('pause', onVideoPause)
+    attachedVideo.addEventListener('seeked', onVideoSeeked)
+    wake()
   }
   player.on('ready', readyHandler)
 
   player.on('video:timeupdate', () => {
     playbackTime.value = Number(player.currentTime) || 0
     if (Number.isFinite(player.duration) && player.duration > 0) playbackDuration.value = player.duration
+    updateSkipWindow()
   })
 
   player.on('video:ended', () => {
     finished = true
     void report(true)
-    if (d.next) {
+    if (d.next && autoplayNext.value && !party.active) {
       ui.toast(`即将播放下一集：${d.next.title}`, 'info', 1800)
       window.setTimeout(() => {
         if (router.currentRoute.value.name === 'play') router.replace(`/play/${d.next!.id}`)
@@ -224,11 +669,15 @@ function mountPlayer(d: PlaybackDecision) {
 
   progressTimer = window.setInterval(() => {
     if (player.video && !player.video.ended) void report(false)
+    // Hosts periodically re-broadcast their position so guests stay aligned.
+    if (party.active && party.isHost && player.video && !player.video.paused && !applyingRemote) {
+      party.sendControl('seek', (player.currentTime || 0) * 1000)
+    }
   }, 5000)
   wake()
 }
 
-async function load(rawId: string) {
+async function load(rawId: string, keepParty = false) {
   if (!rawId) return
   loading.value = true
   error.value = ''
@@ -237,12 +686,15 @@ async function load(rawId: string) {
   await report(false)
   destroyPlayer()
   await stopSession()
+  if (!keepParty) leaveParty()
   finished = false
   showInfo.value = false
   showSubs.value = false
+  showSkip.value = false
   activeSub.value = 'off'
   playbackTime.value = 0
   playbackDuration.value = 0
+  hud.value.visible = false
   try {
     const capabilities = detectCapabilities()
     const d = await api<PlaybackDecision>('/playback/decide', {
@@ -252,9 +704,11 @@ async function load(rawId: string) {
     decision.value = d
     const detail = await api(`/items/${d.itemId}`)
     item.value = detail.item
+    void loadMarks(d.itemId)
     loading.value = false
     await nextTick()
     mountPlayer(d)
+    await setupPartyForItem(d.itemId)
   } catch (e) {
     loading.value = false
     error.value = errorMessage(e)
@@ -265,26 +719,45 @@ async function leave() {
   await report(false)
   destroyPlayer()
   await stopSession()
+  leaveParty()
   if (hideTimer) window.clearTimeout(hideTimer)
+  if (hudTimer) window.clearTimeout(hudTimer)
+  if (resyncTimer) window.clearTimeout(resyncTimer)
+  if (copyTimer) window.clearTimeout(copyTimer)
 }
 
-onMounted(() => void load(String(route.params.itemId || '')))
+onMounted(() => {
+  try {
+    const saved = Number(localStorage.getItem('solune.brightness'))
+    if (saved >= 0.25 && saved <= 1) brightness.value = saved
+  } catch {
+    /* ignore */
+  }
+  void load(String(route.params.itemId || ''), !!route.query.party)
+})
 onBeforeUnmount(() => void leave())
 
 watch(
   () => route.params.itemId,
   (id) => {
-    if (route.name === 'play' && id) void load(String(id))
+    if (route.name === 'play' && id) void load(String(id), !!route.query.party)
   },
 )
 
 function toggleSubs() {
   showSubs.value = !showSubs.value
   showInfo.value = false
+  showSkip.value = false
 }
 function toggleInfo() {
   showInfo.value = !showInfo.value
   showSubs.value = false
+  showSkip.value = false
+}
+function toggleSkip() {
+  showSkip.value = !showSkip.value
+  showSubs.value = false
+  showInfo.value = false
 }
 function pickSubtitle(id: string) {
   applySubtitle(id)
@@ -292,12 +765,24 @@ function pickSubtitle(id: string) {
 }
 function playNext() {
   const next = decision.value?.next
-  if (next) router.replace(`/play/${next.id}`)
+  if (!next) return
+  leaveParty()
+  router.replace(`/play/${next.id}`)
 }
 </script>
 
 <template>
-  <div class="player-view" :class="{ 'controls-hidden': !controlsVisible && !loading && !error }" @mousemove="wake" @touchstart.passive="wake">
+  <div
+    class="player-view"
+    :class="{ 'controls-hidden': !controlsVisible && !loading && !error }"
+    @mousemove="wake"
+    @touchstart.passive="onTouchStart"
+    @touchmove.passive="onTouchMove"
+    @touchend.passive="onTouchEnd"
+    @touchcancel.passive="onTouchEnd"
+  >
+    <div class="player-brightness" :style="brightnessStyle" aria-hidden="true"></div>
+
     <!-- Loading -->
     <div v-if="loading" class="player-state">
       <span class="player-state__spinner"></span>
@@ -311,13 +796,34 @@ function playNext() {
       <h2>无法播放</h2>
       <p>{{ error }}</p>
       <div class="player-state__actions">
-        <button class="btn btn-primary" type="button" @click="load(String(route.params.itemId))"><RotateCcw :size="16" /> 重试</button>
+        <button class="btn btn-primary" type="button" @click="load(String(route.params.itemId), !!route.query.party)">
+          <RotateCcw :size="16" /> 重试
+        </button>
         <button class="btn btn-ghost" type="button" @click="goBack"><ArrowLeft :size="16" /> 返回</button>
       </div>
     </div>
 
     <template v-else>
       <div ref="stageEl" class="player-stage"></div>
+
+      <!-- Gesture HUD -->
+      <transition name="fade">
+        <div v-if="hud.visible" class="player-hud" role="status">
+          <Sun v-if="hud.kind === 'bright'" :size="22" />
+          <Volume2 v-else-if="hud.kind === 'volume'" :size="22" />
+          <SkipForward v-else-if="hud.kind === 'seek'" :size="22" />
+          <Zap v-else :size="22" />
+          <span>{{ hud.label }}</span>
+        </div>
+      </transition>
+
+      <!-- Skip intro / outro -->
+      <transition name="info">
+        <button v-if="activeSkip" class="player-skip" type="button" @click="skipActive">
+          <SkipForward :size="16" />
+          {{ activeSkip === 'intro' ? '跳过片头' : '跳过片尾' }}
+        </button>
+      </transition>
 
       <!-- Top bar -->
       <header class="player-top" :class="{ visible: controlsVisible }">
@@ -332,10 +838,55 @@ function playNext() {
           </small>
         </div>
         <div class="player-top__actions">
+          <!-- 一起看 -->
+          <button class="player-pill" :class="{ on: party.active }" type="button" :disabled="partyBusy" @click="toggleParty">
+            <Loader2 v-if="partyBusy" :size="16" class="spin" />
+            <Users v-else :size="16" />
+            <span class="hide-xs">{{ party.active ? `放映厅 ${party.roomId}` : '一起看' }}</span>
+          </button>
+
+          <!-- 跳过设置 -->
+          <div class="player-pop">
+            <button class="player-pill" :class="{ on: showSkip || !!marks?.intro || !!marks?.outro }" type="button" @click="toggleSkip">
+              <Scissors :size="16" />
+              <span class="hide-xs">跳过</span>
+            </button>
+            <div v-if="showSkip" class="player-menu player-menu--wide">
+              <p class="player-menu__label">片头片尾标记（对该剧所有剧集生效）</p>
+              <div class="skip-block">
+                <div class="skip-block__status">
+                  <strong>片头</strong>
+                  <small v-if="marks?.intro">已保存 {{ formatDuration(marks.intro.startMs) }} – {{ formatDuration(marks.intro.endMs) }}</small>
+                  <small v-else>尚未标记</small>
+                </div>
+                <p v-if="pendingIntroStart !== null" class="skip-block__pending">起点 {{ formatDuration(pendingIntroStart) }} → 等待终点</p>
+                <div class="skip-block__actions">
+                  <button class="skip-action" type="button" @click="recordMarkStart('intro')">记录起点</button>
+                  <button class="skip-action primary" type="button" :disabled="marksBusy" @click="recordMarkEnd('intro')">记录终点并保存</button>
+                  <button v-if="marks?.intro" class="skip-action" type="button" :disabled="marksBusy" @click="clearMark('intro')">清除</button>
+                </div>
+              </div>
+              <div class="skip-block">
+                <div class="skip-block__status">
+                  <strong>片尾</strong>
+                  <small v-if="marks?.outro">已保存 {{ formatDuration(marks.outro.startMs) }} – {{ formatDuration(marks.outro.endMs) }}</small>
+                  <small v-else>尚未标记</small>
+                </div>
+                <p v-if="pendingOutroStart !== null" class="skip-block__pending">起点 {{ formatDuration(pendingOutroStart) }} → 等待终点</p>
+                <div class="skip-block__actions">
+                  <button class="skip-action" type="button" @click="recordMarkStart('outro')">记录起点</button>
+                  <button class="skip-action primary" type="button" :disabled="marksBusy" @click="recordMarkEnd('outro')">记录终点并保存</button>
+                  <button v-if="marks?.outro" class="skip-action" type="button" :disabled="marksBusy" @click="clearMark('outro')">清除</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 字幕 -->
           <div class="player-pop">
             <button class="player-pill" :class="{ on: activeSub !== 'off' }" type="button" @click="toggleSubs">
               <Subtitles :size="16" />
-              <span>字幕</span>
+              <span class="hide-xs">字幕</span>
             </button>
             <div v-if="showSubs" class="player-menu">
               <p class="player-menu__label">字幕轨道</p>
@@ -357,11 +908,12 @@ function playNext() {
               <p v-if="!decision?.subtitles?.length" class="player-menu__empty">没有检测到字幕轨道</p>
             </div>
           </div>
+
           <button class="player-pill" :class="{ on: showInfo }" type="button" @click="toggleInfo">
             <Info :size="16" />
             <span class="hide-xs">播放信息</span>
           </button>
-          <button v-if="decision?.next" class="player-pill player-pill--next" type="button" @click="playNext">
+          <button v-if="decision?.next && !party.active" class="player-pill player-pill--next" type="button" @click="playNext">
             <SkipForward :size="16" />
             <span class="hide-xs">下一集</span>
           </button>
@@ -400,8 +952,55 @@ function playNext() {
           </dl>
 
           <p class="player-info__tip">
-            直链秒开、不占 CPU；当容器或编码不被浏览器支持时，服务端会自动选择重封装或 H.264 / AAC 实时转码。
+            直链秒开、不占 CPU；当容器或编码不被浏览器支持时，服务端会自动选择重封装或 H.264 / AAC 实时转码。触屏设备上：左半屏上下滑调亮度，右半屏上下滑调音量，横滑快进快退，长按 2× 倍速。
           </p>
+        </aside>
+      </transition>
+
+      <!-- Watch party panel -->
+      <transition name="info">
+        <aside v-if="showParty && party.active" class="player-party" aria-label="一起看放映厅">
+          <header class="party-head">
+            <div>
+              <h3><Users :size="16" /> 一起看 · 放映厅</h3>
+              <p class="party-code">房间号 <strong>{{ party.roomId }}</strong> · {{ party.isHost ? '你是房主' : '跟随房主播放' }}</p>
+            </div>
+            <button class="player-info__close" type="button" aria-label="收起放映厅" @click="showParty = false"><X :size="16" /></button>
+          </header>
+
+          <div class="party-invite">
+            <code class="party-invite__link">{{ inviteLink }}</code>
+            <button class="party-copy" type="button" @click="copyInvite">
+              <Check v-if="copyState" :size="14" />
+              <Copy v-else :size="14" />
+              {{ copyState ? '已复制' : '复制链接' }}
+            </button>
+          </div>
+
+          <div class="party-members">
+            <span v-for="member in party.members" :key="member.userId" class="party-member" :class="{ host: member.isHost }">
+              <Crown v-if="member.isHost" :size="12" />
+              {{ member.name }}<small v-if="member.userId === auth.user?.id">（我）</small>
+            </span>
+            <span class="party-conn" :class="{ on: party.connected }">{{ party.connected ? '已同步' : '连接中…' }}</span>
+          </div>
+
+          <div ref="chatList" class="party-chat">
+            <p v-if="!partyMessages.length" class="party-chat__empty">还没有消息，和朋友打个招呼吧。</p>
+            <div v-for="(message, index) in partyMessages" :key="index" class="party-msg" :class="{ mine: message.userId === auth.user?.id }">
+              <strong>{{ message.name }}</strong>
+              <span>{{ message.text }}</span>
+            </div>
+          </div>
+
+          <form class="party-form" @submit.prevent="sendChat">
+            <input v-model="chatDraft" type="text" maxlength="300" placeholder="说点什么…" aria-label="聊天消息" />
+            <button class="party-send" type="submit" :disabled="!chatDraft.trim()" aria-label="发送"><Send :size="16" /></button>
+          </form>
+          <p class="party-note">
+            {{ party.isHost ? '你是房主，播放、暂停与拖动进度都会同步给所有人。' : '只有房主可以控制播放；你的播放进度会自动跟随房主。' }}
+          </p>
+          <button class="party-leave" type="button" @click="leaveParty(true)">{{ party.isHost ? '结束放映厅' : '离开放映厅' }}</button>
         </aside>
       </transition>
 
@@ -423,12 +1022,69 @@ function playNext() {
   overflow: hidden;
   color: #fff;
   user-select: none;
+  touch-action: none;
 }
 .player-stage {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+}
+.player-brightness {
+  position: absolute;
+  inset: 0;
+  z-index: 22;
+  background: #000;
+  pointer-events: none;
+  transition: opacity 0.12s linear;
+}
+.player-hud {
+  position: absolute;
+  left: 50%;
+  top: 18%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 20px;
+  border-radius: 999px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(10, 12, 22, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.player-hud svg {
+  color: var(--sol-gold-soft);
+}
+.player-skip {
+  position: absolute;
+  right: clamp(16px, 2.6vw, 30px);
+  bottom: 98px;
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 42px;
+  padding: 0 20px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #1a1206;
+  background: var(--sol-gold-grad);
+  border: 0;
+  box-shadow: 0 14px 34px -12px rgba(246, 182, 75, 0.8);
+  transition:
+    transform 0.2s var(--sol-ease-spring),
+    box-shadow 0.2s;
+}
+.player-skip:hover {
+  transform: translateY(-2px) scale(1.03);
 }
 
 /* Loading / error state */
@@ -603,6 +1259,9 @@ function playNext() {
   background: var(--sol-gold-grad);
   filter: brightness(1.06);
 }
+.spin {
+  animation: sol-spin 1s linear infinite;
+}
 
 .player-menu {
   position: absolute;
@@ -620,11 +1279,14 @@ function playNext() {
   box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.9);
   backdrop-filter: blur(20px);
 }
+.player-menu--wide {
+  width: 310px;
+}
 .player-menu__label {
   padding: 4px 10px 6px;
   font-size: 11px;
-  letter-spacing: 0.12em;
-  color: rgba(255, 255, 255, 0.45);
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.5);
 }
 .player-menu__item {
   display: flex;
@@ -650,29 +1312,101 @@ function playNext() {
   color: rgba(255, 255, 255, 0.45);
 }
 
+/* Skip menu blocks */
+.skip-block {
+  display: grid;
+  gap: 6px;
+  padding: 10px 10px 11px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  margin-top: 4px;
+}
+.skip-block__status {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.skip-block__status strong {
+  font-size: 13px;
+  font-weight: 700;
+}
+.skip-block__status small {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.55);
+  text-align: right;
+}
+.skip-block__pending {
+  font-size: 11.5px;
+  color: var(--sol-gold-soft);
+}
+.skip-block__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.skip-action {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: background 0.15s;
+}
+.skip-action:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+.skip-action.primary {
+  color: #1a1206;
+  font-weight: 700;
+  background: var(--sol-gold-grad);
+  border-color: transparent;
+}
+.skip-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* Info panel */
-.player-info {
+.player-info,
+.player-party {
   position: absolute;
   top: 80px;
-  right: clamp(14px, 2.4vw, 28px);
   z-index: 36;
   width: min(372px, calc(100vw - 28px));
   max-height: calc(100dvh - 170px);
   overflow-y: auto;
   padding: 18px 18px 16px;
   border-radius: 22px;
-  background: rgba(12, 15, 28, 0.9);
+  background: rgba(12, 15, 28, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.14);
   backdrop-filter: blur(26px) saturate(140%);
   box-shadow: 0 34px 80px -26px rgba(0, 0, 0, 0.92);
   user-select: text;
+  color: #f4f5f8;
 }
-.player-info__head {
+.player-info {
+  right: clamp(14px, 2.4vw, 28px);
+}
+.player-party {
+  left: clamp(14px, 2.4vw, 28px);
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  width: min(340px, calc(100vw - 28px));
+  max-height: calc(100dvh - 160px);
+  overflow: hidden;
 }
-.player-info__head h3 {
+.player-info__head,
+.party-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.player-info__head h3,
+.party-head h3 {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -680,10 +1414,12 @@ function playNext() {
   font-weight: 700;
   letter-spacing: 0.02em;
 }
-.player-info__head h3 svg {
+.player-info__head h3 svg,
+.party-head h3 svg {
   color: var(--sol-gold);
 }
 .player-info__close {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -764,6 +1500,8 @@ function playNext() {
   font-size: 11px;
   color: var(--sol-gold-soft);
   letter-spacing: 0.02em;
+  background: none;
+  padding: 0;
 }
 .player-info__reasons span {
   font-size: 12.5px;
@@ -798,6 +1536,188 @@ function playNext() {
   font-size: 11.5px;
   line-height: 1.7;
   color: rgba(255, 255, 255, 0.45);
+}
+
+/* Watch party panel */
+.party-code {
+  margin-top: 4px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.6);
+}
+.party-code strong {
+  color: var(--sol-gold-soft);
+  letter-spacing: 0.12em;
+  font-family: var(--sol-font-mono);
+}
+.party-invite {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 6px 6px 6px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.party-invite__link {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.party-copy {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1a1206;
+  background: var(--sol-gold-grad);
+}
+.party-members {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+.party-member {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.party-member small {
+  opacity: 0.55;
+}
+.party-member.host {
+  color: var(--sol-gold-soft);
+  background: rgba(246, 182, 75, 0.12);
+  border-color: rgba(246, 182, 75, 0.28);
+}
+.party-conn {
+  margin-left: auto;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.45);
+}
+.party-conn.on {
+  color: var(--sol-success);
+}
+.party-chat {
+  flex: 1;
+  min-height: 110px;
+  max-height: 260px;
+  overflow-y: auto;
+  margin-top: 12px;
+  padding: 10px;
+  border-radius: 13px;
+  background: rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.party-chat__empty {
+  margin: auto;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.4);
+}
+.party-msg {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.party-msg strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sol-gold-soft);
+}
+.party-msg span {
+  color: rgba(255, 255, 255, 0.9);
+  word-break: break-word;
+}
+.party-msg.mine strong {
+  color: #9db9ff;
+}
+.party-form {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+.party-form input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 11px;
+  font-size: 13px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  outline: none;
+}
+.party-form input:focus {
+  border-color: rgba(246, 182, 75, 0.6);
+}
+.party-form input::placeholder {
+  color: rgba(255, 255, 255, 0.4);
+}
+.party-send {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  color: #1a1206;
+  background: var(--sol-gold-grad);
+}
+.party-send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.party-note {
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.45);
+}
+.party-leave {
+  margin-top: 10px;
+  height: 34px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.8);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: all 0.2s;
+}
+.party-leave:hover {
+  color: #ffb3b3;
+  border-color: rgba(242, 109, 109, 0.4);
+  background: rgba(242, 109, 109, 0.1);
 }
 
 /* Hint */
@@ -843,7 +1763,11 @@ function playNext() {
   }
   .player-top {
     padding-top: 12px;
-    gap: 10px;
+    padding-bottom: 36px;
+    gap: 8px;
+  }
+  .player-top__actions {
+    gap: 6px;
   }
   .player-pill {
     width: 38px;
@@ -854,11 +1778,38 @@ function playNext() {
   .player-pill--next {
     width: 38px;
   }
+  .player-menu {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    top: 64px;
+    max-width: none;
+    min-width: 0;
+    width: auto;
+  }
+  .player-menu--wide {
+    width: auto;
+  }
   .player-hint {
     display: none;
   }
   .player-info {
-    top: 70px;
+    top: 64px;
+    right: 10px;
+    left: 10px;
+    width: auto;
+    max-height: calc(100dvh - 150px);
+  }
+  .player-party {
+    top: 64px;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-height: calc(100dvh - 150px);
+  }
+  .player-skip {
+    bottom: 86px;
+    right: 14px;
   }
 }
 </style>

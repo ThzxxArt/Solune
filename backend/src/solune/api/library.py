@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import inspect
+import json
 from collections import Counter
 from typing import Any
 
 from fastapi import APIRouter, Query
-from sqlalchemy import String, cast, delete, func, select
+from sqlalchemy import String, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..kinds import (
@@ -36,6 +37,28 @@ from .deps import CtxDep, CurrentUser, DbDep, api_error
 router = APIRouter(tags=["library"])
 
 _LEAF_SUFFIXES = (".episode", ".track", ".image", ".season")
+
+
+def _json_array_contains(column: Any, value: str) -> Any:
+    """Match an element inside a JSON list column across raw and ``\\uXXXX``-escaped text."""
+
+    text = func.coalesce(cast(column, String), "")
+    clauses = [text.like(f'%"{value}"%')]
+    escaped = json.dumps(value, ensure_ascii=True)[1:-1]
+    if escaped != value:
+        clauses.append(text.like(f'%"{escaped}"%'))
+    return or_(*clauses)
+
+
+def _json_text_like(column: Any, value: str) -> Any:
+    """LIKE-pre-filter helper for JSON columns where non-ASCII may be escaped on disk."""
+
+    text = func.coalesce(cast(column, String), "")
+    clauses = [text.like(f"%{value}%")]
+    escaped = json.dumps(value, ensure_ascii=True)[1:-1]
+    if escaped != value:
+        clauses.append(text.like(f"%{escaped}%"))
+    return or_(*clauses)
 
 
 async def get_library_or_404(db: AsyncSession, library_id: str) -> Library:
@@ -167,17 +190,18 @@ async def list_library_items(
         MediaItem.deleted_at.is_(None),
     ]
     if genre:
-        conditions.append(cast(MediaItem.genres, String).like(f'%"{genre}"%'))
+        conditions.append(_json_array_contains(MediaItem.genres, genre))
     if year_from:
         conditions.append(MediaItem.year >= year_from)
     if year_to:
         conditions.append(MediaItem.year <= year_to)
     if q and q.strip():
-        like = f"%{q.strip()}%"
+        needle = q.strip()
+        like = f"%{needle}%"
         conditions.append(
             MediaItem.title.like(like)
             | func.coalesce(MediaItem.original_title, "").like(like)
-            | func.coalesce(cast(MediaItem.aliases, String), "").like(like)
+            | _json_text_like(MediaItem.aliases, needle)
         )
 
     total = int(

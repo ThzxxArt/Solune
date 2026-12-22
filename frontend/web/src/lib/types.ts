@@ -225,3 +225,62 @@ export interface Paged<T> {
   page: number
   pageSize: number
 }
+
+export interface SkipMark {
+  startMs: number
+  endMs: number
+}
+
+export interface SkipMarks {
+  targetId: string
+  intro: SkipMark | null
+  outro: SkipMark | null
+}
+
+export interface Collection {
+  id: string
+  name: string
+  description: string
+  isPublic: boolean
+  itemCount: number
+  cover?: string | null
+  items: Item[]
+  createdAt?: string | null
+  contains?: boolean
+}
+
+export interface PartyMemberInfo {
+  userId: string
+  name: string
+  isHost: boolean
+}
+
+export interface PartyChat {
+  type?: string
+  userId: string
+  name: string
+  text: string
+  at: number
+}
+
+export interface PartyRoomSnapshot {
+  roomId: string
+  itemId: string
+  hostId: string
+  positionMs: number
+  paused: boolean
+  at: number
+  members: PartyMemberInfo[]
+  chats: PartyChat[]
+}
+
+export interface PartySync {
+  type?: string
+  roomId?: string
+  itemId?: string
+  positionMs: number
+  paused: boolean
+  at: number
+  hostId?: string
+  by?: string
+}
