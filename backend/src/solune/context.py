@@ -1,0 +1,104 @@
+"""Application context: wires kernel services together (single container per app)."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+
+from .config import Settings
+from .db import create_engine, create_sessionmaker
+from .events import EventBus
+from .images import ImageService
+from .jobs import JobContext, JobQueue
+from .metadata import MetadataService
+from .models import Storage
+from .playback import TranscodeManager
+from .plugins.registry import ExtensionRegistry
+from .plugins.runtime import PluginRuntime
+from .scanner import Scanner
+from .search import SearchService
+from .storage import StorageManager
+from .ws import WsHub
+
+
+@dataclass
+class AppContext:
+    settings: Settings
+    engine: AsyncEngine
+    sessionmaker: async_sessionmaker[AsyncSession]
+    secret: str
+    registry: ExtensionRegistry
+    events: EventBus
+    jobs: JobQueue
+    runtime: PluginRuntime
+    storages: StorageManager
+    images: ImageService
+    search: SearchService
+    metadata: MetadataService
+    scanner: Scanner
+    transcode: TranscodeManager
+    ws: WsHub
+    started_at: float = 0.0
+
+    @classmethod
+    def create(cls, settings: Settings) -> AppContext:
+        settings.ensure_dirs()
+        secret = settings.resolve_secret()
+        engine = create_engine(settings.async_db_url())
+        sessionmaker = create_sessionmaker(engine)
+        registry = ExtensionRegistry()
+        events = EventBus()
+        jobs = JobQueue(sessionmaker, events)
+        ctx = cls(
+            settings=settings,
+            engine=engine,
+            sessionmaker=sessionmaker,
+            secret=secret,
+            registry=registry,
+            events=events,
+            jobs=jobs,
+            runtime=None,  # type: ignore[arg-type]
+            storages=StorageManager(),
+            images=ImageService(settings.images_dir, settings.photos_dir),
+            search=SearchService(),
+            metadata=None,  # type: ignore[arg-type]
+            scanner=None,  # type: ignore[arg-type]
+            transcode=None,  # type: ignore[arg-type]
+            ws=WsHub(),
+            started_at=time.time(),
+        )
+        ctx.runtime = PluginRuntime(ctx)
+        ctx.metadata = MetadataService(ctx)
+        ctx.scanner = Scanner(ctx)
+        ctx.transcode = TranscodeManager(ctx)
+        ctx.ws.bind_events(events)
+        _register_core_tasks(ctx)
+        return ctx
+
+    async def dispose(self) -> None:
+        await self.engine.dispose()
+
+
+def _register_core_tasks(ctx: AppContext) -> None:
+    async def handle_scan(payload: dict[str, Any], progress: JobContext) -> dict[str, Any]:
+        return await ctx.scanner.scan_library(str(payload["libraryId"]), progress)
+
+    ctx.jobs.tasks.register("scan.library", handle_scan, plugin_id="core", queue="scan", max_concurrent=1)
+
+
+async def ensure_default_storage(ctx: AppContext) -> None:
+    """Make sure the built-in local storage row exists."""
+
+    async with ctx.sessionmaker() as session:
+        row = (
+            (await session.execute(select(Storage).where(Storage.plugin_id == "local").limit(1)))
+            .scalars()
+            .first()
+        )
+        if row is None:
+            session.add(Storage(id="local", plugin_id="local", name="本地存储", config={}))
+            await session.commit()

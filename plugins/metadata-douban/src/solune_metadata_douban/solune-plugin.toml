@@ -1,0 +1,33 @@
+[plugin]
+id = "metadata.douban"
+name = "豆瓣刮削源（实验性）"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+entry = "solune_metadata_douban:plugin"
+description = "从豆瓣公开页面获取评分、简介、类型、地区与海报。豆瓣没有公开官方 API，解析可能随页面调整而失效；结果会缓存 7 天并限速请求，请遵守豆瓣的使用条款。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🟢"
+homepage = "https://github.com/ThzxxArt/Solune"
+
+[permissions]
+"net.outbound" = ["movie.douban.com"]
+"library.write" = ["metadata"]
+
+[[capabilities]]
+point = "metadata.provider"
+name = "douban"
+priority = 60
+
+[capabilities.meta]
+kinds = ["movie", "series", "variety", "short_drama"]
+languages = ["zh-CN"]
+
+[config]
+enabled = true
+
+[config_schema.enabled]
+label = "启用豆瓣刮削（实验性）"
+type = "boolean"
+default = true

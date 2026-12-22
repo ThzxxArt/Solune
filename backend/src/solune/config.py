@@ -1,0 +1,119 @@
+"""Global settings, data directory layout and secret handling."""
+
+from __future__ import annotations
+
+import contextlib
+import secrets
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime configuration, overridable via ``SOLUNE_*`` environment variables."""
+
+    model_config = SettingsConfigDict(env_prefix="SOLUNE_", env_file=".env", extra="ignore")
+
+    app_name: str = "Solune"
+    site_name: str = "拾光"
+    data_dir: Path = Field(default_factory=lambda: Path.home() / ".solune")
+    db_url: str | None = None
+    host: str = "0.0.0.0"
+    port: int = 8000
+    web_dist: Path | None = None
+    admin_dist: Path | None = None
+    base_path: str = ""
+    secret_key: str | None = None
+    access_token_minutes: int = 720
+    refresh_token_days: int = 30
+    allow_registration: bool = False
+    ffmpeg: str = "ffmpeg"
+    ffprobe: str = "ffprobe"
+    transcode_idle_seconds: int = 60
+    transcode_max_concurrent: int = 2
+    image_cache_mb: int = 1024
+    max_upload_mb: int = 20
+    cors_origins: list[str] = Field(default_factory=list)
+    debug: bool = False
+
+    # ---- derived directories ------------------------------------------------
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "solune.db"
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.data_dir / "cache"
+
+    @property
+    def images_dir(self) -> Path:
+        return self.cache_dir / "images"
+
+    @property
+    def photos_dir(self) -> Path:
+        return self.cache_dir / "photos"
+
+    @property
+    def plugins_dir(self) -> Path:
+        return self.data_dir / "plugins"
+
+    @property
+    def transcodes_dir(self) -> Path:
+        return self.data_dir / "transcodes"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.data_dir / "logs"
+
+    @property
+    def secret_file(self) -> Path:
+        return self.data_dir / "secrets.key"
+
+    def ensure_dirs(self) -> None:
+        for directory in (
+            self.data_dir,
+            self.cache_dir,
+            self.images_dir,
+            self.photos_dir,
+            self.plugins_dir,
+            self.transcodes_dir,
+            self.logs_dir,
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+
+    # ---- database URLs ------------------------------------------------------
+
+    def async_db_url(self) -> str:
+        if self.db_url:
+            return self.db_url
+        return f"sqlite+aiosqlite:///{self.db_path.as_posix()}"
+
+    def migration_db_url(self) -> str:
+        """Synchronous driver URL used by Alembic."""
+
+        if self.db_url:
+            return (
+                self.db_url.replace("+aiosqlite", "")
+                .replace("+asyncpg", "+psycopg")
+                .replace("postgresql://", "postgresql+psycopg://")
+            )
+        return f"sqlite:///{self.db_path.as_posix()}"
+
+    # ---- secret -------------------------------------------------------------
+
+    def resolve_secret(self) -> str:
+        """Return the signing secret, generating and persisting one on first run."""
+
+        if self.secret_key:
+            return self.secret_key
+        if self.secret_file.exists():
+            value = self.secret_file.read_text(encoding="utf-8").strip()
+            if value:
+                return value
+        value = secrets.token_urlsafe(48)
+        self.secret_file.write_text(value, encoding="utf-8")
+        with contextlib.suppress(OSError):
+            self.secret_file.chmod(0o600)
+        return value

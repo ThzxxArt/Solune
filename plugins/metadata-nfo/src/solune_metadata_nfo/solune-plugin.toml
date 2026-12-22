@@ -1,0 +1,24 @@
+[plugin]
+id = "metadata.nfo"
+name = "本地 NFO 元数据"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+entry = "solune_metadata_nfo:plugin"
+description = "读取 Jellyfin / Kodi 兼容的 .nfo 与同目录 poster.jpg / fanart.jpg，作为最高优先级的元数据来源，离线可用。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "📄"
+homepage = "https://github.com/ThzxxArt/Solune"
+
+[permissions]
+"library.read" = ["filesystem"]
+
+[[capabilities]]
+point = "metadata.provider"
+name = "nfo"
+priority = 100
+
+[capabilities.meta]
+kinds = ["movie", "series", "variety", "short_drama"]
+languages = ["*"]

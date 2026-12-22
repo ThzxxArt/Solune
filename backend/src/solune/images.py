@@ -1,0 +1,145 @@
+"""Image cache: content-addressed posters/backdrops and on-demand photo variants."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import os
+import threading
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+try:  # optional HEIC/HEIF support
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+except Exception:  # pragma: no cover
+    pass
+
+Image.MAX_IMAGE_PIXELS = 250_000_000
+
+SIZE_MAX_EDGE = {"sm": 320, "md": 960, "lg": 1920, "orig": 2560}
+VALID_SIZES = ("sm", "md", "lg", "orig")
+
+
+class ImageService:
+    """Stores scraped artwork by content hash and derives resized JPEG variants."""
+
+    def __init__(self, images_dir: Path, photos_dir: Path) -> None:
+        self._dir = images_dir
+        self._photos_dir = photos_dir
+        self._guard = threading.Lock()
+
+    # -- scraped / generated images ---------------------------------------------
+
+    def _key_path(self, key: str, size: str) -> Path:
+        return self._dir / key[:2] / f"{key}_{size}.jpg"
+
+    def _source_path(self, key: str) -> Path:
+        return self._dir / key[:2] / f"{key}.src"
+
+    @staticmethod
+    def _to_rgb(img: Image.Image) -> Image.Image:
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            background = Image.new("RGB", rgba.size, (10, 12, 22))
+            background.paste(rgba, mask=rgba.split()[-1])
+            return background
+        return img.convert("RGB")
+
+    def _write_jpeg(self, img: Image.Image, target: Path, max_edge: int, quality: int) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copy = self._to_rgb(img)
+        if max(copy.size) > max_edge:
+            copy.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+        tmp = target.with_suffix(target.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
+        copy.save(tmp, "JPEG", quality=quality, optimize=True, progressive=True)
+        tmp.replace(target)
+
+    def import_bytes(self, data: bytes) -> str:
+        """Decode ``data`` as an image, store it by content hash and build variants."""
+
+        if not data:
+            raise ValueError("empty image data")
+        key = hashlib.sha256(data).hexdigest()[:24]
+        marker = self._source_path(key)
+        if marker.exists():
+            return key
+        with Image.open(io.BytesIO(data)) as img:
+            img = ImageOps.exif_transpose(img)
+            img.load()
+            self._write_jpeg(img, self._key_path(key, "orig"), SIZE_MAX_EDGE["orig"], 88)
+            for size in ("sm", "md", "lg"):
+                self._write_jpeg(img, self._key_path(key, size), SIZE_MAX_EDGE[size], 84)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_bytes(data)
+        return key
+
+    def import_file(self, path: str | Path, max_bytes: int = 20 * 1024 * 1024) -> str:
+        file = Path(path)
+        if file.stat().st_size > max_bytes:
+            raise ValueError("image file too large")
+        return self.import_bytes(file.read_bytes())
+
+    def ensure_variant(self, key: str, size: str) -> Path | None:
+        if size not in VALID_SIZES:
+            size = "md"
+        target = self._key_path(key, size)
+        if target.exists():
+            return target
+        marker = self._source_path(key)
+        if not marker.exists():
+            return None
+        with self._guard:
+            if target.exists():
+                return target
+            try:
+                with Image.open(marker) as img:
+                    img = ImageOps.exif_transpose(img)
+                    img.load()
+                    self._write_jpeg(
+                        img,
+                        target,
+                        SIZE_MAX_EDGE[size],
+                        88 if size == "orig" else 84,
+                    )
+            except Exception:
+                return None
+        return target
+
+    def has_image(self, key: str) -> bool:
+        return self._source_path(key).exists()
+
+    # -- user photos (variants derived on demand from the source file) ------------
+
+    def photo_variant(self, file_id: str, source: Path, size: str) -> Path | None:
+        if size not in VALID_SIZES:
+            size = "md"
+        target = self._photos_dir / f"{file_id}_{size}.jpg"
+        if target.exists():
+            return target
+        if size == "orig":
+            # Keep the source format for originals; callers serve the source file.
+            return source
+        try:
+            with self._guard, Image.open(source) as img:
+                img = ImageOps.exif_transpose(img)
+                img.load()
+                self._write_jpeg(img, target, SIZE_MAX_EDGE[size], 82)
+        except Exception:
+            return None
+        return target
+
+    # -- maintenance ---------------------------------------------------------------
+
+    def cache_size_bytes(self) -> int:
+        total = 0
+        for base in (self._dir, self._photos_dir):
+            if base.exists():
+                for path in base.rglob("*"):
+                    with contextlib.suppress(OSError):
+                        if path.is_file():
+                            total += path.stat().st_size
+        return total

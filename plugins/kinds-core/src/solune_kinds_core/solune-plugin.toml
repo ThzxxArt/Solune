@@ -1,0 +1,46 @@
+[plugin]
+id = "kinds.core"
+name = "核心影视 · 电影 / 电视剧"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["capability"]
+description = "定义电影与电视剧两种媒体类型：目录结构、可识别扩展名、排序与展示信息。完全声明式，无需内核为它们写一行专属代码。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🎬"
+homepage = "https://github.com/ThzxxArt/Solune"
+
+[[capabilities]]
+point = "media.kind"
+name = "movie"
+priority = 60
+
+[capabilities.meta]
+kind = "movie"
+library_kind = "movie"
+label = "电影"
+label_en = "Movies"
+icon = "film"
+structure = "single"
+extensions = ["mp4", "mkv", "avi", "mov", "ts", "m2ts", "flv", "wmv", "webm", "m4v", "rmvb"]
+accent = "#F6B64B"
+sort_default = "recent"
+description = "收藏每一部值得反复回味的电影。"
+
+[[capabilities]]
+point = "media.kind"
+name = "series"
+priority = 60
+
+[capabilities.meta]
+kind = "series"
+library_kind = "series"
+label = "电视剧"
+label_en = "TV Series"
+icon = "tv"
+structure = "series"
+episode_label = "集"
+extensions = ["mp4", "mkv", "avi", "mov", "ts", "m2ts", "flv", "wmv", "webm", "m4v", "rmvb"]
+accent = "#5B8CFF"
+sort_default = "recent"
+description = "国产剧、英美剧、日韩剧与番剧，每一季每一集都井井有条。"

@@ -1,0 +1,926 @@
+"""Library scanner: enumerate → reconcile → probe/parse/group → enrich → thumbnails → index."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import re
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
+
+import structlog
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .jobs import JobCancelled, JobContext
+from .kinds import KindSpec, episode_kind, image_kind, kind_for_library, season_kind, track_kind
+from .models import Library, LibraryPath, MediaFile, MediaItem, MediaStream, utcnow
+from .naming import (
+    NameParser,
+    ParsedName,
+    fallback_title,
+    is_special_dir,
+    normalize_title,
+    parse_season_dir,
+    strip_extension,
+    to_sort_title,
+)
+from .probe import (
+    ProbeResult,
+    extract_video_frame,
+    read_audio_tags,
+    read_image_info,
+    run_ffprobe,
+)
+from .storage import LocalStorageBackend
+
+if TYPE_CHECKING:
+    from .context import AppContext
+
+logger = structlog.get_logger("solune.scanner")
+
+AUDIO_EXTS = {"mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "wma", "ape", "alac"}
+IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "heic", "heif", "avif"}
+SUB_EXTS = {"srt", "ass", "ssa", "vtt"}
+_GENERIC_STEMS = re.compile(r"(?i)^(movie|video|index|main|film|\d{1,3}|正片|电影|sample)$")
+
+
+def media_class_for(ext: str, spec: KindSpec) -> str:
+    if spec.structure == "photo_album" or ext in IMAGE_EXTS:
+        return "image"
+    if spec.structure == "album" or ext in AUDIO_EXTS:
+        return "audio"
+    return "video"
+
+
+def guess_language(label: str) -> str:
+    low = label.lower()
+    if any(k in low for k in ("zh-hant", "cht", ".tc", "繁", "zh-tw", "zh_hk")):
+        return "zh-Hant"
+    if any(k in low for k in ("zh-hans", "chs", ".sc", "简", "zh-cn", "chi", "中文")):
+        return "zh-Hans"
+    if any(k in low for k in ("eng", "english", ".en", "英文")):
+        return "en"
+    if any(k in low for k in ("jpn", "japanese", ".ja", "日文")):
+        return "ja"
+    return ""
+
+
+@dataclass
+class FoundEntry:
+    storage_id: str
+    root_path: str
+    rel_path: str
+    abs_path: str
+    size: int
+    mtime: float
+    fingerprint: str = ""
+
+
+@dataclass
+class ScanStats:
+    library_id: str
+    found: int = 0
+    new: int = 0
+    updated: int = 0
+    moved: int = 0
+    missing: int = 0
+    failed: int = 0
+    enriched: int = 0
+    needs_review: int = 0
+    duration_s: float = 0.0
+    errors: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "libraryId": self.library_id,
+            "found": self.found,
+            "new": self.new,
+            "updated": self.updated,
+            "moved": self.moved,
+            "missing": self.missing,
+            "failed": self.failed,
+            "enriched": self.enriched,
+            "needsReview": self.needs_review,
+            "durationSeconds": round(self.duration_s, 2),
+            "errors": self.errors[:20],
+        }
+
+
+class Scanner:
+    """Orchestrates library scans; runs inside a ``scan`` job worker."""
+
+    def __init__(self, ctx: AppContext) -> None:
+        self.ctx = ctx
+        self.settings = ctx.settings
+
+    # -- public entry point --------------------------------------------------------
+
+    async def scan_library(self, library_id: str, progress: JobContext | None = None) -> dict[str, Any]:
+        import time
+
+        started = time.monotonic()
+        stats = ScanStats(library_id=library_id)
+
+        async with self.ctx.sessionmaker() as session:
+            library = await session.get(Library, library_id)
+            if library is None:
+                raise ValueError("library not found")
+            spec = kind_for_library(self.ctx.registry, library.kind)
+            if spec is None:
+                raise RuntimeError(f"no enabled plugin provides media kind for library {library.kind!r}")
+            library_name = library.name
+            path_rows = (
+                (await session.execute(select(LibraryPath).where(LibraryPath.library_id == library_id)))
+                .scalars()
+                .all()
+            )
+            path_specs = [(row.storage_id, row.root_path, list(row.exclude or [])) for row in path_rows]
+
+        await self._report(progress, 0.02, "正在枚举文件…")
+        entries = await asyncio.to_thread(self._enumerate, spec, path_specs)
+        stats.found = len(entries)
+        await self._report(progress, 0.06, f"发现 {len(entries)} 个媒体文件，正在比对…")
+
+        changed_ids, new_entries = await self._reconcile(
+            spec, entries, stats, [root for _sid, root, _ex in path_specs]
+        )
+        await self._report(
+            progress, 0.1, f"新增 {len(new_entries)}，变更 {len(changed_ids)}，移动 {stats.moved}"
+        )
+
+        # Re-probe files whose content changed at the same location.
+        for file_id, changed_entry in changed_ids:
+            await self._refresh_changed_file(spec, file_id, changed_entry)
+
+        parser = NameParser(self.ctx.registry)
+        top_targets: dict[str, bool] = {}  # top item id → is_new
+        total = len(new_entries)
+        for index, entry in enumerate(new_entries):
+            if progress is not None:
+                progress.check_cancelled()
+            try:
+                result = await self._ingest_entry(spec, library_id, library_name, entry, parser)
+            except JobCancelled:
+                raise
+            except Exception as exc:
+                stats.failed += 1
+                stats.errors.append(f"{entry.rel_path}: {type(exc).__name__}: {exc}")
+                logger.exception("failed to ingest file", path=entry.abs_path)
+                continue
+            if result is not None:
+                top_id, new_top = result
+                stats.new += 1
+                top_targets[top_id] = top_targets.get(top_id, False) or new_top
+            if total and (index % 3 == 0 or index == total - 1):
+                await self._report(
+                    progress,
+                    0.1 + 0.62 * (index + 1) / total,
+                    f"正在入库 {index + 1}/{total} · {Path(entry.rel_path).name}",
+                )
+
+        # Enrich newly created top-level items (series / movies / albums / photo albums).
+        new_top_ids = [top_id for top_id, is_new in top_targets.items() if is_new]
+        for index, top_id in enumerate(new_top_ids):
+            if progress is not None:
+                progress.check_cancelled()
+            outcome = "none"
+            async with self.ctx.sessionmaker() as session:
+                item = await session.get(MediaItem, top_id)
+                if item is not None and item.status in {"discovered", "pending", "needs_review"}:
+                    outcome = await self.ctx.metadata.enrich(session, item)
+                    await session.commit()
+            if outcome == "applied":
+                stats.enriched += 1
+            elif outcome == "needs_review":
+                stats.needs_review += 1
+            if new_top_ids:
+                await self._report(
+                    progress,
+                    0.74 + 0.24 * (index + 1) / len(new_top_ids),
+                    f"正在刮削元数据 {index + 1}/{len(new_top_ids)}",
+                )
+
+        async with self.ctx.sessionmaker() as session:
+            lib = await session.get(Library, library_id)
+            if lib is not None:
+                lib.updated_at = utcnow()
+                await session.commit()
+
+        for top_id in top_targets:
+            self.ctx.events.publish("item.imported", {"itemId": top_id, "libraryId": library_id})
+
+        stats.duration_s = time.monotonic() - started
+        payload = stats.to_dict()
+        self.ctx.events.publish("library.scanned", payload)
+        await self._report(progress, 1.0, "扫描完成")
+        return payload
+
+    # -- enumeration / reconciliation -------------------------------------------------
+
+    def _enumerate(self, spec: KindSpec, path_specs: list[tuple[str, str, list[str]]]) -> list[FoundEntry]:
+        extensions = set(spec.extensions)
+        out: list[FoundEntry] = []
+        backend = self.ctx.storages.get("local")
+        for storage_id, root_path, excludes in path_specs:
+            try:
+                for found in backend.walk(root_path, extensions, excludes):
+                    out.append(
+                        FoundEntry(
+                            storage_id=storage_id,
+                            root_path=root_path,
+                            rel_path=found.rel_path,
+                            abs_path=found.abs_path,
+                            size=found.size,
+                            mtime=found.mtime,
+                        )
+                    )
+            except Exception:
+                logger.exception("failed to enumerate library path", root=root_path)
+        return out
+
+    async def _reconcile(
+        self, spec: KindSpec, entries: list[FoundEntry], stats: ScanStats, path_roots: list[str]
+    ) -> tuple[list[tuple[str, FoundEntry]], list[FoundEntry]]:
+        all_roots = set(path_roots)
+        async with self.ctx.sessionmaker() as session:
+            # Existing files under the scanned roots (roots removed from the library are out of scope).
+            db_files: list[MediaFile] = []
+            if all_roots:
+                db_files = list(
+                    (await session.execute(select(MediaFile).where(MediaFile.root_path.in_(all_roots))))
+                    .scalars()
+                    .all()
+                )
+            by_loc = {(f.root_path, f.rel_path): f for f in db_files}
+            by_fp: dict[str, list[MediaFile]] = {}
+            for f in db_files:
+                if f.fingerprint:
+                    by_fp.setdefault(f.fingerprint, []).append(f)
+            present_keys = {(e.root_path, e.rel_path) for e in entries}
+            seen_ids: set[str] = set()
+            new_entries: list[FoundEntry] = []
+            changed: list[tuple[str, FoundEntry]] = []
+
+            for entry in entries:
+                existing = by_loc.get((entry.root_path, entry.rel_path))
+                if (
+                    existing is not None
+                    and existing.size == entry.size
+                    and abs(existing.mtime - entry.mtime) < 0.005
+                ):
+                    if existing.missing_at is not None:
+                        existing.missing_at = None
+                        existing.updated_at = utcnow()
+                    entry.fingerprint = existing.fingerprint
+                    seen_ids.add(existing.id)
+                    continue
+
+                try:
+                    entry.fingerprint = await asyncio.to_thread(
+                        LocalStorageBackend.quick_fingerprint, entry.abs_path
+                    )
+                except OSError:
+                    continue
+
+                if existing is not None:
+                    existing.size = entry.size
+                    existing.mtime = entry.mtime
+                    existing.fingerprint = entry.fingerprint
+                    existing.missing_at = None
+                    existing.updated_at = utcnow()
+                    seen_ids.add(existing.id)
+                    changed.append((existing.id, entry))
+                    continue
+
+                moved: MediaFile | None = None
+                for candidate in by_fp.get(entry.fingerprint, []):
+                    if candidate.id in seen_ids:
+                        continue
+                    if (candidate.root_path, candidate.rel_path) in present_keys:
+                        continue  # a second copy; fall through to a new item
+                    moved = candidate
+                    break
+                if moved is not None:
+                    moved.root_path = entry.root_path
+                    moved.rel_path = entry.rel_path
+                    moved.storage_id = entry.storage_id
+                    moved.size = entry.size
+                    moved.mtime = entry.mtime
+                    moved.missing_at = None
+                    moved.updated_at = utcnow()
+                    seen_ids.add(moved.id)
+                    stats.moved += 1
+                    continue
+
+                new_entries.append(entry)
+
+            for f in db_files:
+                if f.id not in seen_ids and f.missing_at is None:
+                    f.missing_at = utcnow()
+                    stats.missing += 1
+            await session.commit()
+            stats.updated = len(changed)
+        return changed, new_entries
+
+    async def _refresh_changed_file(self, spec: KindSpec, file_id: str, entry: FoundEntry) -> None:
+        ext = entry.abs_path.rsplit(".", 1)[-1].lower()
+        mclass = media_class_for(ext, spec)
+        probe: ProbeResult | None = None
+        info: dict[str, Any] = {}
+        if mclass in {"video", "audio"}:
+            probe = await run_ffprobe(self.settings, entry.abs_path)
+        else:
+            info = await asyncio.to_thread(read_image_info, entry.abs_path)
+        async with self.ctx.sessionmaker() as session:
+            file = await session.get(MediaFile, file_id)
+            if file is None:
+                return
+            file.size = entry.size
+            file.mtime = entry.mtime
+            file.fingerprint = entry.fingerprint
+            file.missing_at = None
+            file.updated_at = utcnow()
+            if probe is not None:
+                file.container = probe.container
+                file.duration_ms = probe.duration_ms
+                file.width = probe.width
+                file.height = probe.height
+                file.video_codec = probe.video_codec
+                file.audio_codec = probe.audio_codec
+                file.bitrate = probe.bitrate
+                file.probe = probe.raw
+                await session.execute(delete(MediaStream).where(MediaStream.file_id == file_id))
+                for stream in probe.streams:
+                    session.add(self._stream_row(file_id, stream))
+            elif info:
+                file.width = int(info.get("width") or 0)
+                file.height = int(info.get("height") or 0)
+            await session.commit()
+
+    # -- ingestion ---------------------------------------------------------------------
+
+    async def _ingest_entry(
+        self,
+        spec: KindSpec,
+        library_id: str,
+        library_name: str,
+        entry: FoundEntry,
+        parser: NameParser,
+    ) -> tuple[str, bool] | None:
+        abs_path = Path(entry.abs_path)
+        filename = abs_path.name
+        stem = strip_extension(filename)
+        ext = abs_path.suffix.lower().lstrip(".")
+        rel = PurePosixPath(entry.rel_path)
+        rel_dir = "" if str(rel.parent) == "." else rel.parent.as_posix()
+        dir_parts = [part for part in rel_dir.split("/") if part]
+        mclass = media_class_for(ext, spec)
+        parsed = parser.parse(stem, spec.kind)
+
+        # Probe outside of a DB session.
+        probe: ProbeResult | None = None
+        tags: dict[str, Any] = {}
+        image_size: dict[str, Any] = {}
+        if mclass in {"video", "audio"}:
+            probe = await run_ffprobe(self.settings, entry.abs_path)
+        if mclass == "audio":
+            tags = await asyncio.to_thread(read_audio_tags, entry.abs_path)
+        elif mclass == "image":
+            image_size = await asyncio.to_thread(read_image_info, entry.abs_path)
+
+        async with self.ctx.sessionmaker() as session:
+            if spec.structure == "series":
+                top, new_top, owner = await self._resolve_series(
+                    session, spec, library_id, parsed, stem, dir_parts, parser
+                )
+            elif spec.structure == "album":
+                top, new_top, owner = await self._resolve_album(
+                    session, spec, library_id, parsed, stem, dir_parts, tags
+                )
+            elif spec.structure == "photo_album":
+                top, new_top, owner = await self._resolve_photo(
+                    session, spec, library_id, library_name, stem, dir_parts, entry, image_size
+                )
+            else:
+                top, new_top, owner = await self._resolve_single(
+                    session, spec, library_id, parsed, stem, dir_parts, parser
+                )
+
+            file = await self._create_file(session, spec, owner, entry, probe, ext, mclass, image_size)
+            now = utcnow()
+            owner.updated_at = now
+            if mclass in {"video", "audio"} and probe and probe.duration_ms and owner.duration_ms == 0:
+                owner.duration_ms = probe.duration_ms
+            if mclass == "video":
+                await self._attach_external_subtitles(session, file, entry, rel_dir, spec)
+                if not owner.backdrop:
+                    owner.backdrop = await self._make_backdrop(
+                        entry.abs_path, owner.duration_ms or (probe.duration_ms if probe else 0)
+                    )
+            elif mclass == "image":
+                owner.poster = f"file:{file.id}"
+                owner.backdrop = owner.poster
+                owner.extra = {
+                    **(owner.extra or {}),
+                    "width": image_size.get("width", 0),
+                    "height": image_size.get("height", 0),
+                }
+                if not top.poster:
+                    top.poster = owner.poster
+                    top.backdrop = owner.poster
+            await session.flush()
+            await self.ctx.search.index_item(session, owner)
+            top_id, top_new = top.id, new_top
+            await session.commit()
+        return top_id, top_new
+
+    # -- item resolution per structure ----------------------------------------------------
+
+    async def _find_child(
+        self,
+        session: AsyncSession,
+        kind: str,
+        *,
+        series_id: str | None = None,
+        parent_id: str | None = None,
+        conditions: list[Any] | None = None,
+    ) -> MediaItem | None:
+        stmt = select(MediaItem).where(MediaItem.kind == kind, MediaItem.deleted_at.is_(None))
+        if series_id is not None:
+            stmt = stmt.where(MediaItem.series_id == series_id)
+        if parent_id is not None:
+            stmt = stmt.where(MediaItem.parent_id == parent_id)
+        for condition in conditions or []:
+            stmt = stmt.where(condition)
+        stmt = stmt.order_by(MediaItem.created_at).limit(1)
+        return (await session.execute(stmt)).scalars().first()
+
+    async def _resolve_series(
+        self,
+        session: AsyncSession,
+        spec: KindSpec,
+        library_id: str,
+        parsed: ParsedName,
+        stem: str,
+        dir_parts: list[str],
+        parser: NameParser,
+    ) -> tuple[MediaItem, bool, MediaItem]:
+        series_dir = dir_parts[0] if dir_parts else None
+        parsed_dir = parser.parse(series_dir, spec.kind) if series_dir else ParsedName()
+        if parsed_dir.title:
+            series_title = parsed_dir.title
+            series_year = parsed_dir.year
+        elif parsed.title and (
+            not series_dir or normalize_title(parsed.title) != normalize_title(series_dir)
+        ):
+            # Flat layout: the filename carries the series title (fansub releases etc.).
+            series_title = parsed.title
+            series_year = parsed.year
+        elif series_dir:
+            series_title = series_dir
+            series_year = None
+        else:
+            series_title = parsed.title or fallback_title(stem)
+            series_year = parsed.year
+
+        series = await self._find_child(
+            session,
+            spec.kind,
+            conditions=[
+                MediaItem.library_id == library_id,
+                func.lower(MediaItem.title) == series_title.lower(),
+            ],
+        )
+        new_top = False
+        if series is None:
+            series = MediaItem(
+                kind=spec.kind,
+                library_id=library_id,
+                title=series_title,
+                sort_title=to_sort_title(series_title),
+                year=series_year,
+                status="discovered",
+            )
+            session.add(series)
+            await session.flush()
+            new_top = True
+
+        # Season number: explicit in file name > season directory > 1
+        season_number = parsed.season
+        if season_number is None and len(dir_parts) > 1:
+            for part in dir_parts[1:]:
+                found = parse_season_dir(part)
+                if found is not None:
+                    season_number = found
+                    break
+                if is_special_dir(part):
+                    season_number = 0
+                    break
+        if season_number is None:
+            season_number = 1
+
+        season = await self._find_child(
+            session,
+            season_kind(spec.kind),
+            series_id=series.id,
+            conditions=[MediaItem.season_number == season_number],
+        )
+        if season is None:
+            season = MediaItem(
+                kind=season_kind(spec.kind),
+                library_id=library_id,
+                parent_id=series.id,
+                series_id=series.id,
+                season_number=season_number,
+                title="特别篇" if season_number == 0 else f"第 {season_number} 季",
+                sort_title=f"{series.sort_title} {season_number:03d}",
+                sort_index=float(season_number),
+                status="ready",
+            )
+            session.add(season)
+            await session.flush()
+
+        # Episode resolution
+        ep_kind = episode_kind(spec.kind)
+        episode_number = parsed.episode
+        air_date = parsed.air_date
+        episode: MediaItem | None = None
+        if episode_number is not None:
+            episode = await self._find_child(
+                session,
+                ep_kind,
+                series_id=series.id,
+                conditions=[
+                    MediaItem.season_number == season_number,
+                    MediaItem.episode_number == episode_number,
+                ],
+            )
+        elif air_date:
+            episode = await self._find_child(
+                session,
+                ep_kind,
+                series_id=series.id,
+                conditions=[MediaItem.season_number == season_number, MediaItem.air_date == air_date],
+            )
+        if episode is None:
+            if episode_number is None:
+                max_no = (
+                    await session.execute(
+                        select(func.max(MediaItem.episode_number)).where(
+                            MediaItem.series_id == series.id,
+                            MediaItem.season_number == season_number,
+                        )
+                    )
+                ).scalar_one_or_none()
+                episode_number = int(max_no or 0) + 1
+
+            if (
+                parsed.title
+                and normalize_title(parsed.title) != normalize_title(series_title)
+                and not parsed.air_date
+            ):
+                title = parsed.title
+            elif parsed.air_date and spec.kind == "variety":
+                title = f"第 {episode_number} 期"
+            else:
+                title = f"第 {episode_number} {spec.episode_label}"
+            extra: dict[str, Any] = {}
+            if parsed.group:
+                extra["release_group"] = parsed.group
+            if parsed.episode_end:
+                extra["episode_end"] = parsed.episode_end
+            episode = MediaItem(
+                kind=ep_kind,
+                library_id=library_id,
+                parent_id=season.id,
+                series_id=series.id,
+                season_number=season_number,
+                episode_number=episode_number,
+                sort_index=float(episode_number),
+                title=title,
+                sort_title=f"{series.sort_title} {season_number:03d} {episode_number:05d}",
+                air_date=air_date,
+                status="ready",
+                extra=extra,
+            )
+            session.add(episode)
+            await session.flush()
+            await self.ctx.search.index_item(session, episode)
+        return series, new_top, episode
+
+    async def _resolve_album(
+        self,
+        session: AsyncSession,
+        spec: KindSpec,
+        library_id: str,
+        parsed: ParsedName,
+        stem: str,
+        dir_parts: list[str],
+        tags: dict[str, Any],
+    ) -> tuple[MediaItem, bool, MediaItem]:
+        album_title = tags.get("album") or (dir_parts[-1] if dir_parts else "未知专辑")
+        artist = tags.get("artist") or (dir_parts[-2] if len(dir_parts) >= 2 else "未知艺术家")
+
+        candidates = (
+            (
+                await session.execute(
+                    select(MediaItem).where(
+                        MediaItem.kind == spec.kind,
+                        MediaItem.library_id == library_id,
+                        func.lower(MediaItem.title) == str(album_title).lower(),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        album = next((c for c in candidates if (c.extra or {}).get("artist") == artist), None)
+        new_top = False
+        if album is None:
+            album = MediaItem(
+                kind=spec.kind,
+                library_id=library_id,
+                title=str(album_title),
+                sort_title=to_sort_title(str(album_title)),
+                year=tags.get("year"),
+                status="discovered",
+                extra={"artist": artist},
+                genres=[],
+                tags=[],
+            )
+            session.add(album)
+            await session.flush()
+            new_top = True
+
+        track_title = str(tags.get("title") or fallback_title(stem))
+        track_number = tags.get("track")
+        tr_kind = track_kind(spec.kind)
+        track = await self._find_child(
+            session,
+            tr_kind,
+            parent_id=album.id,
+            conditions=[func.lower(MediaItem.title) == track_title.lower()],
+        )
+        if track is None:
+            if track_number is None:
+                max_no = (
+                    await session.execute(
+                        select(func.max(MediaItem.episode_number)).where(
+                            MediaItem.parent_id == album.id, MediaItem.kind == tr_kind
+                        )
+                    )
+                ).scalar_one_or_none()
+                track_number = int(max_no or 0) + 1
+            track = MediaItem(
+                kind=tr_kind,
+                library_id=library_id,
+                parent_id=album.id,
+                series_id=album.id,
+                episode_number=int(track_number),
+                sort_index=float(track_number),
+                title=track_title,
+                sort_title=f"{album.sort_title} {int(track_number):03d}",
+                status="ready",
+                extra={"artist": artist, "album": str(album_title), "track": int(track_number)},
+            )
+            session.add(track)
+            await session.flush()
+        return album, new_top, track
+
+    async def _resolve_photo(
+        self,
+        session: AsyncSession,
+        spec: KindSpec,
+        library_id: str,
+        library_name: str,
+        stem: str,
+        dir_parts: list[str],
+        entry: FoundEntry,
+        image_size: dict[str, Any],
+    ) -> tuple[MediaItem, bool, MediaItem]:
+        album_title = dir_parts[0] if dir_parts else library_name
+        album = await self._find_child(
+            session,
+            spec.kind,
+            conditions=[
+                MediaItem.library_id == library_id,
+                func.lower(MediaItem.title) == album_title.lower(),
+            ],
+        )
+        new_top = False
+        if album is None:
+            album = MediaItem(
+                kind=spec.kind,
+                library_id=library_id,
+                title=album_title,
+                sort_title=to_sort_title(album_title),
+                status="discovered",
+                extra={"photo_count": 0},
+            )
+            session.add(album)
+            await session.flush()
+            new_top = True
+
+        title = fallback_title(stem) or "未命名照片"
+        image = MediaItem(
+            kind=image_kind(spec.kind),
+            library_id=library_id,
+            parent_id=album.id,
+            series_id=album.id,
+            sort_index=float(entry.mtime),
+            title=title,
+            sort_title=title.lower(),
+            status="ready",
+            extra={"width": image_size.get("width", 0), "height": image_size.get("height", 0)},
+        )
+        session.add(image)
+        await session.flush()
+        album.extra = {
+            **(album.extra or {}),
+            "photo_count": int((album.extra or {}).get("photo_count", 0)) + 1,
+        }
+        return album, new_top, image
+
+    async def _resolve_single(
+        self,
+        session: AsyncSession,
+        spec: KindSpec,
+        library_id: str,
+        parsed: ParsedName,
+        stem: str,
+        dir_parts: list[str],
+        parser: NameParser,
+    ) -> tuple[MediaItem, bool, MediaItem]:
+        title = parsed.title
+        year = parsed.year
+        if not title:
+            if dir_parts and _GENERIC_STEMS.match(stem):
+                parsed_dir = parser.parse(dir_parts[-1], spec.kind)
+                title = parsed_dir.title or dir_parts[-1]
+                year = year or parsed_dir.year
+            else:
+                title = fallback_title(stem)
+        title = title or "未命名"
+        conditions: list[Any] = [
+            MediaItem.library_id == library_id,
+            func.lower(MediaItem.title) == title.lower(),
+        ]
+        existing = await self._find_child(session, spec.kind, conditions=conditions)
+        if existing is not None and existing.year and year and existing.year != year:
+            existing = None
+        if existing is not None:
+            return existing, False, existing
+        extra: dict[str, Any] = {}
+        if parsed.group:
+            extra["release_group"] = parsed.group
+        if spec.kind == "short_video" and dir_parts:
+            extra["author"] = dir_parts[0]
+        item = MediaItem(
+            kind=spec.kind,
+            library_id=library_id,
+            title=title,
+            sort_title=to_sort_title(title),
+            year=year,
+            air_date=parsed.air_date,
+            status="discovered",
+            extra=extra,
+        )
+        session.add(item)
+        await session.flush()
+        return item, True, item
+
+    # -- files, streams, subtitles, thumbnails ------------------------------------------------
+
+    @staticmethod
+    def _stream_row(file_id: str, stream: Any, *, is_external: bool = False) -> MediaStream:
+        return MediaStream(
+            file_id=file_id,
+            idx=stream.idx,
+            kind=stream.kind,
+            codec=stream.codec,
+            profile=stream.profile,
+            width=stream.width,
+            height=stream.height,
+            channels=stream.channels,
+            sample_rate=stream.sample_rate,
+            bitrate=stream.bitrate,
+            language=stream.language,
+            title=stream.title,
+            is_default=stream.is_default,
+            is_forced=stream.is_forced,
+            is_external=is_external,
+            path=getattr(stream, "path", None),
+            format=stream.format,
+        )
+
+    async def _create_file(
+        self,
+        session: AsyncSession,
+        spec: KindSpec,
+        item: MediaItem,
+        entry: FoundEntry,
+        probe: ProbeResult | None,
+        ext: str,
+        mclass: str,
+        image_size: dict[str, Any],
+    ) -> MediaFile:
+        now = utcnow()
+        file = MediaFile(
+            item_id=item.id,
+            storage_id=entry.storage_id,
+            root_path=entry.root_path,
+            rel_path=entry.rel_path,
+            size=entry.size,
+            mtime=entry.mtime,
+            fingerprint=entry.fingerprint,
+            container=(probe.container if probe else "") or ext,
+            duration_ms=probe.duration_ms if probe else 0,
+            width=probe.width if probe else int(image_size.get("width") or 0),
+            height=probe.height if probe else int(image_size.get("height") or 0),
+            video_codec=probe.video_codec if probe else "",
+            audio_codec=probe.audio_codec if probe else "",
+            bitrate=probe.bitrate if probe else 0,
+            probe=probe.raw if probe else {},
+            added_at=now,
+        )
+        session.add(file)
+        await session.flush()
+        if probe is not None:
+            for stream in probe.streams:
+                session.add(self._stream_row(file.id, stream))
+        if mclass == "video" and item.kind in {spec.kind, episode_kind(spec.kind)}:
+            # Relative ordering of single items is by added time for "recent" sorting.
+            _ = mclass
+        return file
+
+    async def _attach_external_subtitles(
+        self,
+        session: AsyncSession,
+        file: MediaFile,
+        entry: FoundEntry,
+        rel_dir: str,
+        spec: KindSpec,
+    ) -> None:
+        abs_path = Path(entry.abs_path)
+        directory = abs_path.parent
+        stem = abs_path.stem
+        try:
+            siblings = await asyncio.to_thread(lambda: sorted(directory.iterdir()))
+        except OSError:
+            return
+        for sibling in siblings:
+            if not sibling.is_file():
+                continue
+            ext = sibling.suffix.lower().lstrip(".")
+            if ext not in SUB_EXTS:
+                continue
+            sib_stem = sibling.stem
+            if not (sib_stem == stem or sib_stem.startswith(stem + ".")):
+                continue
+            rel = f"{rel_dir}/{sibling.name}" if rel_dir else sibling.name
+            label = sib_stem[len(stem) :]
+            language = guess_language(label) or guess_language(sibling.name)
+            session.add(
+                MediaStream(
+                    file_id=file.id,
+                    idx=0,
+                    kind="subtitle",
+                    codec=ext,
+                    language=language,
+                    title=sibling.name,
+                    is_external=True,
+                    path=f"{entry.root_path.rstrip('/')}/{rel}",
+                    format=ext,
+                )
+            )
+
+    async def _make_backdrop(self, abs_path: str, duration_ms: int) -> str | None:
+        at = 2.0 if duration_ms > 8000 else 0.0
+        tmp_dir = self.settings.cache_dir / "tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp = tmp_dir / f"frame_{Path(abs_path).stem}_{abs(hash(abs_path)) % 100000}.jpg"
+        ok = await extract_video_frame(self.settings, abs_path, tmp, at)
+        if not ok and at > 0:
+            ok = await extract_video_frame(self.settings, abs_path, tmp, 0.0)
+        if not ok:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            return None
+        try:
+            data = await asyncio.to_thread(tmp.read_bytes)
+            return await asyncio.to_thread(self.ctx.images.import_bytes, data)
+        except Exception:
+            logger.warning("failed to import video frame", path=abs_path)
+            return None
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+
+    # -- progress helper ---------------------------------------------------------------
+
+    @staticmethod
+    async def _report(progress: JobContext | None, pct: float, message: str) -> None:
+        if progress is not None:
+            await progress.progress(pct, message)

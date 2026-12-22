@@ -1,0 +1,307 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-label="Solune 拾光 — 把光影与旋律，收进一个家">
+  <title>Solune 拾光</title>
+  <defs>
+    <linearGradient id="bBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0A0D1C"/>
+      <stop offset=".5" stop-color="#0B0E1A"/>
+      <stop offset="1" stop-color="#07080F"/>
+    </linearGradient>
+    <radialGradient id="bGold" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#F6B64B" stop-opacity=".42"/>
+      <stop offset=".55" stop-color="#F08A4B" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#F08A4B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bBlue" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#5B8CFF" stop-opacity=".42"/>
+      <stop offset=".55" stop-color="#8B6CFF" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#8B6CFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bWord" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset=".6" stop-color="#FFE9C2"/>
+      <stop offset="1" stop-color="#F6B64B"/>
+    </linearGradient>
+    <linearGradient id="bGoldTxt" x1="0" y1="0" x2="1" y2=".3">
+      <stop offset="0" stop-color="#FFE7AE"/>
+      <stop offset=".5" stop-color="#F6B64B"/>
+      <stop offset="1" stop-color="#F08A4B"/>
+    </linearGradient>
+    <linearGradient id="bAuroraTxt" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFD27A"/>
+      <stop offset=".45" stop-color="#F6A45A"/>
+      <stop offset=".75" stop-color="#C98BE8"/>
+      <stop offset="1" stop-color="#7EA2FF"/>
+    </linearGradient>
+    <linearGradient id="bSun" x1=".12" y1=".08" x2=".86" y2=".96">
+      <stop offset="0" stop-color="#FFF2BE"/>
+      <stop offset=".32" stop-color="#FFC75F"/>
+      <stop offset=".72" stop-color="#F58E3F"/>
+      <stop offset="1" stop-color="#E3653A"/>
+    </linearGradient>
+    <linearGradient id="bMoon" x1=".12" y1=".08" x2=".88" y2=".92">
+      <stop offset="0" stop-color="#E8F0FF"/>
+      <stop offset=".34" stop-color="#96B6FF"/>
+      <stop offset=".7" stop-color="#5B7CFF"/>
+      <stop offset="1" stop-color="#8E5CFF"/>
+    </linearGradient>
+    <radialGradient id="bSunCore" cx=".34" cy=".3" r=".78">
+      <stop offset="0" stop-color="#FFFCEB" stop-opacity=".95"/>
+      <stop offset=".42" stop-color="#FFE08A" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#FFE08A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bRing" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFD98A" stop-opacity="0"/>
+      <stop offset=".3" stop-color="#FFD98A" stop-opacity=".7"/>
+      <stop offset=".65" stop-color="#9DB7FF" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#8A5CFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="bEdge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".3"/>
+      <stop offset=".5" stop-color="#ffffff" stop-opacity=".05"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity=".14"/>
+    </linearGradient>
+    <linearGradient id="bCardSun" x1="0" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#FFC56B"/>
+      <stop offset=".5" stop-color="#F28C45"/>
+      <stop offset="1" stop-color="#B9432F"/>
+    </linearGradient>
+    <linearGradient id="bCardNight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1D2757"/>
+      <stop offset=".55" stop-color="#121835"/>
+      <stop offset="1" stop-color="#0C1024"/>
+    </linearGradient>
+    <linearGradient id="bCardWave" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6B4BE0"/>
+      <stop offset=".5" stop-color="#3D3A9E"/>
+      <stop offset="1" stop-color="#12224D"/>
+    </linearGradient>
+    <linearGradient id="bGlass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity=".04"/>
+    </linearGradient>
+    <filter id="bBlur" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+    <filter id="bBlurSm" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <filter id="bCardShadow" x="-40%" y="-40%" width="180%" height="200%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+      <feOffset dx="0" dy="16" result="o"/>
+      <feComponentTransfer><feFuncA type="linear" slope=".55"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="bCardA"><rect x="-78" y="-112" width="156" height="232" rx="18"/></clipPath>
+    <clipPath id="bCardB"><rect x="-88" y="-126" width="176" height="262" rx="20"/></clipPath>
+    <clipPath id="bCardC"><rect x="-74" y="-108" width="148" height="224" rx="18"/></clipPath>
+    <mask id="bMoonCut">
+      <rect x="-140" y="-140" width="280" height="280" fill="#000"/>
+      <circle cx="14" cy="14" r="70" fill="#fff"/>
+      <circle cx="-14" cy="-12" r="74" fill="#000"/>
+    </mask>
+
+    <!-- 小标志复用 -->
+    <linearGradient id="mBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#151b32"/>
+      <stop offset=".55" stop-color="#0b0d1a"/>
+      <stop offset="1" stop-color="#07080f"/>
+    </linearGradient>
+    <radialGradient id="mGlowG" cx=".26" cy=".22" r=".62">
+      <stop offset="0" stop-color="#F6B64B" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#F6B64B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="mGlowB" cx=".8" cy=".84" r=".62">
+      <stop offset="0" stop-color="#5B8CFF" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#5B8CFF" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="mMoonCut2">
+      <rect width="512" height="512" fill="#000"/>
+      <circle cx="286" cy="292" r="126" fill="#fff"/>
+      <circle cx="246" cy="250" r="134" fill="#000"/>
+    </mask>
+    <clipPath id="mFrame"><rect width="512" height="512" rx="124"/></clipPath>
+    <symbol id="brandMark" viewBox="0 0 512 512">
+      <g clip-path="url(#mFrame)">
+        <rect width="512" height="512" fill="url(#mBg)"/>
+        <rect width="512" height="512" fill="url(#mGlowG)"/>
+        <rect width="512" height="512" fill="url(#mGlowB)"/>
+        <circle cx="256" cy="260" r="176" fill="none" stroke="url(#bRing)" stroke-width="3" stroke-dasharray="470 24 230 36"/>
+        <circle cx="220" cy="222" r="94" fill="#FFB648" opacity=".42" filter="url(#bBlur)"/>
+        <circle cx="326" cy="342" r="70" fill="#6D7CFF" opacity=".4" filter="url(#bBlur)"/>
+        <circle cx="220" cy="222" r="82" fill="url(#bSun)"/>
+        <circle cx="220" cy="222" r="82" fill="url(#bSunCore)"/>
+        <g mask="url(#mMoonCut2)">
+          <circle cx="286" cy="292" r="126" fill="url(#bMoon)"/>
+        </g>
+        <g transform="translate(368 148)">
+          <path d="M 0 -27 C 3 -8 8 -3 27 0 C 8 3 3 8 0 27 C -3 8 -8 3 -27 0 C -8 -3 -3 -8 0 -27 Z" fill="#FFE9B8"/>
+        </g>
+        <circle cx="318" cy="106" r="3.4" fill="#fff" opacity=".75"/>
+        <circle cx="404" cy="208" r="2.8" fill="#BFD2FF" opacity=".8"/>
+        <circle cx="150" cy="356" r="3" fill="#FFE3A6" opacity=".7"/>
+      </g>
+      <rect x="1.5" y="1.5" width="509" height="509" rx="123" fill="none" stroke="url(#bEdge)" stroke-width="3"/>
+    </symbol>
+  </defs>
+
+  <!-- 背景 -->
+  <rect width="1280" height="420" fill="url(#bBg)"/>
+  <circle cx="150" cy="10" r="440" fill="url(#bGold)"/>
+  <circle cx="1120" cy="430" r="470" fill="url(#bBlue)"/>
+  <circle cx="640" cy="210" r="520" fill="none" stroke="#ffffff" stroke-opacity=".035" stroke-width="1"/>
+  <circle cx="640" cy="210" r="380" fill="none" stroke="#ffffff" stroke-opacity=".03" stroke-width="1"/>
+  <!-- 星点 -->
+  <g fill="#FFFFFF">
+    <circle cx="520" cy="48" r="1.6" opacity=".5"/>
+    <circle cx="742" cy="86" r="1.2" opacity=".4"/>
+    <circle cx="612" cy="368" r="1.5" opacity=".35"/>
+    <circle cx="486" cy="332" r="1.2" opacity=".4"/>
+    <circle cx="800" cy="34" r="1.4" opacity=".5"/>
+    <circle cx="40" cy="392" r="1.6" opacity=".4"/>
+    <circle cx="1238" cy="52" r="1.7" opacity=".45"/>
+    <circle cx="706" cy="206" r="1.2" opacity=".4"/>
+    <circle cx="548" cy="130" r="1.1" opacity=".45"/>
+    <circle cx="262" cy="382" r="1.3" opacity=".35"/>
+  </g>
+  <!-- 右上角环境光环 -->
+  <circle cx="1068" cy="196" r="206" fill="none" stroke="url(#bRing)" stroke-width="1.5" opacity=".55" stroke-dasharray="420 30 220 40"/>
+  <circle cx="1068" cy="196" r="286" fill="none" stroke="#ffffff" stroke-opacity=".045" stroke-width="1"/>
+
+  <!-- 左侧品牌区 -->
+  <use href="#brandMark" x="64" y="46" width="104" height="104"/>
+  <text x="188" y="118" font-family="'Avenir Next','Segoe UI','Helvetica Neue',Arial,sans-serif" font-size="58" font-weight="800" letter-spacing="0.5" fill="url(#bWord)">Solune</text>
+  <text x="404" y="116" font-family="'PingFang SC','HarmonyOS Sans SC','MiSans','Noto Sans CJK SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="34" font-weight="700" letter-spacing="3" fill="#F6B64B">拾光</text>
+  <g font-family="'PingFang SC','HarmonyOS Sans SC','MiSans','Noto Sans CJK SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif">
+    <text x="190" y="152" font-size="17" letter-spacing="1.6" fill="#C9CEDD" fill-opacity=".78">Sol + Lune · 拾取时光 · 面向中文用户的现代化自托管媒体中心</text>
+
+    <text x="64" y="262" font-size="44" font-weight="700" letter-spacing="1.5" fill="#F4F5F8">把<tspan fill="url(#bAuroraTxt)">光影与旋律</tspan>，收进一个家</text>
+
+    <!-- 媒体类型胶囊 -->
+    <g font-size="16" font-weight="500" fill="#E9ECF5" fill-opacity=".86">
+      <g transform="translate(64 292)">
+        <rect width="58" height="32" rx="16" fill="#FFFFFF" fill-opacity=".065" stroke="#FFFFFF" stroke-opacity=".13"/>
+        <text x="29" y="21.5" text-anchor="middle">电影</text>
+      </g>
+      <g transform="translate(130 292)">
+        <rect width="76" height="32" rx="16" fill="#FFFFFF" fill-opacity=".065" stroke="#FFFFFF" stroke-opacity=".13"/>
+        <text x="38" y="21.5" text-anchor="middle">电视剧</text>
+      </g>
+      <g transform="translate(214 292)">
+        <rect width="58" height="32" rx="16" fill="#FFFFFF" fill-opacity=".065" stroke="#FFFFFF" stroke-opacity=".13"/>
+        <text x="29" y="21.5" text-anchor="middle">综艺</text>
+      </g>
+      <g transform="translate(280 292)">
+        <rect width="58" height="32" rx="16" fill="#FFFFFF" fill-opacity=".065" stroke="#FFFFFF" stroke-opacity=".13"/>
+        <text x="29" y="21.5" text-anchor="middle">短剧</text>
+      </g>
+      <g transform="translate(346 292)">
+        <rect width="76" height="32" rx="16" fill="#FFFFFF" fill-opacity=".065" stroke="#FFFFFF" stroke-opacity=".13"/>
+        <text x="38" y="21.5" text-anchor="middle">短视频</text>
+      </g>
+      <g transform="translate(430 292)">
+        <rect width="58" height="32" rx="16" fill="#FFFFFF" fill-opacity=".065" stroke="#FFFFFF" stroke-opacity=".13"/>
+        <text x="29" y="21.5" text-anchor="middle">音乐</text>
+      </g>
+      <g transform="translate(496 292)">
+        <rect width="58" height="32" rx="16" fill="#FFFFFF" fill-opacity=".065" stroke="#FFFFFF" stroke-opacity=".13"/>
+        <text x="29" y="21.5" text-anchor="middle">图片</text>
+      </g>
+    </g>
+
+    <text x="64" y="368" font-size="15.5" letter-spacing="1.4" fill="#AEB5C7" fill-opacity=".75">✦ 一切皆插件</text>
+    <circle cx="200" cy="363" r="2" fill="#F6B64B" fill-opacity=".7"/>
+    <text x="214" y="368" font-size="15.5" letter-spacing="1.4" fill="#AEB5C7" fill-opacity=".75">中文优先</text>
+    <circle cx="314" cy="363" r="2" fill="#F6B64B" fill-opacity=".7"/>
+    <text x="328" y="368" font-size="15.5" letter-spacing="1.4" fill="#AEB5C7" fill-opacity=".75">Vue 3 + Python 3.13</text>
+    <circle cx="528" cy="363" r="2" fill="#F6B64B" fill-opacity=".7"/>
+    <text x="542" y="368" font-size="15.5" letter-spacing="1.4" fill="#AEB5C7" fill-opacity=".75">MIT 开源</text>
+  </g>
+
+  <!-- 右侧：媒体卡片 -->
+  <!-- 卡片 A：电影 -->
+  <g transform="translate(878 196) rotate(-8)" filter="url(#bCardShadow)">
+    <g clip-path="url(#bCardA)">
+      <rect x="-78" y="-112" width="156" height="232" fill="url(#bCardSun)"/>
+      <circle cx="26" cy="-34" r="58" fill="#FFE2A8" opacity=".55"/>
+      <circle cx="26" cy="-34" r="34" fill="#FFF6DD" opacity=".75"/>
+      <path d="M -78 42 C -30 12 10 66 78 26 L 78 120 L -78 120 Z" fill="#7A1F2E" opacity=".5"/>
+      <path d="M -78 74 C -22 44 26 92 78 60 L 78 120 L -78 120 Z" fill="#3D0F26" opacity=".65"/>
+      <rect x="-70" y="86" width="64" height="7" rx="3.5" fill="#FFFFFF" opacity=".9"/>
+      <rect x="-70" y="99" width="42" height="5" rx="2.5" fill="#FFFFFF" opacity=".55"/>
+      <text x="-70" y="-84" font-family="'Segoe UI',Arial,sans-serif" font-size="10" font-weight="700" letter-spacing="2.4" fill="#FFFFFF" opacity=".8">MOVIE</text>
+      <rect x="34" y="-98" width="34" height="19" rx="9.5" fill="#000000" opacity=".28"/>
+      <text x="51" y="-85" text-anchor="middle" font-family="'Segoe UI',Arial,sans-serif" font-size="11" font-weight="700" fill="#FFFFFF" opacity=".95">4K</text>
+    </g>
+    <rect x="-78" y="-112" width="156" height="232" rx="18" fill="none" stroke="url(#bEdge)" stroke-width="1.5"/>
+  </g>
+
+  <!-- 卡片 C：音乐 -->
+  <g transform="translate(1176 216) rotate(8)" filter="url(#bCardShadow)">
+    <g clip-path="url(#bCardC)">
+      <rect x="-74" y="-108" width="148" height="224" fill="url(#bCardWave)"/>
+      <circle cx="4" cy="-42" r="46" fill="#0B0E1C" opacity=".55"/>
+      <circle cx="4" cy="-42" r="30" fill="none" stroke="#C9B8FF" stroke-opacity=".55" stroke-width="1.5"/>
+      <circle cx="4" cy="-42" r="20" fill="none" stroke="#C9B8FF" stroke-opacity=".45" stroke-width="1.5"/>
+      <circle cx="4" cy="-42" r="9" fill="#FFC75F"/>
+      <g fill="#B8C7FF" opacity=".9">
+        <rect x="-58" y="-6" width="7" height="22" rx="3.5"/>
+        <rect x="-44" y="-18" width="7" height="42" rx="3.5" fill="#FFC75F"/>
+        <rect x="-30" y="-30" width="7" height="66" rx="3.5" fill="#FFC75F"/>
+        <rect x="-16" y="-12" width="7" height="36" rx="3.5"/>
+        <rect x="-2" y="-26" width="7" height="56" rx="3.5" fill="#FFC75F"/>
+        <rect x="12" y="-8" width="7" height="30" rx="3.5"/>
+        <rect x="26" y="-20" width="7" height="46" rx="3.5" fill="#FFC75F"/>
+        <rect x="40" y="-14" width="7" height="34" rx="3.5"/>
+      </g>
+      <rect x="-66" y="76" width="70" height="7" rx="3.5" fill="#FFFFFF" opacity=".9"/>
+      <rect x="-66" y="89" width="46" height="5" rx="2.5" fill="#FFFFFF" opacity=".55"/>
+      <text x="-66" y="-84" font-family="'Segoe UI',Arial,sans-serif" font-size="10" font-weight="700" letter-spacing="2.4" fill="#FFFFFF" opacity=".78">MUSIC</text>
+      <text x="66" y="92" text-anchor="end" font-family="'PingFang SC','HarmonyOS Sans SC','Noto Sans CJK SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#FFFFFF" opacity=".9">音乐</text>
+    </g>
+    <rect x="-74" y="-108" width="148" height="224" rx="18" fill="none" stroke="url(#bEdge)" stroke-width="1.5"/>
+  </g>
+
+  <!-- 卡片 B：剧集（居中主卡） -->
+  <g transform="translate(1024 188) rotate(1.5)" filter="url(#bCardShadow)">
+    <g clip-path="url(#bCardB)">
+      <rect x="-88" y="-126" width="176" height="262" fill="url(#bCardNight)"/>
+      <circle cx="-22" cy="-44" r="58" fill="#F6B64B" opacity=".28" filter="url(#bBlur)"/>
+      <circle cx="34" cy="-14" r="52" fill="#5B8CFF" opacity=".35" filter="url(#bBlur)"/>
+      <!-- 日月 -->
+      <circle cx="-26" cy="-62" r="32" fill="url(#bSun)"/>
+      <g mask="url(#bMoonCut)">
+        <circle cx="26" cy="-30" r="50" fill="url(#bMoon)"/>
+      </g>
+      <circle cx="26" cy="-92" r="2.4" fill="#fff" opacity=".8"/>
+      <!-- 播放按钮 -->
+      <circle cx="0" cy="-22" r="23" fill="#0A0C16" fill-opacity=".55" stroke="#FFFFFF" stroke-opacity=".55" stroke-width="1.5"/>
+      <path d="M -6 -34 L 11 -22 L -6 -10 Z" fill="#FFFFFF"/>
+      <rect x="-72" y="62" width="104" height="9" rx="4.5" fill="#FFFFFF" opacity=".95"/>
+      <rect x="-72" y="79" width="62" height="6" rx="3" fill="#FFFFFF" opacity=".55"/>
+      <!-- 进度条 -->
+      <rect x="-72" y="100" width="144" height="4" rx="2" fill="#FFFFFF" opacity=".16"/>
+      <rect x="-72" y="100" width="86" height="4" rx="2" fill="#F6B64B"/>
+      <circle cx="14" cy="102" r="4.5" fill="#FFFFFF"/>
+      <text x="-72" y="-102" font-family="'Segoe UI',Arial,sans-serif" font-size="10" font-weight="700" letter-spacing="2.4" fill="#FFFFFF" opacity=".78">SERIES</text>
+      <text x="72" y="-102" text-anchor="end" font-family="'PingFang SC','HarmonyOS Sans SC','Noto Sans CJK SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#FFFFFF" opacity=".85">剧集 · 第 12 集</text>
+    </g>
+    <rect x="-88" y="-126" width="176" height="262" rx="20" fill="none" stroke="url(#bEdge)" stroke-width="1.5"/>
+  </g>
+
+  <!-- 迷你播放条 -->
+  <g transform="translate(920 356)" filter="url(#bCardShadow)">
+    <rect width="300" height="44" rx="22" fill="#121627" fill-opacity=".82"/>
+    <rect width="300" height="44" rx="22" fill="url(#bGlass)"/>
+    <rect width="300" height="44" rx="22" fill="none" stroke="#FFFFFF" stroke-opacity=".14"/>
+    <rect x="10" y="8" width="28" height="28" rx="9" fill="url(#bCardWave)"/>
+    <circle cx="24" cy="22" r="5" fill="#FFC75F"/>
+    <rect x="48" y="13" width="84" height="6" rx="3" fill="#FFFFFF" opacity=".85"/>
+    <rect x="48" y="25" width="54" height="4" rx="2" fill="#FFFFFF" opacity=".45"/>
+    <rect x="146" y="20" width="86" height="4" rx="2" fill="#FFFFFF" opacity=".16"/>
+    <rect x="146" y="20" width="48" height="4" rx="2" fill="url(#bAuroraTxt)"/>
+    <circle cx="194" cy="22" r="3.5" fill="#FFFFFF"/>
+    <path d="M 248 15 L 260 22 L 248 29 Z" fill="#FFFFFF" opacity=".92"/>
+    <rect x="268" y="15" width="3" height="14" rx="1.5" fill="#FFFFFF" opacity=".55"/>
+    <rect x="274" y="15" width="3" height="14" rx="1.5" fill="#FFFFFF" opacity=".55"/>
+  </g>
+</svg>

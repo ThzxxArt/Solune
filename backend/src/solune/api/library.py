@@ -1,0 +1,703 @@
+"""User-side library, item, home, favorites and history endpoints."""
+
+from __future__ import annotations
+
+import inspect
+from collections import Counter
+from typing import Any
+
+from fastapi import APIRouter, Query
+from sqlalchemy import String, cast, delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..kinds import (
+    episode_kind,
+    image_kind,
+    kind_by_kind,
+    kind_for_library,
+    nav_kinds,
+    season_kind,
+    track_kind,
+)
+from ..models import (
+    ExternalId,
+    Favorite,
+    Library,
+    MediaCredit,
+    MediaFile,
+    MediaItem,
+    Person,
+    PlaybackState,
+    utcnow,
+)
+from ..serializers import file_public, item_brief, library_public, progress_public
+from .deps import CtxDep, CurrentUser, DbDep, api_error
+
+router = APIRouter(tags=["library"])
+
+_LEAF_SUFFIXES = (".episode", ".track", ".image", ".season")
+
+
+async def get_library_or_404(db: AsyncSession, library_id: str) -> Library:
+    library = await db.get(Library, library_id)
+    if library is None:
+        raise api_error(404, "library_not_found", "媒体库不存在")
+    return library
+
+
+async def library_payload(ctx: CtxDep, db: AsyncSession, library: Library) -> dict[str, Any]:
+    spec = kind_for_library(ctx.registry, library.kind)
+    count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(MediaItem)
+                .where(
+                    MediaItem.library_id == library.id,
+                    MediaItem.kind == library.kind,
+                    MediaItem.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one()
+    )
+    cover = (
+        await db.execute(
+            select(MediaItem.poster)
+            .where(
+                MediaItem.library_id == library.id,
+                MediaItem.kind == library.kind,
+                MediaItem.poster.is_not(None),
+                MediaItem.deleted_at.is_(None),
+            )
+            .order_by(MediaItem.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return library_public(library, spec.to_dict() if spec else None, count, cover)
+
+
+async def _progress_map(db: AsyncSession, user_id: str, ids: list[str]) -> dict[str, PlaybackState]:
+    if not ids:
+        return {}
+    rows = (
+        (
+            await db.execute(
+                select(PlaybackState).where(PlaybackState.user_id == user_id, PlaybackState.item_id.in_(ids))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {row.item_id: row for row in rows}
+
+
+async def _favorite_ids(db: AsyncSession, user_id: str, ids: list[str]) -> set[str]:
+    if not ids:
+        return set()
+    rows = (
+        await db.execute(
+            select(Favorite.item_id).where(Favorite.user_id == user_id, Favorite.item_id.in_(ids))
+        )
+    ).all()
+    return {str(r[0]) for r in rows}
+
+
+# --------------------------------------------------------------------------- #
+# Libraries
+# --------------------------------------------------------------------------- #
+
+
+@router.get("/libraries")
+async def list_libraries(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
+    libraries = (
+        (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
+    )
+    return {
+        "items": [await library_payload(ctx, db, lib) for lib in libraries],
+        "kinds": [spec.to_dict() for spec in nav_kinds(ctx.registry)],
+    }
+
+
+@router.get("/libraries/{library_id}")
+async def get_library(library_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
+    library = await get_library_or_404(db, library_id)
+    payload = await library_payload(ctx, db, library)
+    rows = (
+        await db.execute(
+            select(MediaItem.genres, MediaItem.year).where(
+                MediaItem.library_id == library.id,
+                MediaItem.kind == library.kind,
+                MediaItem.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    genre_counter: Counter[str] = Counter()
+    years: list[int] = []
+    for genres, year in rows:
+        for genre in genres or []:
+            genre_counter[str(genre)] += 1
+        if year:
+            years.append(int(year))
+    payload["filters"] = {
+        "genres": [g for g, _ in genre_counter.most_common(30)],
+        "yearMin": min(years) if years else None,
+        "yearMax": max(years) if years else None,
+    }
+    return {"library": payload}
+
+
+@router.get("/libraries/{library_id}/items")
+async def list_library_items(
+    library_id: str,
+    user: CurrentUser,
+    ctx: CtxDep,
+    db: DbDep,
+    sort: str = Query(default="recent"),
+    genre: str | None = Query(default=None),
+    year_from: int | None = Query(default=None),
+    year_to: int | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=100),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=40, ge=1, le=100),
+) -> dict[str, Any]:
+    library = await get_library_or_404(db, library_id)
+    conditions = [
+        MediaItem.library_id == library.id,
+        MediaItem.kind == library.kind,
+        MediaItem.deleted_at.is_(None),
+    ]
+    if genre:
+        conditions.append(cast(MediaItem.genres, String).like(f'%"{genre}"%'))
+    if year_from:
+        conditions.append(MediaItem.year >= year_from)
+    if year_to:
+        conditions.append(MediaItem.year <= year_to)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        conditions.append(
+            MediaItem.title.like(like)
+            | func.coalesce(MediaItem.original_title, "").like(like)
+            | func.coalesce(cast(MediaItem.aliases, String), "").like(like)
+        )
+
+    total = int(
+        (await db.execute(select(func.count()).select_from(MediaItem).where(*conditions))).scalar_one()
+    )
+    order = {
+        "recent": (MediaItem.created_at.desc(),),
+        "updated": (MediaItem.updated_at.desc(),),
+        "title": (MediaItem.sort_title.asc(),),
+        "rating": (MediaItem.rating_value.desc(), MediaItem.sort_title.asc()),
+        "year": (MediaItem.year.desc().nullslast(), MediaItem.sort_title.asc()),
+    }.get(sort, (MediaItem.created_at.desc(),))
+    rows = (
+        (
+            await db.execute(
+                select(MediaItem)
+                .where(*conditions)
+                .order_by(*order)
+                .limit(page_size)
+                .offset((page - 1) * page_size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "items": [item_brief(row) for row in rows],
+        "total": total,
+        "page": page,
+        "pageSize": page_size,
+        "library": await library_payload(ctx, db, library),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Items
+# --------------------------------------------------------------------------- #
+
+
+async def build_item_detail(ctx: CtxDep, db: AsyncSession, item: MediaItem, user_id: str) -> dict[str, Any]:
+    data = item_brief(item)
+    data["overview"] = item.overview or ""
+
+    library = await db.get(Library, item.library_id) if item.library_id else None
+    spec = None
+    if library is not None:
+        spec = kind_for_library(ctx.registry, library.kind)
+        data["library"] = {
+            "id": library.id,
+            "name": library.name,
+            "kind": library.kind,
+            "kindInfo": spec.to_dict() if spec else None,
+        }
+    if spec is None:
+        spec = kind_by_kind(ctx.registry, item.kind)
+    ep_kind = episode_kind(spec.kind) if spec else None
+    tr_kind = track_kind(spec.kind) if spec else None
+    img_kind = image_kind(spec.kind) if spec else None
+    season_kind_name = season_kind(spec.kind) if spec else None
+    is_series_root = bool(
+        library is not None and item.kind == library.kind and spec is not None and spec.structure == "series"
+    )
+
+    files = (
+        (
+            await db.execute(
+                select(MediaFile)
+                .where(MediaFile.item_id == item.id, MediaFile.missing_at.is_(None))
+                .order_by(MediaFile.added_at)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    data["files"] = [file_public(f) for f in files]
+    data["playable"] = bool(files)
+
+    state = await db.get(PlaybackState, (user_id, item.id))
+    data["progress"] = progress_public(state) if state else None
+    data["favorite"] = (await db.get(Favorite, (user_id, item.id))) is not None
+
+    credit_rows = (
+        await db.execute(
+            select(Person.id, Person.name, MediaCredit.role, MediaCredit.character_)
+            .join(MediaCredit, MediaCredit.person_id == Person.id)
+            .where(MediaCredit.item_id == item.id)
+            .order_by(MediaCredit.sort_order)
+        )
+    ).all()
+    data["cast"] = [{"id": r[0], "name": r[1], "role": r[2], "character": r[3]} for r in credit_rows]
+    ext_rows = (
+        await db.execute(
+            select(ExternalId.provider, ExternalId.external_id).where(ExternalId.item_id == item.id)
+        )
+    ).all()
+    data["externalIds"] = {r[0]: r[1] for r in ext_rows}
+
+    if item.series_id and item.series_id != item.id:
+        series = await db.get(MediaItem, item.series_id)
+        if series is not None:
+            data["series"] = item_brief(series)
+    if item.parent_id and ep_kind and item.kind == ep_kind:
+        season = await db.get(MediaItem, item.parent_id)
+        if season is not None and season.kind == season_kind_name:
+            data["season"] = item_brief(season)
+
+    total_children = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(MediaItem)
+                .where(MediaItem.parent_id == item.id, MediaItem.deleted_at.is_(None))
+            )
+        ).scalar_one()
+    )
+    children = (
+        (
+            await db.execute(
+                select(MediaItem)
+                .where(MediaItem.parent_id == item.id, MediaItem.deleted_at.is_(None))
+                .order_by(MediaItem.sort_index, MediaItem.title)
+                .limit(500)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if children:
+        child_ids = [c.id for c in children]
+        states = await _progress_map(db, user_id, child_ids)
+        child_list: list[dict[str, Any]] = []
+        for child in children:
+            brief = item_brief(child, states.get(child.id))
+            if is_series_root and season_kind_name and child.kind == season_kind_name and ep_kind:
+                episode_ids = (
+                    (
+                        await db.execute(
+                            select(MediaItem.id).where(
+                                MediaItem.parent_id == child.id,
+                                MediaItem.kind == ep_kind,
+                                MediaItem.deleted_at.is_(None),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                brief["extra"] = {
+                    **brief.get("extra", {}),
+                    "episodeCount": len(episode_ids),
+                    "watchedCount": 0,
+                }
+                if episode_ids:
+                    watched = int(
+                        (
+                            await db.execute(
+                                select(func.count())
+                                .select_from(PlaybackState)
+                                .where(
+                                    PlaybackState.user_id == user_id,
+                                    PlaybackState.item_id.in_(episode_ids),
+                                    PlaybackState.finished.is_(True),
+                                )
+                            )
+                        ).scalar_one()
+                    )
+                    brief["extra"]["watchedCount"] = watched
+            child_list.append(brief)
+        data["children"] = child_list
+    else:
+        data["children"] = []
+    data["childrenTotal"] = total_children
+    _ = (tr_kind, img_kind, inspect)
+    return data
+
+
+@router.get("/items/{item_id}")
+async def get_item(item_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    return {"item": await build_item_detail(ctx, db, item, user.id)}
+
+
+@router.get("/items/{item_id}/children")
+async def list_children(
+    item_id: str,
+    user: CurrentUser,
+    db: DbDep,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=300),
+) -> dict[str, Any]:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    conditions = [MediaItem.parent_id == item.id, MediaItem.deleted_at.is_(None)]
+    total = int(
+        (await db.execute(select(func.count()).select_from(MediaItem).where(*conditions))).scalar_one()
+    )
+    rows = (
+        (
+            await db.execute(
+                select(MediaItem)
+                .where(*conditions)
+                .order_by(MediaItem.sort_index, MediaItem.title)
+                .limit(page_size)
+                .offset((page - 1) * page_size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    states = await _progress_map(db, user.id, [row.id for row in rows])
+    return {
+        "items": [item_brief(row, states.get(row.id)) for row in rows],
+        "total": total,
+        "page": page,
+        "pageSize": page_size,
+    }
+
+
+def _default_similarity(base: dict[str, Any], candidate: dict[str, Any]) -> float:
+    if base["id"] == candidate["id"]:
+        return -100.0
+    shared_genres = len(set(base.get("genres") or []) & set(candidate.get("genres") or []))
+    shared_tags = len(set(base.get("tags") or []) & set(candidate.get("tags") or []))
+    score = shared_genres * 2.0 + shared_tags * 1.0
+    if base.get("year") and candidate.get("year"):
+        gap = abs(int(base["year"]) - int(candidate["year"]))
+        if gap == 0:
+            score += 0.6
+        elif gap <= 2:
+            score += 0.3
+    if base.get("collection") and base.get("collection") == candidate.get("collection"):
+        score += 3.0
+    score += float(candidate.get("rating") or 0) * 0.15
+    return score
+
+
+@router.get("/items/{item_id}/similar")
+async def similar_items(
+    item_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep, limit: int = Query(default=12, ge=1, le=30)
+) -> dict[str, Any]:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    library = await db.get(Library, item.library_id) if item.library_id else None
+    if library is None:
+        return {"items": []}
+    base_item = item
+    if item.kind != library.kind and item.series_id:
+        series = await db.get(MediaItem, item.series_id)
+        if series is not None and series.kind == library.kind:
+            base_item = series
+
+    candidates = (
+        (
+            await db.execute(
+                select(MediaItem)
+                .where(
+                    MediaItem.library_id == library.id,
+                    MediaItem.kind == library.kind,
+                    MediaItem.id != base_item.id,
+                    MediaItem.deleted_at.is_(None),
+                )
+                .order_by(MediaItem.rating_value.desc(), MediaItem.updated_at.desc())
+                .limit(150)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not candidates:
+        return {"items": []}
+
+    def summary(row: MediaItem) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "title": row.title,
+            "genres": row.genres or [],
+            "tags": row.tags or [],
+            "year": row.year,
+            "rating": row.rating_value,
+            "collection": (row.extra or {}).get("collection"),
+            "kind": row.kind,
+        }
+
+    base = summary(base_item)
+    scorer = ctx.registry.one("recommend.similar")
+    impl = scorer.impl if scorer is not None and hasattr(scorer.impl, "score") else None
+
+    scored: list[tuple[float, MediaItem]] = []
+    for candidate in candidates:
+        cand = summary(candidate)
+        if impl is not None:
+            try:
+                value = impl.score(base, cand)
+                if inspect.isawaitable(value):
+                    value = await value
+                score = float(value)
+            except Exception:
+                score = _default_similarity(base, cand)
+        else:
+            score = _default_similarity(base, cand)
+        scored.append((score, candidate))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    positive = [row for score, row in scored if score > 0][:limit]
+    if len(positive) < limit:
+        seen = {row.id for row in positive}
+        for _, row in scored:
+            if row.id not in seen:
+                positive.append(row)
+                seen.add(row.id)
+            if len(positive) >= limit:
+                break
+    return {"items": [item_brief(row) for row in positive]}
+
+
+@router.post("/items/{item_id}/favorite")
+async def add_favorite(item_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    if await db.get(Favorite, (user.id, item_id)) is None:
+        db.add(Favorite(user_id=user.id, item_id=item_id, created_at=utcnow()))
+        await db.commit()
+    return {"favorite": True}
+
+
+@router.delete("/items/{item_id}/favorite")
+async def remove_favorite(item_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    await db.execute(delete(Favorite).where(Favorite.user_id == user.id, Favorite.item_id == item_id))
+    await db.commit()
+    return {"favorite": False}
+
+
+# --------------------------------------------------------------------------- #
+# Personal views
+# --------------------------------------------------------------------------- #
+
+
+@router.get("/me/home")
+async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
+    libraries = (
+        (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
+    )
+    lib_payloads = [await library_payload(ctx, db, lib) for lib in libraries]
+    top_kinds = [lib.kind for lib in libraries]
+
+    hero: list[MediaItem] = []
+    recently: list[MediaItem] = []
+    if top_kinds:
+        base_conditions = [MediaItem.deleted_at.is_(None), MediaItem.kind.in_(top_kinds)]
+        hero = list(
+            (
+                await db.execute(
+                    select(MediaItem)
+                    .where(*base_conditions, MediaItem.backdrop.is_not(None))
+                    .order_by(MediaItem.rating_value.desc(), MediaItem.updated_at.desc())
+                    .limit(8)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        recently = list(
+            (
+                await db.execute(
+                    select(MediaItem).where(*base_conditions).order_by(MediaItem.created_at.desc()).limit(20)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    if not hero:
+        hero = list(recently[:6])
+
+    # Continue watching — aggregate episodes by series, keep the latest per key.
+    states = (
+        (
+            await db.execute(
+                select(PlaybackState)
+                .where(
+                    PlaybackState.user_id == user.id,
+                    PlaybackState.finished.is_(False),
+                    PlaybackState.position_ms > 3000,
+                )
+                .order_by(PlaybackState.updated_at.desc())
+                .limit(60)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    continue_list: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for state in states:
+        item = await db.get(MediaItem, state.item_id)
+        if item is None or item.deleted_at is not None:
+            continue
+        key = item.series_id if item.series_id and item.series_id != item.id else item.id
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        entry: dict[str, Any] = {"item": item_brief(item, state), "progress": progress_public(state)}
+        if item.series_id and item.series_id != item.id:
+            series = await db.get(MediaItem, item.series_id)
+            if series is not None:
+                entry["series"] = item_brief(series)
+        if item.parent_id and (item.kind or "").endswith(".episode"):
+            season = await db.get(MediaItem, item.parent_id)
+            if season is not None and (season.kind or "").endswith(".season"):
+                entry["seasonNumber"] = season.season_number
+        continue_list.append(entry)
+        if len(continue_list) >= 12:
+            break
+
+    fav_rows = (
+        (
+            await db.execute(
+                select(Favorite.item_id)
+                .where(Favorite.user_id == user.id)
+                .order_by(Favorite.created_at.desc())
+                .limit(40)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    favorites: list[dict[str, Any]] = []
+    for item_id in fav_rows:
+        fav_item = await db.get(MediaItem, item_id)
+        if fav_item is not None and fav_item.deleted_at is None:
+            favorites.append(item_brief(fav_item))
+        if len(favorites) >= 20:
+            break
+
+    return {
+        "hero": [item_brief(row) for row in hero],
+        "continueWatching": continue_list,
+        "recentlyAdded": [item_brief(row) for row in recently],
+        "libraries": lib_payloads,
+        "favorites": favorites,
+    }
+
+
+@router.get("/me/history")
+async def history(
+    user: CurrentUser,
+    db: DbDep,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=30, ge=1, le=100),
+) -> dict[str, Any]:
+    total = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(PlaybackState).where(PlaybackState.user_id == user.id)
+            )
+        ).scalar_one()
+    )
+    states = (
+        (
+            await db.execute(
+                select(PlaybackState)
+                .where(PlaybackState.user_id == user.id)
+                .order_by(PlaybackState.last_played_at.desc())
+                .limit(page_size)
+                .offset((page - 1) * page_size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    items: list[dict[str, Any]] = []
+    for state in states:
+        item = await db.get(MediaItem, state.item_id)
+        if item is None or item.deleted_at is not None:
+            continue
+        entry: dict[str, Any] = {"item": item_brief(item), "progress": progress_public(state)}
+        if item.series_id and item.series_id != item.id:
+            series = await db.get(MediaItem, item.series_id)
+            if series is not None:
+                entry["series"] = item_brief(series)
+        items.append(entry)
+    return {"items": items, "total": total, "page": page, "pageSize": page_size}
+
+
+@router.get("/me/favorites")
+async def list_favorites(
+    user: CurrentUser,
+    db: DbDep,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=40, ge=1, le=100),
+) -> dict[str, Any]:
+    total = int(
+        (
+            await db.execute(select(func.count()).select_from(Favorite).where(Favorite.user_id == user.id))
+        ).scalar_one()
+    )
+    rows = (
+        (
+            await db.execute(
+                select(Favorite.item_id)
+                .where(Favorite.user_id == user.id)
+                .order_by(Favorite.created_at.desc())
+                .limit(page_size)
+                .offset((page - 1) * page_size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    items: list[dict[str, Any]] = []
+    for item_id in rows:
+        item = await db.get(MediaItem, item_id)
+        if item is not None and item.deleted_at is None:
+            brief = item_brief(item)
+            brief["favorite"] = True
+            items.append(brief)
+    return {"items": items, "total": total, "page": page, "pageSize": page_size}
+
+
+_ = _favorite_ids

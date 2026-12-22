@@ -1,0 +1,47 @@
+[project]
+name = "solune"
+version = "0.1.0"
+description = "Solune (拾光) — self-hosted media center kernel & server. Everything is a plugin."
+requires-python = ">=3.13"
+license = "MIT"
+authors = [{ name = "Solune Contributors" }]
+
+dependencies = [
+    "solune-plugin-sdk",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "aiosqlite>=0.20",
+    "alembic>=1.14",
+    "argon2-cffi>=23.1",
+    "pyjwt>=2.10",
+    "httpx>=0.28",
+    "watchdog>=6.0",
+    "jieba>=0.42.1",
+    "pypinyin>=0.53",
+    "opencc-python-reimplemented>=0.1.7",
+    "pillow>=11.0",
+    "pillow-heif>=0.21",
+    "mutagen>=1.47",
+    "structlog>=24.4",
+    "python-multipart>=0.0.12",
+    "uuid-utils>=0.10",
+]
+
+[project.optional-dependencies]
+postgres = ["asyncpg>=0.30", "psycopg[binary]>=3.2"]
+
+[project.scripts]
+solune = "solune.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solune"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "migrations", "alembic.ini"]

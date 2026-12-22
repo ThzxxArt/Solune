@@ -1,0 +1,72 @@
+/* Solune · 拾光 — Design Tokens「日月拾光」
+ * 日金 × 月蓝 × 星紫，墨夜底色上的流光。
+ * Both the user web app and the admin console consume these variables.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --sol-bg: #070810;
+  --sol-bg-2: #0b0e1a;
+  --sol-surface: rgba(255, 255, 255, 0.045);
+  --sol-surface-2: rgba(255, 255, 255, 0.075);
+  --sol-surface-3: rgba(255, 255, 255, 0.11);
+  --sol-border: rgba(255, 255, 255, 0.09);
+  --sol-border-strong: rgba(255, 255, 255, 0.17);
+
+  /* Text */
+  --sol-text: #f4f5f8;
+  --sol-text-2: rgba(244, 245, 248, 0.68);
+  --sol-text-3: rgba(244, 245, 248, 0.44);
+
+  /* Brand: sun · moon · star */
+  --sol-gold: #f6b64b;
+  --sol-gold-deep: #f08a4b;
+  --sol-gold-soft: #ffd27a;
+  --sol-blue: #5b8cff;
+  --sol-violet: #8b6cff;
+  --sol-cyan: #62d4e8;
+  --sol-mint: #3ecfb2;
+  --sol-rose: #e86a8a;
+  --sol-aurora: linear-gradient(135deg, #f6b64b 0%, #f08a4b 30%, #c86dd7 66%, #5b8cff 100%);
+  --sol-aurora-text: linear-gradient(120deg, #ffd27a 0%, #f6a45a 40%, #c98be8 74%, #7ea2ff 100%);
+  --sol-gold-grad: linear-gradient(135deg, #ffe7ae 0%, #f6b64b 52%, #f08a4b 100%);
+  --sol-moon-grad: linear-gradient(135deg, #e8f0ff 0%, #96b6ff 36%, #5b7cff 72%, #8e5cff 100%);
+
+  /* Status */
+  --sol-success: #3ecf8e;
+  --sol-warn: #f6b64b;
+  --sol-danger: #f26d6d;
+
+  /* Radii */
+  --sol-radius-xs: 8px;
+  --sol-radius-sm: 12px;
+  --sol-radius: 16px;
+  --sol-radius-lg: 24px;
+  --sol-radius-xl: 32px;
+  --sol-radius-pill: 999px;
+
+  /* Elevation */
+  --sol-shadow-sm: 0 8px 24px -12px rgba(0, 0, 0, 0.6);
+  --sol-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.78);
+  --sol-shadow-lg: 0 40px 90px -30px rgba(0, 0, 0, 0.85);
+  --sol-glow-gold: 0 16px 44px -18px rgba(246, 182, 75, 0.55);
+  --sol-glow-blue: 0 16px 44px -18px rgba(91, 140, 255, 0.55);
+
+  /* Typography */
+  --sol-font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --sol-font-display: "Avenir Next", "Segoe UI", "Helvetica Neue", var(--sol-font);
+  --sol-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  /* Layout */
+  --sol-sidebar-w: 232px;
+  --sol-topbar-h: 68px;
+  --sol-tabbar-h: 64px;
+  --sol-page-max: 1560px;
+
+  /* Motion */
+  --sol-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --sol-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --sol-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}

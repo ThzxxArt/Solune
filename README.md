@@ -1,0 +1,433 @@
+<div align="center">
+  <img src="assets/branding/banner.svg" alt="Solune 拾光 — 把光影与旋律，收进一个家" width="100%" />
+
+  <h1>
+    <img src="assets/branding/logo-mark.svg" width="44" height="44" alt="Solune 标志" />
+    Solune · 拾光
+  </h1>
+
+  <p><strong>把光影与旋律，收进一个家。</strong><br />
+  面向中文用户、以「一切皆插件」为内核的现代化自托管媒体中心。<br />
+  电影 · 电视剧 · 综艺 · 短剧 · 短视频 · 音乐 · 图片 —— 一个应用，全部收好。</p>
+
+  <p>
+    <img src="https://img.shields.io/badge/License-MIT-f6b64b?style=for-the-badge" alt="License: MIT" />
+    <img src="https://img.shields.io/badge/Version-0.1.0-5b8cff?style=for-the-badge" alt="Version 0.1.0" />
+    <img src="https://img.shields.io/badge/Python-3.13%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.13+" />
+    <img src="https://img.shields.io/badge/Vue-3-4FC08D?style=for-the-badge&logo=vuedotjs&logoColor=white" alt="Vue 3" />
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
+    <img src="https://img.shields.io/badge/Built--in%20Plugins-10-8b6cff?style=for-the-badge" alt="10 built-in plugins" />
+    <img src="https://img.shields.io/badge/Status-M0%20%C2%B7%20Active-3ecf8e?style=for-the-badge" alt="Status: active" />
+    <img src="https://img.shields.io/badge/PRs-Welcome-f08a4b?style=for-the-badge" alt="PRs welcome" />
+  </p>
+
+  <p>
+    <a href="#-界面预览">界面预览</a> ·
+    <a href="#-快速开始">快速开始</a> ·
+    <a href="#-特性">特性</a> ·
+    <a href="#-插件系统">插件系统</a> ·
+    <a href="#-架构">架构</a> ·
+    <a href="#-路线图">路线图</a> ·
+    <a href="docs/设计方案.md">设计方案</a> ·
+    <a href="docs/插件开发指南.md">插件开发指南</a> ·
+    <a href="docs/部署指南.md">部署指南</a> ·
+    <a href="docs/API.md">API 参考</a>
+  </p>
+</div>
+
+---
+
+## 💡 为什么是拾光
+
+> 命名：**Solune = Sol（太阳）+ Lune（月亮）**；中文名「拾光」取"拾取时光"之意。日金与月蓝，也成了整个产品的视觉底色。
+
+Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"的设计观。拾光在它的基础上重新思考了中文用户每天都会遇到的细节：
+
+| 你会遇到的痛点 | 拾光的做法 |
+|---|---|
+| 国产剧、综艺、短剧、字幕组资源命名混乱 | **中文文件名解析规则包**：`S02E01`、`第12集`、`[字幕组][剧名][01][1080p]`、`奔跑吧.20240512`、`《短剧名》1-80集全` 等，纯声明式、可自己加规则 |
+| 元数据全是英文 / 没有豆瓣评分 | 多源刮削按优先级聚合：**本地 NFO > TMDB 中文 > 豆瓣（实验性）**，评分按来源分别展示，别名/译名并存 |
+| 短剧、短视频、综艺、图片没有合适的位置 | **媒体类型即插件**：7 种媒体类型由 3 个声明式插件定义，内核不知道"什么是短剧"却能完整支持它 |
+| 海报墙好看但难用，手机上手势别扭 | 移动端底部 5 Tab、桌面侧边栏；首页 Hero 大幕 + 继续观看 + 分类墙；剧集一键续播、短剧竖屏连播、音乐常驻播放条、双击收藏短视频 |
+| 为什么卡？为什么转码？黑盒一样 | **可解释的播放决策**：直链 → 重封装 → 转码，每一步原因（`video_codec_unsupported` / `container_unsupported` …）都在「播放信息」面板里写清楚 |
+| 插件用 C# 写、前端几乎没法扩展 | 四类插件（能力声明 / 代码 / 界面 / 服务）+ **远程 ESM 前端插槽**：写一个 `entry.js` 就能在首页加一张卡片，禁用插件卡片立刻消失 |
+| 搜不到、繁体搜不到、拼音打不出来 | jieba 分词 + FTS5、拼音全拼 `rangzidanfei` 与首字母 `rzdf`、OpenCC 繁简互通；`⌘K` 全局搜索联想 |
+| 部署要装一堆中间件 | **Python 3.13 单进程 + SQLite + 零外部依赖**：`docker compose up -d` 或 `uv run solune serve` 即可，不需要 Redis / 消息队列 / 对象存储 |
+
+---
+
+## 📸 界面预览
+
+> 以下截图均由真实运行中的拾光 + 演示媒体（`scripts/seed_demo.py` 生成）在浏览器中截取，位于 [`docs/screenshots`](docs/screenshots)。
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/02-home.jpg" alt="首页" /><br /><sub><b>用户侧首页</b> · 动态 Hero 大幕、继续观看、7 类媒体分类墙、最近入库、首页插件「每日拾光」</sub></td>
+    <td width="50%"><img src="docs/screenshots/04-detail.jpg" alt="详情页" /><br /><sub><b>剧集详情</b> · 氛围背景、多来源评分、季切换与分集进度、演职员、相似推荐</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/06-player-info.jpg" alt="播放器与播放信息" /><br /><sub><b>播放器 · 可解释播放</b> · Artplayer 控制条、字幕轨道菜单、展示决策原因与编码信息的「播放信息」面板</sub></td>
+    <td width="50%"><img src="docs/screenshots/09-now-playing.jpg" alt="正在播放" /><br /><sub><b>音乐 · 正在播放</b> · 底部常驻播放条可展开为沉浸式播放页，带黑胶唱片、队列与进度同步</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/12-shorts.jpg" alt="短视频" /><br /><sub><b>短视频</b> · 竖屏沉浸 Feed，滚轮 / 滑动切换、双击收藏、静音切换、自动预取决策</sub></td>
+    <td width="50%"><img src="docs/screenshots/30-admin-dashboard.jpg" alt="管理后台总览" /><br /><sub><b>管理后台 · 总览</b> · 条目统计、媒体库分布、系统健康、活跃播放会话、任务与待确认提醒</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/10b-photo-album.jpg" alt="相册" /><br /><sub><b>图片 · 相册</b> · 按文件夹成册、按需生成多尺寸缩略图，点击进入自定义灯箱</sub></td>
+    <td width="50%"><img src="docs/screenshots/32-admin-plugins.jpg" alt="插件中心" /><br /><sub><b>管理后台 · 插件中心</b> · 热启停、权限审阅、Schema 自动生成配置表单、扩展点注册表</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/01-login.jpg" alt="登录页" /><br /><sub><b>登录 / 初始化</b> · 日月光晕、双栏品牌展示</sub></td>
+    <td width="50%"><img src="docs/screenshots/20-mobile-home.jpg" alt="移动端首页" /><br /><sub><b>移动端</b> · 390×844 响应式布局与底部 5 Tab 导航</sub></td>
+  </tr>
+</table>
+
+更多截图：[媒体库列表](docs/screenshots/03-browse.jpg) · [音乐专辑](docs/screenshots/08-album.jpg) · [音乐库](docs/screenshots/07-music.jpg) · [图片库](docs/screenshots/10-photos.jpg) · [图片灯箱](docs/screenshots/11-lightbox.jpg) · [全局搜索](docs/screenshots/13-search.jpg) · [播放记录与收藏](docs/screenshots/14-my.jpg) · [移动端短视频](docs/screenshots/21-mobile-shorts.jpg) · [管理后台 · 媒体库](docs/screenshots/31-admin-libraries.jpg) · [管理后台 · 任务中心](docs/screenshots/33-admin-jobs.jpg)
+
+---
+
+## ✨ 特性
+
+### 🎬 七种媒体，一个家
+
+- **电影**：海报墙 + 横版卡片、多来源评分（豆瓣 / TMDB / NFO）、演职员、相似推荐、多版本文件、续播与收藏。
+- **电视剧**：季 → 集层级自动归组，分集缩略图、已看标记、进度条、自动连播、**按观看进度选择下一集**；识别 `SxxExx`、`第 N 集`、字幕组发布格式、`Season N` 目录。
+- **综艺**：按期归属，支持 `奔跑吧.20240512` 日期命名自动归集与编号，分集标题可被 TMDB 回填。
+- **短剧**：竖屏 9:16 海报与播放，`《剧名》1-80集全`、`第 N 集` 等命名识别。
+- **短视频**：竖屏沉浸 Feed、滚轮/触摸切换、双击收藏、静音切换、键盘操作。
+- **音乐**：自动读取 ID3 / Vorbis / MP4 标签整理歌手 → 专辑 → 曲目；底部常驻播放条、队列、随机/循环、进度同步。
+- **图片**：按文件夹成册，JPG / PNG / WebP / GIF 以及 HEIC（`pillow-heif`），按需生成 `sm/md/lg/orig` 缩略图，全屏灯箱支持键盘与滑动切换。
+
+### 🧩 一切皆插件（而且官方功能也真的是插件）
+
+- **微内核**：内核只包含 HTTP 网关、认证/权限、插件运行时、事件总线、任务队列、存储抽象、通用媒体服务与 UI 外壳。
+- **官方功能插件化**：7 种媒体类型、中文字幕/文件名解析规则、NFO/TMDB/豆瓣刮削、相似推荐打分、主题、首页卡片 —— 全部是 `plugins/` 下的独立包，可以像第三方插件一样被禁用与替换。
+- **四类插件**：能力声明型（TOML）、代码型（Python 包）、界面型（远程 ESM 模块）、服务型（规划中）。
+- **热启停**：管理侧启用/禁用/重启插件无需重启进程；扩展点、事件订阅、任务、API 路由即时挂载/卸载。
+- **落盘插件**：把带 `solune-plugin.toml` 的文件夹丢进 `<data_dir>/plugins/`，在管理侧点一下「重新扫描插件源」即可使用。
+- **UI 插槽**：`example.hello-ui` 用一份手写 ES Module 在首页 `home.sections` 注册「每日拾光」卡片 —— 不构建前端、不改内核；管理侧禁用它，卡片即消失。
+- 当前内置 **10 个插件**、**14 个扩展实现**，详见下方[插件系统](#-插件系统)与 [`docs/插件开发指南.md`](docs/插件开发指南.md)。
+
+### 🀄 为中文而生
+
+- 中文文件名解析规则包：字幕组方括号格式、`【组】剧名 - 01`、国产剧 `S02E01`、`第12集`、综艺日期 / 期数、短剧合集、电影年份。
+- 中文数字自动转整数（`十二` → 12、`一百零五` → 105）；季目录识别（`第二季` / `Season 2` / `S02`）。
+- 中文排序：`sort_title` 使用无声调拼音，名称排序按读音排列。
+- 搜索：jieba 搜索模式分词 → FTS5；全拼（`rangzidanfei`）与首字母（`rzdf`）trigram 索引；OpenCC 繁简归一，输入《讓子彈飛》也能找到《让子弹飞》。
+- 元数据：NFO / TMDB 中文 / 豆瓣多源，评分按来源分别展示。
+
+### ▶️ 可解释的播放与转码
+
+| 场景 | 决策 | 实际行为 |
+|---|---|---|
+| 容器与音视频编码都被客户端支持 | `direct` 直链 | HTTP Range 分块，零转码，秒开 |
+| 视频编码兼容、容器或音频不兼容（如 MKV + H264） | `remux` 重封装 | `-c:v copy`，输出 fMP4 HLS，几乎不占 CPU |
+| 视频编码不兼容或超出分辨率上限 | `transcode` 转码 | libx264 + AAC，输出 fMP4 HLS，按档位限高限码率 |
+
+- 客户端能力探测（容器、视频/音频编码、最大分辨率、估算带宽）由 Web 端上报，服务端给出**带原因码**的决策，并在播放器「播放信息」面板中展示。
+- 内置 `auto / 1080p / 720p / 480p` 档位，低带宽自动降档；插件可通过 `transcode.profile` 覆盖或新增。
+- 转码会话有独立 token 与心跳，空闲 60 秒自动回收并清理分片；每个会话的 HLS 清单只在 `transcodes/{sessionId}/` 下白名单托管。
+- 字幕：外挂 SRT / ASS / VTT 与内封文本字幕统一转 WebVTT 输出（内封通过 ffmpeg 提取并缓存），可选轨道列表随决策返回。
+- 续播：进度每 5 秒（以及暂停、结束、离开时）上报；「继续观看」按剧集聚合，只显示每部作品最近的一集。
+
+### 🎨 「日月拾光」设计语言
+
+- 墨夜基底 `#070810`，日金 `#F6B64B` × 月蓝 `#5B8CFF` × 星紫 `#8B6CFF` 的流光渐变；全部设计令牌集中在 [`frontend/tokens/tokens.css`](frontend/tokens/tokens.css)。
+- 极光流动背景、玻璃拟态面板、Hero 大图缓推、卡片悬浮上浮 + 播放指示、路由过渡、骨架屏、Toast 反馈；尊重 `prefers-reduced-motion`。
+- 移动端：底部 5 Tab（首页 · 影视 · 短视频 · 音乐 · 我的），播放条悬停于其上方；桌面：侧边栏 + 顶栏 + 全局搜索。
+- PWA：提供 `manifest.webmanifest` 与离线外壳 Service Worker，可添加到主屏幕。
+- 管理侧采用 Naive UI 深色主题 + 同一套令牌，桌面优先，窄屏自动折叠侧边栏。
+
+### 🛠️ 现代化的管理侧
+
+- **总览**：条目/文件/容量/用户/待确认统计、媒体库分布条、系统健康自检（ffmpeg、磁盘、插件状态）、最近入库、活跃播放会话、后台任务。
+- **媒体库**：向导式创建、多路径、扫描进度实时刷新、编辑（变更路径自动标记缺失文件）、删除（不触碰原始文件）。
+- **待确认队列**：并列候选卡片（评分/年份/简介/海报）、一键应用、手动编辑、重新刮削、忽略。
+- **用户管理**：角色、禁用、重置密码、最后一名管理员保护。
+- **插件中心**：运行状态、能力与权限标签、配置 Schema 自动表单、热启停/重启、重新扫描插件源、扩展点注册表。
+- **任务中心**：2 秒自动刷新、进度条、取消与重试、结果摘要。
+- **系统**：版本、ffmpeg、数据目录、扩展点、任务类型与审计日志。
+
+### 🚀 开箱即用 · 安全 · 可控
+
+- 默认 SQLite（WAL + 外键 + busy_timeout），零外部服务；`/api/docs` 提供交互式 OpenAPI 文档。
+- 认证：Argon2id 密码、短时效 JWT + 单次使用轮换刷新令牌（HttpOnly Cookie）、个人 API Key、按设备撤销会话（公网部署请在反向代理上启用 HTTPS 与登录限流）。
+- 首次启动自动生成签名密钥（`secrets.key`，600 权限）；插件出站域名白名单与数据库表前缀强校验；插件前端资源路径穿越防护；图片变量只允许白名单文件名。
+- **只读对待你的媒体**：扫描、移动追踪（大小 + 头尾指纹）、缺失标记都不会改动原始文件。
+
+---
+
+## 🚀 快速开始
+
+### 方式一：Docker Compose（推荐，镜像内置 ffmpeg 与前端）
+
+```bash
+git clone https://github.com/ThzxxArt/Solune.git
+cd Solune/deploy
+
+# 按需编辑 compose.yaml，把媒体目录挂载进容器（建议 :ro 只读）
+docker compose up -d --build
+```
+
+打开 <http://服务器IP:8000> → 创建管理员 → 进入管理侧 `/admin/` → 新建媒体库 → 自动扫描。
+
+### 方式二：源码运行
+
+前置：**Python 3.13+**、[uv](https://docs.astral.sh/uv/)、**Node.js 22+**、pnpm（`corepack enable`）、**ffmpeg / ffprobe**。
+
+```bash
+git clone https://github.com/ThzxxArt/Solune.git
+cd Solune
+
+uv sync --all-packages                  # 内核 + 插件 SDK + 10 个官方插件
+pnpm --dir frontend install
+pnpm --dir frontend build               # 产出 frontend/web/dist 与 frontend/admin/dist
+
+uv run solune serve --host 0.0.0.0 --port 8000 --data-dir ./.solune-data
+```
+
+| 入口 | 地址 |
+|---|---|
+| 用户侧 | <http://127.0.0.1:8000> |
+| 管理侧 | <http://127.0.0.1:8000/admin/> |
+| API 文档（Swagger UI） | <http://127.0.0.1:8000/api/docs> |
+| 健康检查 | <http://127.0.0.1:8000/healthz> |
+
+> 默认数据目录 `~/.solune`；忘记管理员密码时：`uv run solune create-admin --username admin --data-dir ./.solune-data`。
+
+### 想先看看它长什么样？生成一套演示媒体
+
+需要 Pillow 与 ffmpeg（Python 依赖里已包含 Pillow）。约 20 秒即可生成 4 部电影、3 部剧集（11 集）、综艺、短剧、6 条短视频、2 张专辑、2 个相册，全部带本地 NFO 与原创渐变海报：
+
+```bash
+uv run python scripts/seed_demo.py --out demo-media
+```
+
+然后在管理侧把 `demo-media/movies`、`series`、`variety`、`short-dramas`、`short-videos`、`music`、`photos` 分别建成对应类型的媒体库，点击扫描即可得到与上方截图一致的体验。
+
+更多部署方式（Windows、反向代理 HTTPS、备份、升级、PostgreSQL）见 [`docs/部署指南.md`](docs/部署指南.md)，环境变量见 [`.env.example`](.env.example)。
+
+---
+
+## 🧩 插件系统
+
+### 四类插件
+
+| 类型 | 形态 | 示例 |
+|---|---|---|
+| `capability` 能力声明型 | 只有 `solune-plugin.toml` | 媒体类型（`kinds.core`）、解析规则（`parser.zh`）、主题（`theme.aurora`） |
+| `code` 代码型 | Python 包 + entry point `solune.plugins` | TMDB / 豆瓣 / NFO 刮削源、推荐打分器 |
+| `ui` 界面型 | 清单 + 远程 ES Module（`window.Solune.vue` + `ctx.registerSlot`） | `example.hello-ui` 在首页注册「每日拾光」 |
+| `service` 服务型 | 独立进程 + JSON-RPC | 规划中（M3） |
+
+### 内置插件（10 个，随仓库发布、默认启用）
+
+| 插件 ID | 名称 | 类型 | 扩展点 | 说明 |
+|---|---|---|---|---|
+| `kinds.core` | 核心影视 · 电影 / 电视剧 | 声明式 | `media.kind` × 2 | 两种最常用的视频类型与识别扩展名 |
+| `kinds.media` | 影音相册 · 音乐 / 图片 | 声明式 | `media.kind` × 2 | 专辑结构与相册结构 |
+| `kinds.extra` | 综艺 · 短剧 · 短视频 | 声明式 | `media.kind` × 3 | 纯 TOML 扩展出三种中国用户高频类型 |
+| `parser.zh` | 中文文件名解析规则包 | 声明式 | `filename.parser` | 字幕组、国产剧、综艺、短剧、电影年份等 10 条规则 |
+| `metadata.nfo` | 本地 NFO 元数据 | 代码 | `metadata.provider` | 读取 `movie.nfo` / `tvshow.nfo` 与本地 `poster.jpg` / `fanart.jpg`，优先级 100，离线可用 |
+| `metadata.tmdb` | TMDB 刮削源 | 代码 | `metadata.provider` | 中文标题/简介/海报/演职员/分集标题；需在插件配置里填写自己的 TMDB API Key 或 Read Access Token |
+| `metadata.douban` | 豆瓣刮削源（实验性） | 代码 | `metadata.provider` | 解析公开页面获取评分/简介/类型/地区/海报；带 7 天缓存；页面改版可能失效 |
+| `recommend.similar` | 相似推荐打分器 | 代码 | `recommend.similar` | 类型 ×2、标签 ×1、年份相近、同合集、评分加权 |
+| `theme.aurora` | 流光极光 · 默认主题 | 声明式 | `theme` | 通过 `tokens` 注入品牌色 CSS 变量 |
+| `example.hello-ui` | 每日拾光 · 首页示例插件 | 界面 + 声明式 | `ui.slot` | 演示远程 ESM 前端扩展，禁用即从首页消失 |
+
+### 看一眼插件长什么样
+
+声明式媒体类型（`plugins/kinds-extra` 节选）：
+
+```toml
+[[capabilities]]
+point = "media.kind"
+name = "short_drama"
+
+[capabilities.meta]
+kind = "short_drama"
+library_kind = "short_drama"
+label = "短剧"
+icon = "zap"
+structure = "series"         # single | series | album | photo_album
+episode_label = "集"
+extensions = ["mp4", "mkv", "mov", "ts", "flv", "webm", "m4v"]
+accent = "#E86A8A"
+```
+
+代码型刮削源：
+
+```python
+class TmdbPlugin(Plugin):
+    manifest_path = Path(__file__).parent / "solune-plugin.toml"
+
+    async def setup(self, ctx: PluginContext) -> None:
+        ctx.register("metadata.provider", "tmdb", TmdbProvider(ctx), priority=80,
+                     kinds=["movie", "series", "variety", "short_drama"])
+```
+
+界面型插件（`plugins/example-hello-ui/.../ui/entry.js` 节选）：
+
+```js
+export default {
+  activate(ctx) {
+    const { h, ref, computed } = window.Solune.vue
+    const DailyQuote = { setup() { /* ... */ return () => h('section', /* ... */) } }
+    ctx.registerSlot('home.sections', { id: 'daily-quote', order: 90, component: DailyQuote })
+  },
+}
+```
+
+完整参考（清单字段、全部扩展点、`PluginContext`、权限模型、四个从零开始的示例、落盘插件、调试与发布）见 **[`docs/插件开发指南.md`](docs/插件开发指南.md)**。
+
+---
+
+## 🏗️ 架构
+
+```
+ ┌────────────────────────── 客户端 ──────────────────────────┐
+ │  用户侧 Web / PWA (Vue 3)      管理侧 (Vue 3 + Naive UI)    │
+ │  远程 ESM 插件模块（import() + window.Solune）              │
+ └───────────────┬───────────────────────────┬────────────────┘
+                 │ HTTPS · WebSocket · HLS · Range
+ ┌───────────────▼───────────────────────────▼────────────────┐
+ │             Solune Server（Python 3.13 · asyncio 单进程）    │
+ │  ┌ HTTP 网关 (FastAPI)：认证 → 权限 → 限流 → 审计 → 路由 ┐  │
+ │  ├ 插件运行时：发现 · 清单校验 · 权限网关 · 扩展点注册表   ┤  │
+ │  │              事件总线 · 任务队列 · 热启停 · 前端模块托管  │  │
+ │  ├ 核心服务：媒体库 · 扫描/识别/刮削 · 播放决策 · HLS 会话  ┤  │
+ │  │            统一搜索(FTS5) · 图片管线 · 收藏/进度        │  │
+ │  ├ 基础设施：SQLite(WAL) + Alembic · 本地存储 · KV 缓存    ┤  │
+ │  └──────────────┬───────────────────────┬────────────────┘  │
+ └─────────────────┼───────────────────────┼───────────────────┘
+                   │ 只读                       │ 按需
+           本地磁盘 / 挂载卷            ffmpeg / ffprobe 子进程
+                                          （探测、抽帧、HLS 转码）
+```
+
+**仓库结构**
+
+```
+Solune/
+├── backend/                    # 内核 + FastAPI 服务（包 solune，含 Alembic 迁移与 25 项 pytest 测试）
+├── packages/sdk-python/        # solune-plugin-sdk：插件唯一稳定契约（清单、Plugin、PluginContext、Metadata 类型）
+├── plugins/                    # 10 个官方插件（声明式 TOML 包 + Python 包 + 一个远程 ESM 界面插件）
+├── frontend/
+│   ├── tokens/tokens.css       # 「日月拾光」设计令牌（用户侧与管理侧共用）
+│   ├── web/                    # 用户侧 SPA（Vue 3 + Pinia + Vue Query + Artplayer + hls.js）
+│   └── admin/                  # 管理侧 SPA（Vue 3 + Naive UI）
+├── assets/branding/            # 品牌资产：SVG 横幅、主标、横版 Logo、favicon 与 PNG 图标
+├── deploy/                     # Dockerfile、compose.yaml、Caddyfile、nginx.conf
+├── docs/                       # 设计方案、插件开发指南、部署指南、API 参考、界面截图
+├── scripts/seed_demo.py        # 合成演示媒体生成器（Pillow + ffmpeg）
+└── .github/workflows/ci.yml    # 后端 lint/test + 前端 typecheck/build
+```
+
+**技术选型一览**
+
+| 层 | 选型 |
+|---|---|
+| 后端 | Python 3.13、FastAPI、Pydantic v2、SQLAlchemy 2.0 async、Alembic、SQLite（WAL + FTS5） |
+| 媒体 | ffmpeg / ffprobe、Pillow + pillow-heif、mutagen、jieba、pypinyin、OpenCC |
+| 安全 | Argon2id、PyJWT、单次使用轮换刷新令牌、个人 API Key |
+| 前端 | Vue 3.5 + TypeScript + Vite、Pinia、TanStack Vue Query、Artplayer、hls.js、自研相册灯箱（键盘/滑动切换）、Naive UI（管理侧） |
+| 工具链 | uv workspace、pnpm workspace、ruff、vue-tsc、pytest、GitHub Actions |
+| 部署 | Docker 多阶段构建、docker compose、Caddy / Nginx 示例 |
+
+**代码规模速览**（v0.1.0）：后端、插件 SDK 与 10 个官方插件合计约 1.1 万行 Python；用户侧约 1.0 万行、管理侧约 0.34 万行 Vue/TS；25 项后端测试（约 1,000 行）全部通过，覆盖认证、插件热插拔与权限网关、中文命名与解析、NFO/豆瓣解析、扫描入库、移动追踪、搜索、直链/Range、重封装与转码 HLS、音乐与图片。
+
+---
+
+## 🗺️ 路线图
+
+拾光从 `0.1.0` 起步，以下如实区分「已经可用」与「仍在路上」。
+
+### ✅ 已实现（v0.1.0）
+
+- [x] 插件运行时：entry points 发现、清单校验与 `solune_api` 兼容检查、依赖排序、权限声明、事件总线、任务队列、热启停、API 路由热挂载
+- [x] 声明式能力：`media.kind`、`filename.parser`、`theme`、`transcode.profile`；落盘插件目录与重新扫描
+- [x] 界面型插件：`/api/v1/plugins/ui`、远程 ESM 加载、`window.Solune.vue`、`home.sections` 插槽（`example.hello-ui`）
+- [x] 7 种媒体类型（电影、电视剧、综艺、短剧、短视频、音乐、图片）与目录结构归组
+- [x] 扫描管线：枚举 → 增量比对 → 探测 → 解析 → 归组 → 刮削 → 抽帧/缩略图 → FTS 索引；移动/改名追踪、缺失标记
+- [x] 刮削：NFO 本地来源、TMDB（中文、分集标题、演职员、缓存）、豆瓣（实验性、缓存）、置信度阈值与待确认队列
+- [x] 搜索：jieba + FTS5、拼音全拼/首字母、繁简互通、联想与 `⌘K` 搜索面板
+- [x] 播放：客户端能力探测、可解释决策、直链 Range、重封装（视频 copy）、HLS 转码（libx264/AAC）、会话心跳与回收、播放信息面板、自动连播、续播进度
+- [x] 字幕：外挂 SRT/ASS/VTT 与内封文本字幕 → WebVTT；轨道选择菜单
+- [x] 用户侧：登录/初始化、首页、浏览/筛选、详情（剧集/专辑/相册）、电影与剧集播放器、音乐库与常驻播放条/正在播放页、图片库与灯箱、短视频 Feed、搜索、播放历史与收藏、PWA 壳
+- [x] 管理侧：总览、媒体库、待确认、用户、插件中心（配置表单/Schema/扩展点）、任务中心、系统与审计日志
+- [x] 部署与工程化：Dockerfile/compose、反向代理示例、CI、25 项后端测试、品牌资产（SVG 横幅/图标）、演示媒体生成器
+- [x] 文档：设计方案 v1.0 定稿、插件开发指南、部署指南、API 参考
+
+### 🚧 下一步（M1 收尾 → M2）
+
+- [ ] **ASS 特效字幕**：JASSUB（libass wasm）渲染，保留字幕组特效与字体（当前 ASS 会降级转换为 WebVTT）
+- [ ] **弹幕**：兼容弹弹play 的弹幕库匹配与 Canvas 渲染、屏蔽设置（`player.enhancement` 插件）
+- [ ] **跳过片头片尾**：时间点记忆 + 自动探测
+- [ ] **一起看**：同步观影房间（WebSocket 已就绪）
+- [ ] **追更提醒与通知渠道**（Webhook / Bark / 企业微信插件）
+- [ ] **片单 / 合集** 的用户侧界面与分享链接（数据表已存在）
+- [ ] **硬件加速**：NVENC / QSV / VAAPI / VideoToolbox 自动探测与选择；并行转码档位
+- [ ] **TV 焦点模式**（方向键/遥控器导航、大字号）与浅色主题
+- [ ] **播放器手势**（亮度/音量/长按倍速）与移动端体验打磨
+- [ ] **分享海报生成**、更好的空状态与引导
+- [ ] TMDB / 豆瓣刮削源的更多实测与字段补全（演职员头像、季海报等）
+
+### 🗺️ M3 · 生态
+
+- [ ] 插件市场：签名索引、在线更新、国内镜像（`runtime = "process"` 进程外插件与沙箱）
+- [ ] 官方存储插件：WebDAV、SMB、阿里云盘 / 115 / 夸克（用户自有账号）
+- [ ] 更多内容源插件：Bangumi、字幕搜索（OpenSubtitles / Assrt）、弹幕库
+- [ ] AI 插件示例：自然语言搜索、字幕翻译、相似推荐
+- [ ] Tauri 2 桌面壳、Capacitor 移动壳；DLNA / 投屏
+- [ ] PostgreSQL 全文检索适配与完整验证；多用户媒体库访问控制与家长分级
+- [ ] 扁平化后的子路径部署、i18n（English）
+
+> 路线图会根据反馈调整；欢迎在 Issues / Discussions 里投票与提需求。
+
+---
+
+## 🧑‍💻 参与贡献
+
+非常欢迎任何形式的贡献：报告 Bug、改进中文文案、补充解析规则、写插件、完善文档或提交 PR。
+
+```bash
+uv sync --all-packages
+uv run ruff check backend packages plugins scripts && uv run ruff format --check backend packages plugins scripts
+uv run pytest
+pnpm --dir frontend -r typecheck && pnpm --dir frontend build
+```
+
+- 开发约定与提交规范见 [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- 安全问题请查看 [`SECURITY.md`](SECURITY.md)，不要公开提交 Issue
+- 写插件请从 [`docs/插件开发指南.md`](docs/插件开发指南.md) 开始
+
+---
+
+## 🎨 品牌资产
+
+| 文件 | 用途 |
+|---|---|
+| [`assets/branding/banner.svg`](assets/branding/banner.svg) | 1280×420 横幅（本 README 顶部） |
+| [`assets/branding/logo-mark.svg`](assets/branding/logo-mark.svg) | 应用图标 / 标志：日轮、月牙、星芒与轨道环 |
+| [`assets/branding/logo.svg`](assets/branding/logo.svg) | 横版 Logo 组合（深色底板） |
+| [`assets/branding/favicon.svg`](assets/branding/favicon.svg)、`icon-192.png`、`icon-512.png` | 站点图标与 PWA 图标 |
+
+品牌含义：**Sol（太阳）+ Lune（月亮）= Solune**；太阳暖金与月亮冷蓝在墨色夜幕上相遇，星芒是「拾起的一束光」。所有图标均为原创矢量绘制，采用 MIT 协议随项目一同开源，可在遵循协议的前提下用于与项目相关的展示。
+
+---
+
+## 📄 开源协议与声明
+
+- 本项目基于 **[MIT License](LICENSE)** 开源，Copyright © 2026 ThzxxArt。
+- **合规使用**：Solune 是自托管媒体管理工具，不提供、不托管、不下载任何影视或音乐资源。请仅管理你合法拥有或有权访问的内容；第三方元数据（TMDB、豆瓣等）需遵守其各自的服务条款，使用刮削插件产生的请求由部署者自行负责。
+- **致谢**：感谢 Jellyfin、Kodi 社区在媒体库理念与 NFO 格式上的长期积累；感谢 FastAPI、Vue、Naive UI、Artplayer、hls.js、SQLAlchemy、jieba、pypinyin、OpenCC、ffmpeg、Pillow、mutagen 等优秀的开源项目。
+- **联系**：GitHub [@ThzxxArt](https://github.com/ThzxxArt) · 仓库 [ThzxxArt/Solune](https://github.com/ThzxxArt/Solune)
+
+<div align="center">
+  <br />
+  <img src="assets/branding/logo.svg" alt="Solune 拾光" width="420" />
+  <p><sub>把光影与旋律，收进一个家。<br />Built with ❤️ for Chinese users · Sol + Lune</sub></p>
+</div>

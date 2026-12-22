@@ -1,0 +1,24 @@
+services:
+  solune:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: solune:0.1.0
+    container_name: solune
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - solune-data:/data
+      # Mount your own media folders (read-only is recommended) and create matching libraries in the admin console:
+      # - /mnt/media/movies:/media/movies:ro
+      # - /mnt/media/series:/media/series:ro
+      # - /mnt/media/music:/media/music:ro
+      # - /mnt/media/photos:/media/photos:ro
+    environment:
+      SOLUNE_SITE_NAME: 拾光
+      # Generate once with: openssl rand -base64 48
+      # SOLUNE_SECRET_KEY: change-me-please
+
+volumes:
+  solune-data:

@@ -1,0 +1,18 @@
+{
+  "name": "solune-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Solune (拾光) frontends — user web app & admin console",
+  "packageManager": "pnpm@10.0.0",
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild", "vue-demi"]
+  },
+  "scripts": {
+    "dev:web": "pnpm --filter @solune/web dev",
+    "dev:admin": "pnpm --filter @solune/admin dev",
+    "build": "pnpm --filter @solune/web build && pnpm --filter @solune/admin build",
+    "build:web": "pnpm --filter @solune/web build",
+    "build:admin": "pnpm --filter @solune/admin build",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

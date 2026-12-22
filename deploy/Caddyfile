@@ -1,0 +1,5 @@
+# Caddy reverse proxy for Solune — automatic HTTPS + WebSocket support out of the box.
+solune.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8000
+}

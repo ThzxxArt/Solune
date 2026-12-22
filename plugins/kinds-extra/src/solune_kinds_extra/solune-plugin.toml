@@ -1,0 +1,64 @@
+[plugin]
+id = "kinds.extra"
+name = "综艺 · 短剧 · 短视频"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["capability"]
+description = "纯声明式地扩展出综艺（按期）、短剧（竖屏连播）与短视频（单条作品）三种中国用户高频媒体类型，展示「媒体类型即插件」的扩展能力。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🍿"
+homepage = "https://github.com/ThzxxArt/Solune"
+
+[[capabilities]]
+point = "media.kind"
+name = "variety"
+priority = 60
+
+[capabilities.meta]
+kind = "variety"
+library_kind = "variety"
+label = "综艺"
+label_en = "Variety"
+icon = "mic"
+structure = "series"
+episode_label = "期"
+extensions = ["mp4", "mkv", "avi", "mov", "ts", "m2ts", "flv", "webm", "m4v"]
+accent = "#F08A4B"
+sort_default = "recent"
+description = "按期整理的综艺节目，支持播出日期与日期命名识别。"
+
+[[capabilities]]
+point = "media.kind"
+name = "short_drama"
+priority = 60
+
+[capabilities.meta]
+kind = "short_drama"
+library_kind = "short_drama"
+label = "短剧"
+label_en = "Short Drama"
+icon = "zap"
+structure = "series"
+episode_label = "集"
+extensions = ["mp4", "mkv", "mov", "ts", "flv", "webm", "m4v"]
+accent = "#E86A8A"
+sort_default = "recent"
+description = "一口气追完的竖屏短剧，自动连播、预加载下一集。"
+
+[[capabilities]]
+point = "media.kind"
+name = "short_video"
+priority = 60
+
+[capabilities.meta]
+kind = "short_video"
+library_kind = "short_video"
+label = "短视频"
+label_en = "Short Video"
+icon = "clapperboard"
+structure = "single"
+extensions = ["mp4", "mov", "webm", "mkv", "m4v"]
+accent = "#5BC0EB"
+sort_default = "recent"
+description = "沉浸式竖屏短视频，上下滑动、双击点赞。"

@@ -1,0 +1,27 @@
+[plugin]
+id = "example.hello-ui"
+name = "每日拾光 · 首页示例插件"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["ui", "capability"]
+description = "演示「界面型插件」：一个手写的远程 ES 模块在用户侧首页的 home.sections 插槽里注册一张「每日拾光」卡片。无需修改内核、无需重新构建前端，在管理侧禁用它卡片就会消失。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "✨"
+homepage = "https://github.com/ThzxxArt/Solune"
+
+[permissions]
+"ui.slots" = ["home.sections"]
+
+[[capabilities]]
+point = "ui.slot"
+name = "home.daily-quote"
+priority = 50
+
+[capabilities.meta]
+slot = "home.sections"
+label = "每日拾光"
+order = 90
+
+[ui]
+entry = "ui/entry.js"

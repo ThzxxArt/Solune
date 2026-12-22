@@ -1,0 +1,372 @@
+"""Persistent background job queue backed by the ``jobs`` table."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+import structlog
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from .events import EventBus
+from .models import Job, as_utc, utcnow
+
+logger = structlog.get_logger("solune.jobs")
+
+JobHandler = Callable[[dict[str, Any], "JobContext"], Awaitable[dict[str, Any] | None]]
+
+
+class JobCancelled(Exception):
+    """Raised inside a running handler when its job was cancelled."""
+
+
+@dataclass(slots=True)
+class TaskSpec:
+    type: str
+    handler: JobHandler
+    plugin_id: str = "core"
+    queue: str = "default"
+    max_concurrent: int = 1
+
+
+class TaskRegistry:
+    """Maps job type names to handlers (core handlers and plugin handlers)."""
+
+    def __init__(self) -> None:
+        self._tasks: dict[str, TaskSpec] = {}
+
+    def register(
+        self,
+        type_name: str,
+        handler: JobHandler,
+        *,
+        plugin_id: str = "core",
+        queue: str = "default",
+        max_concurrent: int = 1,
+    ) -> None:
+        self._tasks[type_name] = TaskSpec(
+            type=type_name,
+            handler=handler,
+            plugin_id=plugin_id,
+            queue=queue,
+            max_concurrent=max_concurrent,
+        )
+
+    def unregister_plugin(self, plugin_id: str) -> None:
+        for key in [k for k, spec in self._tasks.items() if spec.plugin_id == plugin_id]:
+            self._tasks.pop(key, None)
+
+    def get(self, type_name: str) -> TaskSpec | None:
+        return self._tasks.get(type_name)
+
+    def all(self) -> list[TaskSpec]:
+        return list(self._tasks.values())
+
+
+class JobContext:
+    """Handed to job handlers: payload, progress reporting and cancellation checks."""
+
+    def __init__(self, job: Job, queue: JobQueue) -> None:
+        self.job_id = job.id
+        self.type = job.type
+        self.payload = job.payload
+        self._queue = queue
+
+    async def progress(self, pct: float, message: str = "") -> None:
+        self.check_cancelled()
+        await self._queue.update_job(
+            self.job_id,
+            progress=max(0.0, min(1.0, float(pct))),
+            message=message,
+        )
+
+    def check_cancelled(self) -> None:
+        if self.job_id in self._queue._cancelled:
+            raise JobCancelled(self.job_id)
+
+
+class JobQueue:
+    """Database-backed job queue with a small asyncio worker pool.
+
+    Queues: ``scan`` (1 worker, heavy library scans), ``default`` (2), ``io`` (2).
+    """
+
+    QUEUE_SIZES: dict[str, int] = {"scan": 1, "default": 2, "io": 2}
+
+    def __init__(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        events: EventBus,
+        tasks: TaskRegistry | None = None,
+    ) -> None:
+        self._sessionmaker = sessionmaker
+        self._events = events
+        self.tasks = tasks or TaskRegistry()
+        self._workers: list[asyncio.Task[None]] = []
+        self._wake = asyncio.Event()
+        self._claim_lock = asyncio.Lock()
+        self._cancelled: set[str] = set()
+        self._started = False
+
+    # -- lifecycle --------------------------------------------------------------
+
+    async def start(self) -> None:
+        if self._started:
+            return
+        await self.recover()
+        self._started = True
+        for queue, count in self.QUEUE_SIZES.items():
+            for index in range(count):
+                self._workers.append(
+                    asyncio.create_task(self._worker(queue), name=f"solune-job-{queue}-{index}")
+                )
+
+    async def stop(self) -> None:
+        self._started = False
+        workers, self._workers = self._workers, []
+        for worker in workers:
+            worker.cancel()
+        for worker in workers:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await worker
+
+    async def recover(self) -> None:
+        """Return interrupted jobs to ``pending`` so they are picked up again."""
+
+        async with self._sessionmaker() as session:
+            rows = (await session.execute(select(Job).where(Job.status == "running"))).scalars().all()
+            for job in rows:
+                job.status = "pending"
+                job.started_at = None
+                job.message = "已从上次中断中恢复"
+            if rows:
+                await session.commit()
+        self._wakeup()
+
+    # -- public API ---------------------------------------------------------------
+
+    async def submit(
+        self,
+        type_name: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        queue: str = "default",
+        priority: int = 0,
+        max_attempts: int = 1,
+        created_by: str | None = None,
+        dedupe: bool = False,
+    ) -> Job:
+        payload = payload or {}
+        if queue not in self.QUEUE_SIZES:
+            queue = "default"
+        async with self._sessionmaker() as session:
+            if dedupe:
+                active = (
+                    (
+                        await session.execute(
+                            select(Job).where(
+                                Job.type == type_name,
+                                Job.status.in_(("pending", "running")),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for job in active:
+                    if job.payload == payload and job.queue == queue:
+                        return job
+            job = Job(
+                type=type_name,
+                queue=queue,
+                priority=priority,
+                payload=payload,
+                max_attempts=max(1, max_attempts),
+                created_by=created_by,
+            )
+            session.add(job)
+            await session.commit()
+            await session.refresh(job)
+        self._emit(job)
+        self._wakeup()
+        return job
+
+    async def get(self, job_id: str) -> Job | None:
+        async with self._sessionmaker() as session:
+            return await session.get(Job, job_id)
+
+    async def list_jobs(
+        self,
+        *,
+        status: str | None = None,
+        type_name: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[Job], int]:
+        from sqlalchemy import func
+
+        async with self._sessionmaker() as session:
+            stmt = select(Job)
+            count_stmt = select(func.count()).select_from(Job)
+            if status:
+                stmt = stmt.where(Job.status == status)
+                count_stmt = count_stmt.where(Job.status == status)
+            if type_name:
+                stmt = stmt.where(Job.type == type_name)
+                count_stmt = count_stmt.where(Job.type == type_name)
+            stmt = stmt.order_by(Job.created_at.desc()).limit(limit).offset(offset)
+            rows = (await session.execute(stmt)).scalars().all()
+            total = int((await session.execute(count_stmt)).scalar_one())
+            return list(rows), total
+
+    async def cancel(self, job_id: str) -> bool:
+        async with self._sessionmaker() as session:
+            job = await session.get(Job, job_id)
+            if job is None:
+                return False
+            if job.status == "pending":
+                job.status = "cancelled"
+                job.finished_at = utcnow()
+                await session.commit()
+                self._emit(job)
+                return True
+            if job.status == "running":
+                self._cancelled.add(job_id)
+                return True
+        return False
+
+    async def retry(self, job_id: str) -> Job | None:
+        async with self._sessionmaker() as session:
+            job = await session.get(Job, job_id)
+            if job is None or job.status not in {"failed", "cancelled"}:
+                return None
+            job.status = "pending"
+            job.attempts = 0
+            job.progress = 0.0
+            job.error = None
+            job.message = ""
+            job.finished_at = None
+            job.started_at = None
+            job.run_after = utcnow()
+            await session.commit()
+            await session.refresh(job)
+        self._emit(job)
+        self._wakeup()
+        return job
+
+    # -- internals ------------------------------------------------------------------
+
+    def _wakeup(self) -> None:
+        self._wake.set()
+
+    def _emit(self, job: Job) -> None:
+        self._events.publish(
+            "job.updated",
+            {
+                "id": job.id,
+                "type": job.type,
+                "queue": job.queue,
+                "status": job.status,
+                "progress": job.progress,
+                "message": job.message,
+                "error": job.error,
+                "result": job.result,
+            },
+        )
+
+    async def update_job(self, job_id: str, **fields: Any) -> None:
+        async with self._sessionmaker() as session:
+            job = await session.get(Job, job_id)
+            if job is None:
+                return
+            for key, value in fields.items():
+                setattr(job, key, value)
+            await session.commit()
+            await session.refresh(job)
+        self._emit(job)
+
+    async def _claim(self, queue: str) -> Job | None:
+        async with self._claim_lock, self._sessionmaker() as session:
+            now = utcnow()
+            rows = (
+                (await session.execute(select(Job).where(Job.queue == queue, Job.status == "pending")))
+                .scalars()
+                .all()
+            )
+            due = [job for job in rows if (as_utc(job.run_after) or now) <= now]
+            if not due:
+                return None
+            due.sort(key=lambda j: (-j.priority, j.created_at))
+            job = due[0]
+            job.status = "running"
+            job.started_at = now
+            job.attempts += 1
+            job.message = "运行中"
+            await session.commit()
+            await session.refresh(job)
+            self._emit(job)
+            return job
+
+    async def _worker(self, queue: str) -> None:
+        while True:
+            try:
+                job = await self._claim(queue)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("failed to claim job", queue=queue)
+                job = None
+            if job is not None:
+                await self._run(job)
+                continue
+            self._wake.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), timeout=1.0)
+
+    async def _run(self, job: Job) -> None:
+        spec = self.tasks.get(job.type)
+        ctx = JobContext(job, self)
+        try:
+            if spec is None:
+                raise RuntimeError(f"no handler registered for job type {job.type!r}")
+            result = await spec.handler(job.payload, ctx)
+            await self.update_job(
+                job.id,
+                status="succeeded",
+                progress=1.0,
+                message="",
+                finished_at=utcnow(),
+                error=None,
+                result=result or {},
+            )
+        except JobCancelled:
+            self._cancelled.discard(job.id)
+            await self.update_job(job.id, status="cancelled", message="已取消", finished_at=utcnow())
+        except asyncio.CancelledError:
+            # Shutdown path: startup recovery resets the job to pending.
+            raise
+        except Exception as exc:
+            logger.exception("job failed", job_id=job.id, type=job.type)
+            error_text = f"{type(exc).__name__}: {exc}"
+            if job.attempts < job.max_attempts:
+                delay = min(300, 5 * (2 ** (job.attempts - 1)))
+                await self.update_job(
+                    job.id,
+                    status="pending",
+                    message=f"将在 {delay} 秒后重试",
+                    run_after=utcnow() + timedelta(seconds=delay),
+                    error=error_text,
+                )
+            else:
+                await self.update_job(
+                    job.id,
+                    status="failed",
+                    message="",
+                    error=error_text,
+                    finished_at=utcnow(),
+                )

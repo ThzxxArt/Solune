@@ -1,0 +1,227 @@
+"""Experimental Douban metadata provider (scrapes public subject pages, cached & rate-limited)."""
+
+from __future__ import annotations
+
+import html as html_lib
+import re
+from pathlib import Path
+from typing import Any
+
+from solune_plugin_sdk import (
+    MetadataCandidate,
+    MetadataQuery,
+    MetadataResult,
+    Plugin,
+    PluginContext,
+)
+
+SUGGEST_URL = "https://movie.douban.com/j/subject_suggest"
+SUBJECT_URL = "https://movie.douban.com/subject/{id}/"
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+_YEAR_RE = re.compile(r'<span class="year">\((\d{4})\)</span>')
+_RATING_RE = re.compile(r'property="v:average"[^>]*>\s*([\d.]+)\s*<')
+_TITLE_RE = re.compile(r'<span property="v:itemreviewed">\s*(.*?)\s*</span>', re.S)
+_SUMMARY_RE = re.compile(r'<span property="v:summary"[^>]*>(.*?)</span>', re.S)
+_GENRE_RE = re.compile(r'property="v:genre">\s*(.*?)\s*</span>')
+_COUNTRY_RE = re.compile(r"制片国家/地区[:：]?\s*</span>\s*(.*?)\s*<br")
+_DATE_RE = re.compile(r'property="v:initialReleaseDate"[^>]*>\s*(\d{4}-\d{2}-\d{2})')
+_RUNTIME_RE = re.compile(r'property="v:runtime"[^>]*>\s*(\d+)\s*分钟')
+_AKA_RE = re.compile(r"又名[:：]?\s*</span>\s*(.*?)\s*<br")
+_POSTER_RE = re.compile(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"')
+_POSTER_RE_ALT = re.compile(r'<link[^>]+rel="image_src"[^>]+href="([^"]+)"')
+_DIRECTOR_RE = re.compile(r'rel="v:directedBy"[^>]*>(.*?)</a>')
+_ACTOR_RE = re.compile(r'rel="v:starring"[^>]*>(.*?)</a>')
+
+
+def _clean_text(value: str) -> str:
+    text = _TAG_RE.sub("", value)
+    text = html_lib.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def parse_subject_html(html: str) -> dict[str, Any]:
+    """Extract metadata fields from a Douban subject HTML page."""
+
+    data: dict[str, Any] = {}
+    match = _TITLE_RE.search(html)
+    if match:
+        data["title"] = _clean_text(match.group(1))
+    match = _YEAR_RE.search(html)
+    if match:
+        data["year"] = int(match.group(1))
+    match = _RATING_RE.search(html)
+    if match:
+        try:
+            rating = float(match.group(1))
+            if rating > 0:
+                data["rating"] = rating
+        except ValueError:
+            pass
+    match = _SUMMARY_RE.search(html)
+    if match:
+        summary = _clean_text(match.group(1))
+        if summary:
+            data["overview"] = summary
+    genres = [_clean_text(g) for g in _GENRE_RE.findall(html) if _clean_text(g)]
+    if genres:
+        data["genres"] = list(dict.fromkeys(genres))
+    match = _COUNTRY_RE.search(html)
+    if match:
+        countries = [
+            part.strip() for part in re.split(r"[/／、]", _clean_text(match.group(1))) if part.strip()
+        ]
+        if countries:
+            data["countries"] = countries
+    match = _DATE_RE.search(html)
+    if match:
+        data["premiere_date"] = match.group(1)
+    match = _RUNTIME_RE.search(html)
+    if match:
+        data["runtime_ms"] = int(match.group(1)) * 60_000
+    match = _AKA_RE.search(html)
+    if match:
+        aliases = [
+            part.strip() for part in re.split(r"[/／]", html_lib.unescape(match.group(1))) if part.strip()
+        ]
+        if aliases:
+            data["aliases"] = aliases[:6]
+    match = _POSTER_RE.search(html) or _POSTER_RE_ALT.search(html)
+    if match:
+        poster = html_lib.unescape(match.group(1))
+        poster = poster.replace("/s_ratio_poster/", "/l_ratio_poster/").replace("/s_ratio/", "/l_ratio/")
+        data["poster"] = poster
+    directors = [html_lib.unescape(d).strip() for d in _DIRECTOR_RE.findall(html) if d.strip()]
+    actors = [html_lib.unescape(a).strip() for a in _ACTOR_RE.findall(html) if a.strip()]
+    if directors:
+        data["directors"] = directors[:4]
+    if actors:
+        data["actors"] = actors[:15]
+    return data
+
+
+class DoubanProvider:
+    name = "douban"
+
+    def __init__(self, ctx: PluginContext) -> None:
+        self.ctx = ctx
+
+    def _enabled(self) -> bool:
+        return bool(self.ctx.config.get("enabled", True))
+
+    async def search(self, query: MetadataQuery) -> list[MetadataCandidate]:
+        if not self._enabled() or not query.title:
+            return []
+        cache_key = f"douban:suggest:{query.title}"
+        data = await self.ctx.kv.get(cache_key)
+        if data is None:
+            if not self.ctx.http.is_allowed(SUGGEST_URL):
+                return []
+            try:
+                response = await self.ctx.http.get(SUGGEST_URL, params={"q": query.title})
+            except Exception as exc:
+                self.ctx.logger.warning("douban suggest failed", error=str(exc))
+                return []
+            if response.status_code != 200:
+                self.ctx.logger.warning("douban suggest rejected", status=response.status_code)
+                return []
+            try:
+                data = response.json()
+            except ValueError:
+                return []
+            await self.ctx.kv.set(cache_key, data, ttl_seconds=3 * 86400)
+        candidates: list[MetadataCandidate] = []
+        for item in (data or [])[:10]:
+            subject_id = str(item.get("id") or "").strip()
+            if not subject_id:
+                continue
+            subject_type = str(item.get("type") or "").lower()
+            if subject_type and subject_type not in {"movie", "tv", "show"}:
+                continue
+            year_text = str(item.get("year") or "")
+            candidates.append(
+                MetadataCandidate(
+                    provider="douban",
+                    external_id=subject_id,
+                    title=str(item.get("title") or ""),
+                    original_title=(item.get("sub_title") or None),
+                    year=int(year_text) if year_text.isdigit() else None,
+                    poster_url=item.get("img"),
+                    score=0.5,
+                    payload={
+                        "id": subject_id,
+                        "sub_title": item.get("sub_title") or "",
+                        "type": subject_type,
+                    },
+                )
+            )
+        return candidates
+
+    async def fetch(self, candidate: MetadataCandidate) -> MetadataResult | None:
+        if not self._enabled():
+            return None
+        subject_id = str(candidate.payload.get("id") or candidate.external_id or "").strip()
+        if not subject_id or not subject_id.isdigit():
+            return None
+        cache_key = f"douban:subject:{subject_id}"
+        page = await self.ctx.kv.get(cache_key)
+        if page is None:
+            url = SUBJECT_URL.format(id=subject_id)
+            if not self.ctx.http.is_allowed(url):
+                return None
+            try:
+                response = await self.ctx.http.get(
+                    url, headers={"User-Agent": BROWSER_UA, "Accept-Language": "zh-CN,zh;q=0.9"}
+                )
+            except Exception as exc:
+                self.ctx.logger.warning("douban subject failed", id=subject_id, error=str(exc))
+                return None
+            if response.status_code != 200:
+                self.ctx.logger.warning("douban subject rejected", id=subject_id, status=response.status_code)
+                return None
+            page = response.text
+            await self.ctx.kv.set(cache_key, page, ttl_seconds=7 * 86400)
+        info = parse_subject_html(page)
+        if not info.get("title") and "rating" not in info:
+            return None
+        cast: list[dict[str, str]] = []
+        for name in info.get("directors", []):
+            cast.append({"name": name, "role": "director", "character": ""})
+        for name in info.get("actors", []):
+            cast.append({"name": name, "role": "actor", "character": ""})
+        return MetadataResult(
+            provider="douban",
+            external_id=subject_id,
+            title=info.get("title") or candidate.title,
+            original_title=candidate.original_title,
+            year=info.get("year") or candidate.year,
+            overview=info.get("overview") or "",
+            poster_url=info.get("poster"),
+            ratings={"douban": info["rating"]} if "rating" in info else {},
+            genres=info.get("genres", []),
+            tags=info.get("aliases", []),
+            countries=info.get("countries", []),
+            premiere_date=info.get("premiere_date"),
+            runtime_ms=info.get("runtime_ms"),
+            cast=cast,
+        )
+
+
+class DoubanPlugin(Plugin):
+    manifest_path = Path(__file__).parent / "solune-plugin.toml"
+
+    async def setup(self, ctx: PluginContext) -> None:
+        ctx.register(
+            "metadata.provider",
+            "douban",
+            DoubanProvider(ctx),
+            priority=60,
+            kinds=["movie", "series", "variety", "short_drama"],
+            languages=["zh-CN"],
+        )
+
+
+plugin = DoubanPlugin()

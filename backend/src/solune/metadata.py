@@ -1,0 +1,571 @@
+"""Metadata pipeline: provider orchestration, field merging, artwork and review queue."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import difflib
+from dataclasses import asdict
+from datetime import timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import httpx
+import structlog
+from sqlalchemy import delete, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from solune_plugin_sdk import EpisodeInfo, MetadataCandidate, MetadataQuery, MetadataResult
+
+from .kinds import episode_kind
+from .models import (
+    ExternalId,
+    MediaCredit,
+    MediaFile,
+    MediaItem,
+    MetadataCache,
+    Person,
+    utcnow,
+)
+from .models import MetadataCandidate as CandidateRow
+from .naming import normalize_title, to_sort_title
+
+if TYPE_CHECKING:
+    from .context import AppContext
+
+logger = structlog.get_logger("solune.metadata")
+
+REVIEW_THRESHOLD = 0.45
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+_RATING_PRIORITY = ("douban", "tmdb", "bangumi", "imdb")
+
+
+def title_similarity(a: str, b: str) -> float:
+    na, nb = normalize_title(a or ""), normalize_title(b or "")
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    if na in nb or nb in na:
+        return 0.86
+    return difflib.SequenceMatcher(None, na, nb).ratio()
+
+
+def score_candidate(query: MetadataQuery, candidate: MetadataCandidate) -> float:
+    if candidate.payload.get("trusted"):
+        return 1.0
+    base = title_similarity(query.title, candidate.title or "")
+    alt = max(
+        title_similarity(query.title, candidate.original_title or ""),
+        title_similarity(query.title, str(candidate.payload.get("sub_title") or "")),
+    )
+    score = max(base, alt * 0.92)
+    if query.year and candidate.year:
+        diff = abs(query.year - candidate.year)
+        if diff == 0:
+            score += 0.08
+        elif diff <= 1:
+            score += 0.02
+        else:
+            score -= 0.12
+    if base == 0 and alt == 0:
+        score = min(score, 0.3)
+    return round(max(0.0, min(1.0, score)), 4)
+
+
+class MetadataService:
+    """Runs metadata providers registered as ``metadata.provider`` extensions."""
+
+    def __init__(self, ctx: AppContext) -> None:
+        self.ctx = ctx
+
+    # -- provider lookup ---------------------------------------------------------
+
+    def providers_for(self, kind: str) -> list[tuple[str, Any]]:
+        out: list[tuple[str, Any]] = []
+        for record in self.ctx.registry.list("metadata.provider"):
+            impl = record.impl
+            if not hasattr(impl, "search") or not hasattr(impl, "fetch"):
+                continue
+            kinds = record.meta.get("kinds") or []
+            if kinds and kind not in kinds:
+                continue
+            out.append((record.name, impl))
+        return out
+
+    def provider_impl(self, name: str) -> Any | None:
+        for record in self.ctx.registry.list("metadata.provider", name=name):
+            if hasattr(record.impl, "fetch"):
+                return record.impl
+        return None
+
+    # -- searching ---------------------------------------------------------------
+
+    @staticmethod
+    def _normalize_candidate(provider: str, raw: Any, query: MetadataQuery) -> MetadataCandidate | None:
+        if isinstance(raw, MetadataCandidate):
+            cand = raw
+        elif isinstance(raw, dict):
+            known = {
+                k: raw.get(k)
+                for k in (
+                    "external_id",
+                    "title",
+                    "original_title",
+                    "year",
+                    "overview",
+                    "poster_url",
+                    "backdrop_url",
+                    "score",
+                    "payload",
+                )
+            }
+            extras = {k: v for k, v in raw.items() if k not in known}
+            cand = MetadataCandidate(
+                external_id=str(known["external_id"] or ""),
+                title=str(known["title"] or ""),
+                original_title=known["original_title"],
+                year=int(known["year"]) if known.get("year") else None,
+                overview=str(known["overview"] or ""),
+                poster_url=known["poster_url"],
+                backdrop_url=known["backdrop_url"],
+                score=float(known["score"] or 0),
+                payload={**(known["payload"] or {}), **extras},
+            )
+        else:
+            return None
+        cand.provider = provider
+        cand.external_id = str(cand.external_id or "")
+        cand.score = score_candidate(query, cand)
+        return cand
+
+    async def search(self, query: MetadataQuery) -> list[MetadataCandidate]:
+        """Ask every applicable provider and return scored candidates (best first)."""
+
+        collected: list[MetadataCandidate] = []
+        for name, impl in self.providers_for(query.kind):
+            try:
+                raw_list = await impl.search(query)
+            except Exception:
+                logger.exception("metadata provider search failed", provider=name, title=query.title)
+                continue
+            for raw in raw_list or []:
+                cand = self._normalize_candidate(name, raw, query)
+                if cand is not None:
+                    collected.append(cand)
+        collected.sort(key=lambda c: c.score, reverse=True)
+        return collected
+
+    @staticmethod
+    def candidate_to_payload(cand: MetadataCandidate) -> dict[str, Any]:
+        return asdict(cand)
+
+    @staticmethod
+    def candidate_from_payload(provider: str, data: dict[str, Any]) -> MetadataCandidate:
+        return MetadataCandidate(
+            provider=str(data.get("provider") or provider),
+            external_id=str(data.get("external_id") or ""),
+            title=str(data.get("title") or ""),
+            original_title=data.get("original_title"),
+            year=int(data["year"]) if data.get("year") else None,
+            overview=str(data.get("overview") or ""),
+            poster_url=data.get("poster_url"),
+            backdrop_url=data.get("backdrop_url"),
+            score=float(data.get("score") or 0),
+            payload=dict(data.get("payload") or {}),
+        )
+
+    # -- enrichment ----------------------------------------------------------------
+
+    async def _build_query(self, session: AsyncSession, item: MediaItem) -> MetadataQuery:
+        files = list(
+            (
+                await session.execute(
+                    select(MediaFile)
+                    .where(MediaFile.item_id == item.id, MediaFile.missing_at.is_(None))
+                    .order_by(MediaFile.added_at)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not files:
+            # Container items (series, seasons, albums…) own no files directly;
+            # providers that read local NFO/artwork need the descendant files' locations.
+            child_ids = select(MediaItem.id).where(
+                or_(MediaItem.parent_id == item.id, MediaItem.series_id == item.id)
+            )
+            files = list(
+                (
+                    await session.execute(
+                        select(MediaFile)
+                        .where(MediaFile.item_id.in_(child_ids), MediaFile.missing_at.is_(None))
+                        .order_by(MediaFile.rel_path)
+                        .limit(80)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        paths: list[str] = []
+        dirs: list[str] = []
+        for file in files:
+            abs_path = str(Path(file.root_path).expanduser() / file.rel_path)
+            paths.append(abs_path)
+            directory = str(Path(abs_path).parent)
+            if directory not in dirs:
+                dirs.append(directory)
+        extra = {**(item.extra or {}), "_files": paths, "_dirs": dirs}
+        return MetadataQuery(
+            title=item.title,
+            kind=item.kind,
+            year=item.year,
+            library_kind=str((item.extra or {}).get("_library_kind", "")),
+            extra=extra,
+        )
+
+    async def enrich(self, session: AsyncSession, item: MediaItem, *, force: bool = False) -> str:
+        """Search providers and apply the best match.
+
+        Returns one of ``applied``, ``needs_review``, ``none`` (no candidates),
+        ``no_provider``.
+        """
+
+        providers = self.providers_for(item.kind)
+        if not providers:
+            item.status = "ready"
+            return "no_provider"
+        query = await self._build_query(session, item)
+        collected: list[MetadataCandidate] = []
+        for name, impl in providers:
+            try:
+                raw_list = await impl.search(query)
+            except Exception:
+                logger.exception("metadata provider search failed", provider=name, item=item.title)
+                continue
+            scored: list[MetadataCandidate] = []
+            for raw in raw_list or []:
+                cand = self._normalize_candidate(name, raw, query)
+                if cand is not None:
+                    scored.append(cand)
+            if not scored:
+                continue
+            scored.sort(key=lambda c: c.score, reverse=True)
+            collected.extend(scored[:5])
+            if scored[0].score >= REVIEW_THRESHOLD:
+                break  # first provider (by priority) with a confident hit wins
+
+        # Replace pending candidates with the fresh results.
+        await session.execute(delete(CandidateRow).where(CandidateRow.item_id == item.id))
+        top = sorted(collected, key=lambda c: c.score, reverse=True)[:8]
+        for cand in top:
+            session.add(
+                CandidateRow(
+                    item_id=item.id,
+                    provider=cand.provider,
+                    external_id=cand.external_id,
+                    score=cand.score,
+                    payload=self.candidate_to_payload(cand),
+                    status="pending",
+                )
+            )
+        if not top:
+            return "none"
+        if top[0].score < REVIEW_THRESHOLD:
+            item.status = "needs_review"
+            item.updated_at = utcnow()
+            return "needs_review"
+        return await self.apply_candidate(session, item, top[0], force=force)
+
+    async def apply_candidate(
+        self, session: AsyncSession, item: MediaItem, candidate: MetadataCandidate, *, force: bool = False
+    ) -> str:
+        impl = self.provider_impl(candidate.provider)
+        if impl is None:
+            logger.warning("no implementation for provider", provider=candidate.provider)
+            return "error"
+        try:
+            result = await impl.fetch(candidate)
+        except Exception:
+            logger.exception("metadata provider fetch failed", provider=candidate.provider, item=item.title)
+            return "error"
+        if result is None:
+            return "none"
+        if not isinstance(result, MetadataResult):
+            logger.warning(
+                "provider returned unexpected result", provider=candidate.provider, type=type(result).__name__
+            )
+            return "error"
+        result.provider = result.provider or candidate.provider
+        result.external_id = result.external_id or candidate.external_id
+        await self.apply_result(session, item, result, force=force)
+
+        # Update review queue statuses.
+        rows = (
+            (await session.execute(select(CandidateRow).where(CandidateRow.item_id == item.id)))
+            .scalars()
+            .all()
+        )
+        for row in rows:
+            if row.provider == candidate.provider and row.external_id == candidate.external_id:
+                row.status = "applied"
+            elif row.status == "pending":
+                row.status = "dismissed"
+        return "applied"
+
+    async def apply_result(
+        self, session: AsyncSession, item: MediaItem, result: MetadataResult, *, force: bool = False
+    ) -> None:
+        locked = set(item.locked or [])
+        is_episode = item.kind.endswith(".episode")
+
+        def editable(field: str) -> bool:
+            return field not in locked
+
+        if result.title and editable("title") and not is_episode:
+            item.title = result.title
+            item.sort_title = to_sort_title(result.title)
+        if result.original_title and editable("original_title"):
+            item.original_title = result.original_title
+        if result.year and editable("year"):
+            item.year = int(result.year)
+        if result.overview and editable("overview"):
+            item.overview = result.overview
+        if result.ratings and editable("ratings"):
+            merged = {
+                **(item.ratings or {}),
+                **{k: float(v) for k, v in result.ratings.items() if v is not None},
+            }
+            item.ratings = merged
+            preferred = next((merged[k] for k in _RATING_PRIORITY if k in merged), None)
+            if preferred is None and merged:
+                preferred = next(iter(merged.values()))
+            if preferred is not None:
+                item.rating_value = float(preferred)
+        if result.genres and editable("genres"):
+            item.genres = list(dict.fromkeys(result.genres))
+        if result.tags and editable("tags"):
+            item.tags = list(dict.fromkeys(result.tags))
+        if result.countries and editable("countries"):
+            item.countries = list(dict.fromkeys(result.countries))
+        if result.premiere_date and editable("premiere_date"):
+            item.premiere_date = result.premiere_date
+            if not item.year and result.premiere_date[:4].isdigit():
+                item.year = int(result.premiere_date[:4])
+        if (
+            result.runtime_ms
+            and editable("duration_ms")
+            and (item.duration_ms == 0 or force)
+            and not is_episode
+        ):
+            item.duration_ms = int(result.runtime_ms)
+        if result.extra:
+            extra = dict(item.extra or {})
+            for key, value in result.extra.items():
+                if key.startswith("_"):
+                    continue
+                extra[key] = value
+            item.extra = extra
+
+        await self._apply_artwork(session, item, result, force=force)
+        if result.cast:
+            await self._replace_credits(session, item, result.cast)
+        if result.provider and result.external_id:
+            await self._upsert_external_id(
+                session, item.id, result.provider, result.external_id, result.title
+            )
+        if result.episodes:
+            await self._apply_episodes(session, item, result.episodes)
+
+        item.status = "ready"
+        item.updated_at = utcnow()
+        await session.flush()
+        await self.ctx.search.index_item(session, item)
+
+    # -- artwork ---------------------------------------------------------------------
+
+    async def _download_image(self, url: str) -> bytes | None:
+        if not url:
+            return None
+        try:
+            async with (
+                httpx.AsyncClient(
+                    timeout=httpx.Timeout(20.0, connect=8.0),
+                    follow_redirects=True,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.0; +https://github.com/ThzxxArt/Solune)"
+                    },
+                ) as client,
+                client.stream("GET", url) as response,
+            ):
+                if response.status_code != 200:
+                    return None
+                content_type = response.headers.get("content-type", "")
+                if content_type and not content_type.startswith("image/"):
+                    return None
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_IMAGE_BYTES:
+                        return None
+                    chunks.append(chunk)
+                return b"".join(chunks)
+        except Exception as exc:
+            logger.warning("image download failed", url=url[:120], error=str(exc))
+            return None
+
+    async def _apply_artwork(
+        self, session: AsyncSession, item: MediaItem, result: MetadataResult, *, force: bool
+    ) -> None:
+        locked = set(item.locked or [])
+        plan = (
+            ("poster", "poster_url", "poster_data"),
+            ("backdrop", "backdrop_url", "backdrop_data"),
+            ("logo", "logo_url", "logo_data"),
+        )
+        for field, url_attr, data_attr in plan:
+            if field in locked:
+                continue
+            data: bytes | None = getattr(result, data_attr)
+            if data is None:
+                url = getattr(result, url_attr)
+                if not url:
+                    continue
+                if field == "poster" and getattr(item, field) and not force:
+                    continue
+                data = await self._download_image(url)
+            if not data:
+                continue
+            try:
+                key = await asyncio.to_thread(self.ctx.images.import_bytes, data)
+            except Exception as exc:
+                logger.warning("invalid artwork data", item=item.title, field=field, error=str(exc))
+                continue
+            setattr(item, field, key)
+
+    async def _upsert_external_id(
+        self, session: AsyncSession, item_id: str, provider: str, external_id: str, title: str
+    ) -> None:
+        row = (
+            await session.execute(
+                select(ExternalId).where(ExternalId.item_id == item_id, ExternalId.provider == provider)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            session.add(
+                ExternalId(
+                    item_id=item_id, provider=provider, external_id=external_id, payload={"title": title}
+                )
+            )
+        else:
+            row.external_id = external_id
+            row.payload = {"title": title}
+        if provider not in {"nfo"}:
+            extra = (
+                await session.execute(select(MediaItem.extra).where(MediaItem.id == item_id))
+            ).scalar_one_or_none()
+            _ = extra  # external ids live in their own table
+
+    async def _replace_credits(
+        self, session: AsyncSession, item: MediaItem, cast: list[dict[str, str]]
+    ) -> None:
+        await session.execute(delete(MediaCredit).where(MediaCredit.item_id == item.id))
+        for index, member in enumerate(cast or []):
+            name = (member.get("name") or "").strip()
+            if not name:
+                continue
+            person = (
+                await session.execute(select(Person).where(Person.name == name).limit(1))
+            ).scalar_one_or_none()
+            if person is None:
+                person = Person(name=name)
+                session.add(person)
+                await session.flush()
+            session.add(
+                MediaCredit(
+                    item_id=item.id,
+                    person_id=person.id,
+                    role=(member.get("role") or "actor").strip() or "actor",
+                    character_=(member.get("character") or "").strip()[:255],
+                    sort_order=index,
+                )
+            )
+
+    async def _apply_episodes(
+        self, session: AsyncSession, series: MediaItem, episodes: list[EpisodeInfo]
+    ) -> None:
+        rows = (
+            (
+                await session.execute(
+                    select(MediaItem).where(
+                        MediaItem.series_id == series.id,
+                        MediaItem.kind == episode_kind(series.kind),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        existing = {(ep.season_number, ep.episode_number): ep for ep in rows}
+        for info in episodes:
+            target = existing.get((info.season_number, info.episode_number))
+            if target is None:
+                continue
+            locked = set(target.locked or [])
+            changed = False
+            if info.title and "title" not in locked:
+                target.title = info.title
+                target.sort_title = to_sort_title(info.title)
+                changed = True
+            if info.overview and "overview" not in locked:
+                target.overview = info.overview
+                changed = True
+            if info.air_date and "air_date" not in locked and "premiere_date" not in locked:
+                target.air_date = info.air_date
+                changed = True
+            if info.still_url and "backdrop" not in locked:
+                data = await self._download_image(info.still_url)
+                if data:
+                    with contextlib.suppress(Exception):
+                        target.backdrop = await asyncio.to_thread(self.ctx.images.import_bytes, data)
+                        changed = True
+            if changed:
+                target.updated_at = utcnow()
+                await session.flush()
+                await self.ctx.search.index_item(session, target)
+
+    # -- review queue ----------------------------------------------------------------
+
+    async def mark_ignored(self, session: AsyncSession, item: MediaItem) -> None:
+        rows = (
+            (await session.execute(select(CandidateRow).where(CandidateRow.item_id == item.id)))
+            .scalars()
+            .all()
+        )
+        for row in rows:
+            if row.status == "pending":
+                row.status = "ignored"
+        item.status = "ready"
+        item.updated_at = utcnow()
+
+    # -- provider cache helpers (used by providers via ctx.kv) --------------------------
+
+    async def cache_get(self, session: AsyncSession, key: str) -> Any | None:
+        row = await session.get(MetadataCache, key)
+        if row is None:
+            return None
+        if row.expires_at is not None and row.expires_at.replace(tzinfo=row.expires_at.tzinfo) <= utcnow():
+            return None
+        return row.payload
+
+    async def cache_set(
+        self, session: AsyncSession, key: str, provider: str, payload: Any, ttl_days: int = 7
+    ) -> None:
+        expires = utcnow() + timedelta(days=ttl_days)
+        row = await session.get(MetadataCache, key[:250])
+        if row is None:
+            session.add(MetadataCache(key=key[:250], provider=provider, payload=payload, expires_at=expires))
+        else:
+            row.payload = payload
+            row.expires_at = expires

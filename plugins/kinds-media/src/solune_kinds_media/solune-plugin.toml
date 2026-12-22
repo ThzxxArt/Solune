@@ -1,0 +1,45 @@
+[plugin]
+id = "kinds.media"
+name = "影音相册 · 音乐 / 图片"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["capability"]
+description = "定义音乐（专辑 → 曲目）与图片（相册 → 照片）两种媒体类型。音乐自动读取 ID3 标签，图片自动生成多尺寸缩略图。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🎵"
+homepage = "https://github.com/ThzxxArt/Solune"
+
+[[capabilities]]
+point = "media.kind"
+name = "music"
+priority = 60
+
+[capabilities.meta]
+kind = "music"
+library_kind = "music"
+label = "音乐"
+label_en = "Music"
+icon = "music"
+structure = "album"
+extensions = ["mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "wma", "ape", "alac"]
+accent = "#8B6CFF"
+sort_default = "recent"
+description = "专辑、歌手与曲目，带歌词与底部常驻播放器。"
+
+[[capabilities]]
+point = "media.kind"
+name = "photo"
+priority = 60
+
+[capabilities.meta]
+kind = "photo"
+library_kind = "photo"
+label = "图片"
+label_en = "Photos"
+icon = "image"
+structure = "photo_album"
+extensions = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "heic", "heif", "avif"]
+accent = "#3ECFB2"
+sort_default = "recent"
+description = "按文件夹成册的照片墙，支持 HEIC 与多尺寸灯箱浏览。"

@@ -1,0 +1,802 @@
+"""Plugin runtime: discovery, declarative capabilities, permissions and lifecycle."""
+
+from __future__ import annotations
+
+import contextlib
+import inspect
+import re
+from dataclasses import dataclass, field
+from importlib import metadata as importlib_metadata
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
+
+import httpx
+import structlog
+from sqlalchemy import select, text
+
+from solune_plugin_sdk import (
+    ENTRYPOINT_GROUP,
+    DeclarativePlugin,
+    ManifestError,
+    Plugin,
+    PluginContext,
+    Registration,
+    is_api_compatible,
+    load_manifest,
+    manifest_permissions,
+)
+
+from ..events import EventBus
+from ..jobs import TaskRegistry
+from ..models import KvCache, PluginConfig, PluginRecord, as_utc, utcnow
+
+if TYPE_CHECKING:
+    from ..context import AppContext
+
+logger = structlog.get_logger("solune.plugins")
+
+_TABLE_REF = re.compile(
+    r"(?i)\b(from|join|into|update|table(?:\s+if\s+(?:not\s+)?exists)?|on|exists)\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?"
+)
+_SQL_WORDS = {
+    "select",
+    "values",
+    "set",
+    "where",
+    "conflict",
+    "duplicate",
+    "primary",
+    "foreign",
+    "unique",
+    "check",
+    "constraint",
+    "delete",
+    "insert",
+    "update",
+    "table",
+    "as",
+    "if",
+    "not",
+    "exists",
+}
+
+
+# --------------------------------------------------------------------------- #
+# Plugin-facing helper services (permission-gated)
+# --------------------------------------------------------------------------- #
+
+
+class PluginDB:
+    """Namespace-scoped SQL access for one plugin.
+
+    SQL written by a plugin uses the ``{p}`` placeholder for its table prefix, e.g.
+    ``CREATE TABLE IF NOT EXISTS {p}notes (...)``. The prefix is ``px_<plugin>__``.
+    Any statement that references a table outside the plugin namespace is rejected.
+    """
+
+    def __init__(self, plugin_id: str, sessionmaker: Any) -> None:
+        safe = re.sub(r"[^a-z0-9]", "_", plugin_id.lower())
+        self.plugin_id = plugin_id
+        self.prefix = f"px_{safe}__"
+        self._sessionmaker = sessionmaker
+
+    def _prepare(self, sql: str) -> str:
+        prepared = sql.replace("{p}", self.prefix)
+        for match in _TABLE_REF.finditer(prepared):
+            name = match.group(2).lower()
+            if name in _SQL_WORDS:
+                continue
+            if not name.startswith(self.prefix):
+                raise PermissionError(
+                    f"plugin {self.plugin_id!r} may only touch tables prefixed with {self.prefix!r}"
+                )
+        return prepared
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> int:
+        prepared = self._prepare(sql)
+        async with self._sessionmaker() as session:
+            result = await session.execute(text(prepared), params or {})
+            await session.commit()
+            return int(result.rowcount or 0)
+
+    async def executescript(self, sql: str) -> None:
+        for statement in [part.strip() for part in sql.split(";")]:
+            if statement:
+                await self.execute(statement)
+
+    async def fetch_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        prepared = self._prepare(sql)
+        async with self._sessionmaker() as session:
+            result = await session.execute(text(prepared), params or {})
+            return [dict(row) for row in result.mappings().all()]
+
+    async def fetch_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        rows = await self.fetch_all(sql, params)
+        return rows[0] if rows else None
+
+
+class GuardedHttp:
+    """Outbound HTTP client restricted to the domains declared in ``[permissions].net.outbound``."""
+
+    def __init__(self, plugin_id: str, allowed_hosts: list[str] | tuple[str, ...] | str | None) -> None:
+        self.plugin_id = plugin_id
+        if isinstance(allowed_hosts, str):
+            allowed_hosts = [allowed_hosts]
+        self._allowed = [str(h).strip().lower() for h in (allowed_hosts or [])]
+        self._client = httpx.AsyncClient(
+            timeout=httpx.Timeout(15.0, connect=8.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Solune/0.1.0 (+https://github.com/ThzxxArt/Solune)"},
+        )
+
+    def is_allowed(self, url: str) -> bool:
+        host = (urlparse(str(url)).hostname or "").lower().rstrip(".")
+        for pattern in self._allowed:
+            if pattern == "*":
+                return True
+            if pattern.startswith("*."):
+                if host == pattern[2:] or host.endswith(pattern[1:]):
+                    return True
+            elif host == pattern:
+                return True
+        return False
+
+    def _guard(self, url: str) -> None:
+        if not self.is_allowed(url):
+            host = urlparse(str(url)).hostname or str(url)
+            raise PermissionError(
+                f"plugin {self.plugin_id!r} is not permitted to access {host!r} "
+                "(declare it under [permissions].net.outbound)"
+            )
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        self._guard(url)
+        return await self._client.request(method, url, **kwargs)
+
+    async def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await self.request("GET", url, **kwargs)
+
+    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await self.request("POST", url, **kwargs)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+
+class PluginKV:
+    """Small key/value cache namespaced per plugin and stored in ``kv_cache``."""
+
+    def __init__(self, plugin_id: str, sessionmaker: Any) -> None:
+        self.plugin_id = plugin_id
+        self._sessionmaker = sessionmaker
+
+    def _key(self, key: str) -> str:
+        return f"{self.plugin_id}:{key}"[:250]
+
+    async def get(self, key: str, default: Any = None) -> Any:
+        async with self._sessionmaker() as session:
+            row = await session.get(KvCache, self._key(key))
+            if row is None:
+                return default
+            if row.expires_at is not None and as_utc(row.expires_at) <= utcnow():
+                return default
+            value = row.value
+            return value.get("v", default) if isinstance(value, dict) and "v" in value else default
+
+    async def set(self, key: str, value: Any, ttl_seconds: int | None = None) -> None:
+        from datetime import timedelta
+
+        expires = utcnow() + timedelta(seconds=ttl_seconds) if ttl_seconds else None
+        async with self._sessionmaker() as session:
+            existing = await session.get(KvCache, self._key(key))
+            if existing is None:
+                session.add(
+                    KvCache(
+                        key=self._key(key),
+                        plugin_id=self.plugin_id,
+                        value={"v": value},
+                        expires_at=expires,
+                    )
+                )
+            else:
+                existing.value = {"v": value}
+                existing.expires_at = expires
+            await session.commit()
+
+
+# --------------------------------------------------------------------------- #
+# Runtime state
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class DiscoveredPlugin:
+    manifest: dict[str, Any]
+    source: str
+    entry: str | None
+    path: str | None
+    obj: Plugin | None
+    error: str | None = None
+
+
+@dataclass
+class PluginState:
+    record: PluginRecord
+    manifest: dict[str, Any]
+    plugin: Plugin | None
+    source: str = "builtin"
+    ui_dir: Path | None = None
+    ctx: PluginContext | None = None
+    http: GuardedHttp | None = None
+    status: str = "disabled"
+    error: str | None = None
+    routes: list[Any] = field(default_factory=list)
+
+
+def _module_dir(obj: Any) -> Path | None:
+    module = inspect.getmodule(obj.__class__)
+    file = getattr(module, "__file__", None)
+    return Path(file).resolve().parent if file else None
+
+
+class PluginRuntime:
+    """Loads plugins, enforces permissions, and manages their lifecycle."""
+
+    def __init__(self, ctx: AppContext) -> None:
+        self.ctx = ctx
+        self.registry = ctx.registry
+        self.events: EventBus = ctx.events
+        self.tasks: TaskRegistry = ctx.jobs.tasks
+        self._discovered: dict[str, DiscoveredPlugin] = {}
+        self._states: dict[str, PluginState] = {}
+        self._app: Any = None
+
+    # -- discovery -------------------------------------------------------------
+
+    def discover(self) -> dict[str, DiscoveredPlugin]:
+        found: dict[str, DiscoveredPlugin] = {}
+
+        for ep in importlib_metadata.entry_points(group=ENTRYPOINT_GROUP):
+            fallback_id = ep.name.replace("-", ".")
+            try:
+                obj = ep.load()
+            except Exception as exc:  # broken install / missing optional dependency
+                logger.exception("failed to import plugin entry point", entry_point=ep.name)
+                found[fallback_id] = DiscoveredPlugin(
+                    manifest={
+                        "plugin": {
+                            "id": fallback_id,
+                            "name": ep.name,
+                            "version": "0.0.0",
+                            "solune_api": "*",
+                        }
+                    },
+                    source="builtin",
+                    entry=ep.name,
+                    path=None,
+                    obj=None,
+                    error=f"import failed: {type(exc).__name__}: {exc}",
+                )
+                continue
+            if not isinstance(obj, Plugin):
+                logger.error("entry point is not a Plugin instance", entry_point=ep.name)
+                continue
+            try:
+                manifest = getattr(obj, "manifest", None)
+                manifest_path = getattr(obj, "manifest_path", None) or getattr(
+                    obj.__class__, "manifest_path", None
+                )
+                if not manifest:
+                    if manifest_path is None:
+                        raise ManifestError("plugin has neither manifest nor manifest_path")
+                    manifest = load_manifest(manifest_path)
+                obj.manifest = manifest
+                pid = manifest["plugin"]["id"]
+                # Declarative plugins resolve resources relative to their manifest file;
+                # code plugins relative to their Python module.
+                if isinstance(obj, DeclarativePlugin) and manifest_path is not None:
+                    module_dir = Path(manifest_path).resolve().parent
+                else:
+                    module_dir = _module_dir(obj)
+                    if module_dir is None and manifest_path is not None:
+                        module_dir = Path(manifest_path).resolve().parent
+            except Exception as exc:
+                logger.exception("invalid plugin manifest", entry_point=ep.name)
+                found[fallback_id] = DiscoveredPlugin(
+                    manifest={
+                        "plugin": {
+                            "id": fallback_id,
+                            "name": ep.name,
+                            "version": "0.0.0",
+                            "solune_api": "*",
+                        }
+                    },
+                    source="builtin",
+                    entry=ep.name,
+                    path=None,
+                    obj=None,
+                    error=f"invalid manifest: {exc}",
+                )
+                continue
+            if pid in found:
+                logger.warning("duplicate plugin id, keeping the first", plugin_id=pid)
+                continue
+            found[pid] = DiscoveredPlugin(
+                manifest=manifest,
+                source="builtin",
+                entry=ep.name,
+                path=str(module_dir) if module_dir else None,
+                obj=obj,
+            )
+
+        # Drop-in declarative plugins in <data_dir>/plugins/<folder>/solune-plugin.toml
+        plugins_dir = self.ctx.settings.plugins_dir
+        if plugins_dir.exists():
+            for manifest_path in sorted(plugins_dir.glob("*/solune-plugin.toml")):
+                try:
+                    manifest = load_manifest(manifest_path)
+                except Exception as exc:
+                    logger.warning("invalid drop-in plugin manifest", path=str(manifest_path), error=str(exc))
+                    continue
+                pid = manifest["plugin"]["id"]
+                if pid in found:
+                    logger.warning("drop-in plugin shadows existing id; skipping", plugin_id=pid)
+                    continue
+                found[pid] = DiscoveredPlugin(
+                    manifest=manifest,
+                    source="data-dir",
+                    entry=None,
+                    path=str(manifest_path.parent),
+                    obj=DeclarativePlugin(manifest_path),
+                )
+
+        self._discovered = found
+        return found
+
+    # -- startup / shutdown ------------------------------------------------------
+
+    async def start_all(self, app: Any) -> None:
+        self._app = app
+        found = self.discover()
+        async with self.ctx.sessionmaker() as session:
+            existing = {rec.id: rec for rec in (await session.execute(select(PluginRecord))).scalars().all()}
+            for pid, discovered in found.items():
+                meta = discovered.manifest["plugin"]
+                perms = manifest_permissions(discovered.manifest)
+                record = existing.get(pid)
+                if record is None:
+                    record = PluginRecord(
+                        id=pid,
+                        version=str(meta.get("version", "0.0.0")),
+                        enabled=(discovered.source == "builtin" and discovered.error is None),
+                        manifest=discovered.manifest,
+                        permissions=perms,
+                        source=discovered.source,
+                        path=discovered.path,
+                        status="discovered",
+                    )
+                    session.add(record)
+                else:
+                    record.version = str(meta.get("version", "0.0.0"))
+                    record.manifest = discovered.manifest
+                    record.permissions = perms
+                    record.source = discovered.source
+                    record.path = discovered.path
+                self._states[pid] = PluginState(
+                    record=record,
+                    manifest=discovered.manifest,
+                    plugin=discovered.obj,
+                    source=discovered.source,
+                    ui_dir=Path(discovered.path) if discovered.path else None,
+                )
+            await session.commit()
+
+        for state in self._topo_order():
+            pid = state.record.id
+            discovered = found[pid]
+            if not state.record.enabled:
+                state.status = "disabled"
+                continue
+            if discovered.error:
+                state.status = "error"
+                state.error = discovered.error
+                await self._set_status(pid, "error", discovered.error)
+                continue
+            if not is_api_compatible(state.manifest):
+                msg = (
+                    f"plugin requires solune_api {state.manifest['plugin'].get('solune_api')!r}, "
+                    "which is incompatible with this kernel"
+                )
+                state.status = "error"
+                state.error = msg
+                await self._set_status(pid, "error", msg)
+                continue
+            await self._start_plugin(state)
+
+        # Drop DB records for entry-point plugins that disappeared.
+        async with self.ctx.sessionmaker() as session:
+            for pid, record in existing.items():
+                if pid not in found:
+                    await session.delete(record)
+            await session.commit()
+
+    async def stop_all(self) -> None:
+        for state in self._states.values():
+            if state.status == "running" and state.plugin is not None:
+                try:
+                    await state.plugin.on_disable()
+                except Exception:
+                    logger.exception("plugin on_disable failed", plugin=state.record.id)
+            self._teardown(state)
+
+    # -- enable / disable / config ----------------------------------------------
+
+    async def enable(self, plugin_id: str) -> PluginState:
+        state = self._states.get(plugin_id)
+        if state is None:
+            raise KeyError(plugin_id)
+        if state.status == "running":
+            return state
+        async with self.ctx.sessionmaker() as session:
+            record = await session.get(PluginRecord, plugin_id)
+            if record is None:
+                raise KeyError(plugin_id)
+            record.enabled = True
+            await session.commit()
+        state.record.enabled = True
+        if plugin_id in self._discovered:
+            state.plugin = self._discovered[plugin_id].obj
+        await self._start_plugin(state)
+        return state
+
+    async def disable(self, plugin_id: str) -> PluginState:
+        state = self._states.get(plugin_id)
+        if state is None:
+            raise KeyError(plugin_id)
+        if state.status == "running" and state.plugin is not None:
+            try:
+                await state.plugin.on_disable()
+            except Exception:
+                logger.exception("plugin on_disable failed", plugin=plugin_id)
+        self._teardown(state)
+        async with self.ctx.sessionmaker() as session:
+            record = await session.get(PluginRecord, plugin_id)
+            if record is not None:
+                record.enabled = False
+                record.status = "disabled"
+                await session.commit()
+        state.record.enabled = False
+        state.status = "disabled"
+        state.error = None
+        return state
+
+    async def restart(self, plugin_id: str) -> PluginState:
+        state = self._states.get(plugin_id)
+        if state is None:
+            raise KeyError(plugin_id)
+        was_running = state.status == "running"
+        if was_running:
+            if state.plugin is not None:
+                try:
+                    await state.plugin.on_disable()
+                except Exception:
+                    logger.exception("plugin on_disable failed", plugin=plugin_id)
+            self._teardown(state)
+            await self._start_plugin(state)
+        return state
+
+    async def update_config(self, plugin_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        state = self._states.get(plugin_id)
+        if state is None:
+            raise KeyError(plugin_id)
+        async with self.ctx.sessionmaker() as session:
+            row = await session.get(PluginConfig, plugin_id)
+            if row is None:
+                session.add(PluginConfig(plugin_id=plugin_id, config=config))
+            else:
+                row.config = config
+                row.updated_at = utcnow()
+            await session.commit()
+        if state.status == "running":
+            await self.restart(plugin_id)
+        return await self.get_config(plugin_id)
+
+    async def get_config(self, plugin_id: str) -> dict[str, Any]:
+        state = self._states.get(plugin_id)
+        defaults = dict(state.manifest.get("config") or {}) if state else {}
+        async with self.ctx.sessionmaker() as session:
+            row = await session.get(PluginConfig, plugin_id)
+            stored = dict(row.config) if row and isinstance(row.config, dict) else {}
+        return {**defaults, **stored}
+
+    async def reload(self) -> list[PluginState]:
+        """Re-scan plugin sources. Newly found plugins are added disabled and need enabling."""
+
+        found = self.discover()
+        async with self.ctx.sessionmaker() as session:
+            existing = {rec.id: rec for rec in (await session.execute(select(PluginRecord))).scalars().all()}
+            for pid, discovered in found.items():
+                if pid in self._states:
+                    continue
+                record = existing.get(pid)
+                if record is None:
+                    record = PluginRecord(
+                        id=pid,
+                        version=str(discovered.manifest["plugin"].get("version", "0.0.0")),
+                        enabled=False,
+                        manifest=discovered.manifest,
+                        permissions=manifest_permissions(discovered.manifest),
+                        source=discovered.source,
+                        path=discovered.path,
+                        status="disabled",
+                    )
+                    session.add(record)
+                self._states[pid] = PluginState(
+                    record=record,
+                    manifest=discovered.manifest,
+                    plugin=discovered.obj,
+                    source=discovered.source,
+                    ui_dir=Path(discovered.path) if discovered.path else None,
+                    status="disabled",
+                )
+            await session.commit()
+        return list(self._states.values())
+
+    # -- introspection ------------------------------------------------------------
+
+    @property
+    def states(self) -> dict[str, PluginState]:
+        return self._states
+
+    async def list_plugins(self) -> list[dict[str, Any]]:
+        async with self.ctx.sessionmaker() as session:
+            configs = {
+                row.plugin_id: row.config
+                for row in (await session.execute(select(PluginConfig))).scalars().all()
+            }
+        out: list[dict[str, Any]] = []
+        for state in self._states.values():
+            pid = state.record.id
+            meta = state.manifest.get("plugin", {})
+            out.append(
+                {
+                    "id": pid,
+                    "name": meta.get("name", pid),
+                    "version": str(meta.get("version", "0.0.0")),
+                    "description": meta.get("description", ""),
+                    "icon": meta.get("icon", "🧩"),
+                    "type": meta.get("type", ["capability"]),
+                    "authors": meta.get("authors", []),
+                    "license": meta.get("license", ""),
+                    "homepage": meta.get("homepage"),
+                    "soluneApi": meta.get("solune_api", "*"),
+                    "source": state.source,
+                    "enabled": bool(state.record.enabled),
+                    "status": state.status,
+                    "error": state.error or state.record.error,
+                    "permissions": state.record.permissions or {},
+                    "capabilities": [
+                        {
+                            "point": cap.get("point"),
+                            "name": cap.get("name"),
+                            "priority": cap.get("priority", 50),
+                        }
+                        for cap in state.manifest.get("capabilities", [])
+                    ],
+                    "config": configs.get(pid, {}),
+                    "configSchema": state.manifest.get("config_schema") or {},
+                    "hasUi": bool((state.manifest.get("ui") or {}).get("entry")),
+                }
+            )
+        out.sort(key=lambda p: (not p["enabled"], p["name"]))
+        return out
+
+    def ui_plugins(self) -> dict[str, Any]:
+        plugins: list[dict[str, Any]] = []
+        themes: list[dict[str, Any]] = []
+        for state in self._states.values():
+            if state.status != "running":
+                continue
+            manifest = state.manifest
+            ui = manifest.get("ui") or {}
+            if ui.get("entry") and state.ui_dir is not None:
+                slots = [
+                    {
+                        "slot": (cap.get("meta") or {}).get("slot"),
+                        "label": (cap.get("meta") or {}).get("label", ""),
+                        "order": (cap.get("meta") or {}).get("order", 50),
+                    }
+                    for cap in manifest.get("capabilities", [])
+                    if cap.get("point") == "ui.slot"
+                ]
+                plugins.append(
+                    {
+                        "id": state.record.id,
+                        "name": manifest["plugin"].get("name", state.record.id),
+                        "version": state.record.version,
+                        "entry": f"/api/v1/plugins/{state.record.id}/ui/{ui['entry'].lstrip('/')}",
+                        "styles": [
+                            f"/api/v1/plugins/{state.record.id}/ui/{style.lstrip('/')}"
+                            for style in (ui.get("styles") or [])
+                        ],
+                        "slots": slots,
+                    }
+                )
+            for record in self.registry.list("theme"):
+                meta = record.meta if isinstance(record.meta, dict) else {}
+                themes.append(
+                    {
+                        "id": record.name,
+                        "pluginId": record.plugin_id,
+                        "label": meta.get("label", record.name),
+                        "description": meta.get("description", ""),
+                        "tokens": meta.get("tokens", {}),
+                    }
+                )
+        return {"plugins": plugins, "themes": themes}
+
+    # -- internals ----------------------------------------------------------------
+
+    def _topo_order(self) -> list[PluginState]:
+        ordered: list[PluginState] = []
+        done: set[str] = set()
+        visiting: set[str] = set()
+
+        def visit(pid: str) -> None:
+            if pid in done or pid in visiting:
+                return
+            visiting.add(pid)
+            state = self._states.get(pid)
+            if state is not None:
+                for dep in state.manifest.get("plugin", {}).get("depends_on") or []:
+                    visit(str(dep))
+                ordered.append(state)
+            visiting.discard(pid)
+            done.add(pid)
+
+        for pid in list(self._states):
+            visit(pid)
+        return ordered
+
+    async def _start_plugin(self, state: PluginState) -> None:
+        pid = state.record.id
+        manifest = state.manifest
+        if self._states_dependency_error(state):
+            msg = self._states_dependency_error(state) or ""
+            state.status = "error"
+            state.error = msg
+            await self._set_status(pid, "error", msg)
+            return
+        config = await self.get_config(pid)
+        perms = manifest_permissions(manifest)
+        http = GuardedHttp(pid, perms.get("net.outbound"))
+        state.http = http
+        ctx = PluginContext(
+            plugin_id=pid,
+            manifest=manifest,
+            config=config,
+            logger=structlog.get_logger("solune.plugin").bind(plugin=pid),
+            registry=self.registry,
+            events=self.events,
+            tasks=self.tasks,
+            db=PluginDB(pid, self.ctx.sessionmaker),
+            http=http,
+            kv=PluginKV(pid, self.ctx.sessionmaker),
+        )
+        state.ctx = ctx
+        try:
+            for cap in manifest.get("capabilities", []):
+                point = str(cap["point"])
+                name = str(cap.get("name") or point.rsplit(".", 1)[-1])
+                priority = int(cap.get("priority", 50))
+                meta = dict(cap.get("meta") or {})
+                self.registry.add(
+                    Registration(
+                        point=point,
+                        name=name,
+                        impl=meta,
+                        meta=meta,
+                        plugin_id=pid,
+                        priority=priority,
+                    )
+                )
+            if state.plugin is not None:
+                await state.plugin.setup(ctx)
+            self._mount_routers(state)
+            if state.plugin is not None:
+                await state.plugin.on_enable()
+            state.status = "running"
+            state.error = None
+            await self._set_status(pid, "running", None)
+            logger.info("plugin started", plugin=pid, version=state.record.version)
+        except Exception as exc:
+            logger.exception("plugin failed to start", plugin=pid)
+            self.registry.remove_plugin(pid)
+            self.events.unsubscribe_plugin(pid)
+            self.tasks.unregister_plugin(pid)
+            self._unmount_routers(state)
+            await http.aclose()
+            state.http = None
+            state.status = "error"
+            state.error = f"{type(exc).__name__}: {exc}"
+            await self._set_status(pid, "error", state.error)
+
+    def _states_dependency_error(self, state: PluginState) -> str | None:
+        for dep in state.manifest.get("plugin", {}).get("depends_on") or []:
+            dep_state = self._states.get(str(dep))
+            if dep_state is None:
+                return f"missing dependency: {dep}"
+            if dep_state.status != "running":
+                return f"dependency {dep} is not running"
+        return None
+
+    def _teardown(self, state: PluginState) -> None:
+        pid = state.record.id
+        self.registry.remove_plugin(pid)
+        self.events.unsubscribe_plugin(pid)
+        self.tasks.unregister_plugin(pid)
+        self._unmount_routers(state)
+        if state.http is not None:
+            try:
+                import asyncio
+
+                asyncio.get_running_loop().create_task(state.http.aclose())
+            except RuntimeError:  # pragma: no cover
+                pass
+            state.http = None
+
+    def _mount_routers(self, state: PluginState) -> None:
+        if self._app is None or state.ctx is None:
+            return
+        pid = state.record.id
+        for router, prefix in state.ctx.routers:
+            before = list(self._app.router.routes)
+            self._app.include_router(
+                router,
+                prefix=f"/api/v1/plugins/{pid}{prefix}",
+                tags=["plugins"],
+            )
+            added = [route for route in self._app.router.routes if route not in before]
+            # Keep API + plugin routers ahead of the SPA catch-all routes (named "spa:*").
+            spa_index = next(
+                (
+                    index
+                    for index, route in enumerate(self._app.router.routes)
+                    if str(getattr(route, "name", "")).startswith("spa:")
+                ),
+                None,
+            )
+            if spa_index is not None:
+                for route in added:
+                    try:
+                        self._app.router.routes.remove(route)
+                    except ValueError:
+                        continue
+                    self._app.router.routes.insert(spa_index, route)
+                    spa_index += 1
+            state.routes.extend(added)
+        if state.routes:
+            self._app.openapi_schema = None
+
+    def _unmount_routers(self, state: PluginState) -> None:
+        if self._app is None or not state.routes:
+            state.routes.clear()
+            return
+        for route in state.routes:
+            with contextlib.suppress(ValueError):
+                self._app.router.routes.remove(route)
+        state.routes.clear()
+        self._app.openapi_schema = None
+
+    async def _set_status(self, plugin_id: str, status: str, error: str | None) -> None:
+        state = self._states.get(plugin_id)
+        async with self.ctx.sessionmaker() as session:
+            record = await session.get(PluginRecord, plugin_id)
+            if record is not None:
+                record.status = status
+                record.error = error
+                await session.commit()
+                if state is not None:
+                    state.record.status = status
+                    state.record.error = error

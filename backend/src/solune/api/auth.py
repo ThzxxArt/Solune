@@ -1,0 +1,311 @@
+"""Authentication, current-user endpoints and personal API keys."""
+
+from __future__ import annotations
+
+import re
+from datetime import timedelta
+from typing import Any
+
+from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import __version__
+from ..context import AppContext
+from ..models import ApiKey, AuditLog, RefreshToken, User, as_utc, utcnow
+from ..security import (
+    create_access_token,
+    hash_password,
+    hash_token,
+    new_api_key,
+    new_refresh_token,
+    verify_password,
+)
+from ..serializers import user_public
+from .deps import CtxDep, CurrentUser, DbDep, RawToken, api_error
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+COOKIE_NAME = "solune_refresh"
+
+
+class SetupRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(min_length=8, max_length=128)
+    displayName: str | None = Field(default=None, max_length=64)
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+    deviceName: str = ""
+
+
+class RefreshRequest(BaseModel):
+    refreshToken: str | None = None
+
+
+class UpdateMeRequest(BaseModel):
+    displayName: str | None = Field(default=None, max_length=64)
+    preferences: dict[str, Any] | None = None
+
+
+class ChangePasswordRequest(BaseModel):
+    currentPassword: str
+    newPassword: str = Field(min_length=8, max_length=128)
+
+
+class ApiKeyRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+async def _issue_tokens(
+    ctx: AppContext,
+    db: AsyncSession,
+    user: User,
+    request: Request,
+    response: Response,
+    device_name: str = "",
+) -> dict[str, Any]:
+    access = create_access_token(ctx.secret, user.id, user.role, ctx.settings.access_token_minutes)
+    raw_refresh, refresh_hash = new_refresh_token()
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=refresh_hash,
+            device_name=(device_name or "")[:120],
+            expires_at=utcnow() + timedelta(days=ctx.settings.refresh_token_days),
+        )
+    )
+    await db.commit()
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(
+        COOKIE_NAME,
+        raw_refresh,
+        max_age=ctx.settings.refresh_token_days * 86400,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        path="/api/v1/auth",
+    )
+    return {
+        "accessToken": access,
+        "refreshToken": raw_refresh,
+        "tokenType": "bearer",
+        "expiresIn": ctx.settings.access_token_minutes * 60,
+        "user": user_public(user),
+    }
+
+
+@router.get("/status")
+async def auth_status(ctx: CtxDep, db: DbDep) -> dict[str, Any]:
+    user_count = int((await db.execute(select(func.count()).select_from(User))).scalar_one())
+    return {
+        "setupRequired": user_count == 0,
+        "allowRegistration": ctx.settings.allow_registration,
+        "siteName": ctx.settings.site_name,
+        "version": __version__,
+    }
+
+
+@router.post("/setup")
+async def initial_setup(
+    body: SetupRequest, request: Request, response: Response, ctx: CtxDep, db: DbDep
+) -> dict[str, Any]:
+    user_count = int((await db.execute(select(func.count()).select_from(User))).scalar_one())
+    if user_count > 0:
+        raise api_error(409, "already_initialized", "系统已初始化，请直接登录")
+    username = body.username.strip()
+    if not _USERNAME_RE.match(username):
+        raise api_error(422, "invalid_username", "用户名需为 3–32 位字母、数字、下划线、点或短横线")
+    user = User(
+        username=username,
+        display_name=(body.displayName or username).strip()[:64] or username,
+        password_hash=hash_password(body.password),
+        role="admin",
+        preferences={},
+    )
+    db.add(user)
+    await db.flush()
+    db.add(
+        AuditLog(
+            actor_id=user.id,
+            action="auth.setup",
+            target=user.username,
+            ip=request.client.host if request.client else None,
+        )
+    )
+    await db.commit()
+    await db.refresh(user)
+    return await _issue_tokens(ctx, db, user, request, response, "setup")
+
+
+@router.post("/login")
+async def login(
+    body: LoginRequest, request: Request, response: Response, ctx: CtxDep, db: DbDep
+) -> dict[str, Any]:
+    user = (
+        (await db.execute(select(User).where(func.lower(User.username) == body.username.strip().lower())))
+        .scalars()
+        .first()
+    )
+    if user is None or not verify_password(user.password_hash, body.password):
+        db.add(
+            AuditLog(
+                action="auth.login_failed",
+                target=body.username[:64],
+                ip=request.client.host if request.client else None,
+            )
+        )
+        await db.commit()
+        raise api_error(401, "invalid_credentials", "用户名或密码不正确")
+    if user.disabled:
+        raise api_error(403, "account_disabled", "该账号已被禁用")
+    user.last_login_at = utcnow()
+    db.add(
+        AuditLog(
+            actor_id=user.id,
+            action="auth.login",
+            target=user.username,
+            ip=request.client.host if request.client else None,
+        )
+    )
+    return await _issue_tokens(ctx, db, user, request, response, body.deviceName)
+
+
+@router.post("/refresh")
+async def refresh(
+    request: Request,
+    response: Response,
+    ctx: CtxDep,
+    db: DbDep,
+    body: RefreshRequest | None = None,
+) -> dict[str, Any]:
+    raw = (body.refreshToken if body else None) or request.cookies.get(COOKIE_NAME)
+    if not raw:
+        raise api_error(401, "unauthorized", "缺少刷新令牌")
+    row = (
+        (await db.execute(select(RefreshToken).where(RefreshToken.token_hash == hash_token(raw))))
+        .scalars()
+        .first()
+    )
+    if row is None or row.revoked or as_utc(row.expires_at) <= utcnow():  # type: ignore[operator]
+        raise api_error(401, "invalid_refresh_token", "登录已过期，请重新登录")
+    user = await db.get(User, row.user_id)
+    if user is None or user.disabled:
+        raise api_error(401, "invalid_refresh_token", "账号不可用")
+    row.revoked = True
+    await db.flush()
+    return await _issue_tokens(ctx, db, user, request, response, row.device_name)
+
+
+@router.post("/logout")
+async def logout(
+    request: Request, response: Response, ctx: CtxDep, db: DbDep, body: RefreshRequest | None = None
+) -> dict[str, Any]:
+    raw = (body.refreshToken if body else None) or request.cookies.get(COOKIE_NAME)
+    if raw:
+        row = (
+            (await db.execute(select(RefreshToken).where(RefreshToken.token_hash == hash_token(raw))))
+            .scalars()
+            .first()
+        )
+        if row is not None:
+            row.revoked = True
+            await db.commit()
+    response.delete_cookie(COOKIE_NAME, path="/api/v1/auth")
+    return {"ok": True}
+
+
+@router.get("/me")
+async def get_me(user: CurrentUser, ctx: CtxDep) -> dict[str, Any]:
+    return {
+        "user": user_public(user),
+        "permissions": {"isAdmin": user.role == "admin"},
+        "server": {"siteName": ctx.settings.site_name, "version": __version__},
+    }
+
+
+@router.patch("/me")
+async def update_me(body: UpdateMeRequest, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    if body.displayName is not None and body.displayName.strip():
+        user.display_name = body.displayName.strip()[:64]
+    if body.preferences is not None:
+        merged = dict(user.preferences or {})
+        merged.update(body.preferences)
+        user.preferences = merged
+    await db.commit()
+    await db.refresh(user)
+    return {"user": user_public(user)}
+
+
+@router.post("/me/password")
+async def change_password(
+    body: ChangePasswordRequest,
+    request: Request,
+    response: Response,
+    user: CurrentUser,
+    ctx: CtxDep,
+    db: DbDep,
+) -> dict[str, Any]:
+    if not verify_password(user.password_hash, body.currentPassword):
+        raise api_error(400, "invalid_password", "当前密码不正确")
+    user.password_hash = hash_password(body.newPassword)
+    await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
+    await db.commit()
+    return await _issue_tokens(ctx, db, user, request, response, "password-change")
+
+
+# -- personal API keys ----------------------------------------------------------
+
+
+@router.get("/me/api-keys")
+async def list_api_keys(user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    rows = (
+        (await db.execute(select(ApiKey).where(ApiKey.user_id == user.id).order_by(ApiKey.created_at.desc())))
+        .scalars()
+        .all()
+    )
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "name": row.name,
+                "prefix": row.prefix,
+                "createdAt": row.created_at.isoformat() if row.created_at else None,
+                "lastUsedAt": row.last_used_at.isoformat() if row.last_used_at else None,
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.post("/me/api-keys")
+async def create_api_key(body: ApiKeyRequest, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    raw, prefix, key_hash = new_api_key()
+    row = ApiKey(user_id=user.id, name=body.name.strip()[:120], prefix=prefix, key_hash=key_hash)
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {
+        "id": row.id,
+        "name": row.name,
+        "prefix": prefix,
+        "key": raw,
+        "createdAt": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+@router.delete("/me/api-keys/{key_id}")
+async def delete_api_key(key_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    row = await db.get(ApiKey, key_id)
+    if row is None or row.user_id != user.id:
+        raise api_error(404, "not_found", "API 密钥不存在")
+    await db.execute(delete(ApiKey).where(ApiKey.id == key_id))
+    await db.commit()
+    return {"ok": True}
+
+
+_ = RawToken  # re-exported convenience for routers

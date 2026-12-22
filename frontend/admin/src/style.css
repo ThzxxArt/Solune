@@ -1,0 +1,150 @@
+/* Admin console base — shares the "日月拾光" design tokens with the user web app. */
+@import '../../tokens/tokens.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+body {
+  min-height: 100dvh;
+  background:
+    radial-gradient(60% 50% at 0% 0%, rgba(246, 182, 75, 0.1), transparent 60%),
+    radial-gradient(55% 50% at 100% 10%, rgba(91, 140, 255, 0.12), transparent 62%),
+    var(--sol-bg);
+  color: var(--sol-text);
+  font-family: var(--sol-font);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+button {
+  font: inherit;
+}
+code {
+  font-family: var(--sol-font-mono);
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #ffd98f;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+::selection {
+  background: rgba(246, 182, 75, 0.35);
+}
+
+/* Layout helpers shared by admin views */
+.admin-page {
+  display: grid;
+  gap: 20px;
+  animation: admin-fade 0.4s var(--sol-ease-out) both;
+}
+@keyframes admin-fade {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+}
+.page-head h1 {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  line-height: 1.25;
+  background: linear-gradient(120deg, #fff 20%, #ffe6b8 72%, #f6b64b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.page-head p {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--sol-text-2);
+}
+.page-head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.panel {
+  border-radius: 18px;
+  padding: 18px 20px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--sol-border);
+}
+.panel__title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  font-size: 15px;
+  font-weight: 700;
+}
+.panel__title small {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sol-text-3);
+}
+.muted {
+  color: var(--sol-text-3);
+}
+.mono {
+  font-family: var(--sol-font-mono);
+  font-size: 12px;
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+@media (max-width: 1100px) {
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+.dot {
+  opacity: 0.5;
+}
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}

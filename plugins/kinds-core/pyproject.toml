@@ -1,0 +1,17 @@
+[project]
+name = "solune-plugin-kinds-core"
+version = "0.1.0"
+description = "Core media kinds for Solune: movies and TV series (declarative capability plugin)"
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = ["solune-plugin-sdk"]
+
+[project.entry-points."solune.plugins"]
+kinds-core = "solune_kinds_core:plugin"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solune_kinds_core"]

@@ -1,0 +1,21 @@
+[plugin]
+id = "recommend.similar"
+name = "相似推荐打分器"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+entry = "solune_recommend_similar:plugin"
+description = "通过 recommend.similar 扩展点替换内核默认的相似推荐打分逻辑：综合类型、标签、年份、合集与评分，为详情页「相似推荐」排序。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🧭"
+homepage = "https://github.com/ThzxxArt/Solune"
+
+[[capabilities]]
+point = "recommend.similar"
+name = "weighted"
+priority = 60
+
+[capabilities.meta]
+label = "加权相似度"
+description = "类型重合 ×2、标签重合 ×1、年份相近加分、同合集加分、评分轻微加权"

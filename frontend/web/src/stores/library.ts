@@ -1,0 +1,68 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import { api } from '@/lib/api'
+import { applyThemeTokens, loadUiPlugins, pluginUi } from '@/lib/plugins'
+import type { KindInfo, Library, ThemeInfo } from '@/lib/types'
+
+export const useLibraryStore = defineStore('library', () => {
+  const libraries = ref<Library[]>([])
+  const kinds = ref<KindInfo[]>([])
+  const loaded = ref(false)
+  const themes = ref<ThemeInfo[]>([])
+
+  async function load(force = false) {
+    if (loaded.value && !force) return
+    const data = await api('/libraries')
+    libraries.value = data.items
+    kinds.value = data.kinds
+    loaded.value = true
+  }
+
+  async function loadPlugins() {
+    await loadUiPlugins()
+    themes.value = pluginUi.manifest.themes || []
+    applyThemeTokens()
+  }
+
+  function reset() {
+    loaded.value = false
+    libraries.value = []
+    kinds.value = []
+  }
+
+  const byKind = computed<Record<string, Library>>(() => {
+    const map: Record<string, Library> = {}
+    for (const lib of libraries.value) map[lib.kind] = lib
+    return map
+  })
+
+  /** Navigation entries ordered by the kind registry (the plugin-defined order). */
+  const navItems = computed(() => {
+    const order = kinds.value.length ? kinds.value : libraries.value.map((lib) => lib.kindInfo).filter(Boolean)
+    const items: { kind: KindInfo; library: Library | undefined }[] = []
+    const seen = new Set<string>()
+    for (const kind of order as KindInfo[]) {
+      const library = byKind.value[kind.libraryKind] || byKind.value[kind.kind]
+      if (seen.has(kind.kind)) continue
+      seen.add(kind.kind)
+      items.push({ kind, library })
+    }
+    return items
+  })
+
+  function kindInfoFor(kind?: string | null): KindInfo | null {
+    if (!kind) return null
+    const top = kind.replace(/\.(episode|season|track|image)$/, '')
+    return kinds.value.find((k) => k.kind === top || k.libraryKind === top) || null
+  }
+
+  function libraryForKind(kind?: string | null): Library | undefined {
+    if (!kind) return undefined
+    const top = kind.replace(/\.(episode|season|track|image)$/, '')
+    return byKind.value[top]
+  }
+
+  return { libraries, kinds, loaded, themes, byKind, navItems, load, loadPlugins, reset, kindInfoFor, libraryForKind }
+})
+
+export type LibraryStore = ReturnType<typeof useLibraryStore>

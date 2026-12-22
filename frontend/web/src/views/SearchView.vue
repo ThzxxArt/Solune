@@ -1,0 +1,342 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Loader2, Search, SearchX } from 'lucide-vue-next'
+import PosterCard from '@/components/PosterCard.vue'
+import { api, errorMessage } from '@/lib/api'
+import { KIND_LABEL_FALLBACK, topKind } from '@/lib/media'
+import type { Item } from '@/lib/types'
+
+const route = useRoute()
+const router = useRouter()
+
+const input = ref('')
+const items = ref<Item[]>([])
+const loading = ref(false)
+const searched = ref(false)
+const error = ref('')
+const kindFilter = ref('all')
+
+const SUGGESTIONS = ['让子弹飞', 'rzdf', '漫长的季节', 'qyn', '千与千寻', '夜航']
+
+watch(
+  () => route.query.q,
+  () => {
+    input.value = typeof route.query.q === 'string' ? route.query.q : ''
+    kindFilter.value = 'all'
+    void runSearch()
+  },
+  { immediate: true },
+)
+
+async function runSearch() {
+  const q = (typeof route.query.q === 'string' ? route.query.q : '').trim()
+  if (!q) {
+    items.value = []
+    searched.value = false
+    return
+  }
+  loading.value = true
+  error.value = ''
+  try {
+    const res = await api('/search', { query: { q, limit: 80 } })
+    items.value = res.items || []
+  } catch (e) {
+    error.value = errorMessage(e)
+    items.value = []
+  } finally {
+    loading.value = false
+    searched.value = true
+  }
+}
+
+function submit(value?: string) {
+  const q = (value ?? input.value).trim()
+  if (!q) return
+  input.value = q
+  router.push({ path: '/search', query: { q } })
+}
+
+const presentKinds = computed(() => {
+  const set = new Set<string>()
+  for (const item of items.value) set.add(topKind(item.kind))
+  return ['all', ...Array.from(set)]
+})
+const visible = computed(() =>
+  kindFilter.value === 'all' ? items.value : items.value.filter((item) => topKind(item.kind) === kindFilter.value),
+)
+const queryText = computed(() => (typeof route.query.q === 'string' ? route.query.q.trim() : ''))
+
+function labelFor(kind: string): string {
+  return kind === 'all' ? '全部' : KIND_LABEL_FALLBACK[kind] || kind
+}
+function aspectFor(item: Item): 'poster' | 'square' | 'video' | 'tall' {
+  const kind = topKind(item.kind)
+  if (kind === 'music') return 'square'
+  if (kind === 'short_video') return 'tall'
+  if (kind === 'photo') return 'video'
+  return 'poster'
+}
+</script>
+
+<template>
+  <div class="container search-page">
+    <header class="search-head">
+      <p class="search-head__eyebrow"><Search :size="14" /> 全域搜索</p>
+      <h1 class="search-head__title">
+        <template v-if="queryText">“<span class="text-gradient">{{ queryText }}</span>” 的搜索结果</template>
+        <template v-else>搜索拾光里的每一束光</template>
+      </h1>
+      <form class="search-box glass" @submit.prevent="submit()">
+        <Search :size="19" class="search-box__icon" />
+        <input v-model="input" type="search" placeholder="片名、演员、导演、类型，或拼音首字母（如 rzdf）" autocomplete="off" spellcheck="false" aria-label="搜索关键词" />
+        <button class="btn btn-primary btn-sm" type="submit" :disabled="loading">
+          <Loader2 v-if="loading" :size="15" class="spin" />
+          搜索
+        </button>
+      </form>
+    </header>
+
+    <template v-if="!queryText">
+      <div class="search-suggest">
+        <p class="search-suggest__label">试试这些</p>
+        <div class="search-suggest__chips">
+          <button v-for="item in SUGGESTIONS" :key="item" class="chip" type="button" @click="submit(item)">{{ item }}</button>
+        </div>
+        <div class="search-suggest__tips glass">
+          <p><strong>拼音首字母</strong>：<code>rzdf</code> → 《让子弹飞》，<code>mcdjj</code> → 《漫长的季节》</p>
+          <p><strong>繁体也能搜</strong>：输入《讓子彈飛》会自动转换为简体匹配</p>
+          <p><strong>搜得更深</strong>：标题、别名、演员、导演、类型标签与简介都在索引里</p>
+        </div>
+      </div>
+    </template>
+
+    <template v-else>
+      <div v-if="presentKinds.length > 1" class="search-filters">
+        <button
+          v-for="kind in presentKinds"
+          :key="kind"
+          class="chip"
+          :class="{ 'is-active': kindFilter === kind }"
+          type="button"
+          @click="kindFilter = kind"
+        >
+          {{ labelFor(kind) }}
+        </button>
+      </div>
+
+      <div v-if="loading" class="search-grid">
+        <div v-for="i in 10" :key="i" class="search-skeleton">
+          <div class="skeleton search-skeleton__art"></div>
+          <div class="skeleton search-skeleton__line"></div>
+        </div>
+      </div>
+
+      <div v-else-if="error" class="search-empty glass">
+        <h3>搜索出错了</h3>
+        <p>{{ error }}</p>
+        <button class="btn btn-primary btn-sm" type="button" @click="runSearch">重试</button>
+      </div>
+
+      <div v-else-if="searched && !visible.length" class="search-empty glass">
+        <span class="search-empty__icon"><SearchX :size="26" /></span>
+        <h3>没有找到与“{{ queryText }}”相关的作品</h3>
+        <p>检查一下输入，或者换个更短的关键词。还可以去管理侧为媒体库开启 TMDB / 豆瓣刮削，补充更多别名。</p>
+        <button class="btn btn-ghost btn-sm" type="button" @click="submit('让子弹飞')">搜索示例：让子弹飞</button>
+      </div>
+
+      <template v-else-if="visible.length">
+        <p class="search-count">找到 <strong>{{ visible.length }}</strong> 个结果</p>
+        <div class="search-grid">
+          <PosterCard
+            v-for="(item, index) in visible"
+            :key="item.id"
+            :item="item"
+            :library-kind="topKind(item.kind)"
+            :aspect="aspectFor(item)"
+            :eager="index < 8"
+          />
+        </div>
+      </template>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.search-page {
+  padding-top: 22px;
+  padding-bottom: 40px;
+}
+.search-head__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: var(--sol-gold);
+  text-transform: uppercase;
+}
+.search-head__title {
+  margin-top: 10px;
+  font-size: clamp(24px, 2.8vw, 38px);
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: 0.005em;
+  overflow-wrap: anywhere;
+}
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 760px;
+  margin-top: 22px;
+  padding: 8px 8px 8px 18px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.search-box__icon {
+  color: var(--sol-gold);
+  flex-shrink: 0;
+}
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  background: transparent;
+  border: 0;
+  outline: none;
+  font-size: 15px;
+  color: var(--sol-text);
+}
+.search-box input::placeholder {
+  color: var(--sol-text-3);
+}
+.search-box input::-webkit-search-cancel-button {
+  display: none;
+}
+.search-box .btn {
+  height: 40px;
+  padding: 0 22px;
+}
+.search-suggest {
+  margin-top: 34px;
+}
+.search-suggest__label {
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  color: var(--sol-text-3);
+  margin-bottom: 10px;
+}
+.search-suggest__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.search-suggest__tips {
+  margin-top: 24px;
+  max-width: 760px;
+  padding: 18px 22px;
+  border-radius: 18px;
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--sol-text-2);
+}
+.search-suggest__tips strong {
+  color: var(--sol-text);
+  font-weight: 600;
+  margin-right: 6px;
+}
+.search-suggest__tips code {
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-family: var(--sol-font-mono);
+  font-size: 12px;
+  color: var(--sol-gold-soft);
+  background: rgba(246, 182, 75, 0.12);
+}
+.search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 24px;
+}
+.search-count {
+  margin-top: 22px;
+  font-size: 13px;
+  color: var(--sol-text-3);
+}
+.search-count strong {
+  color: var(--sol-text);
+  font-weight: 600;
+}
+.search-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 26px 18px;
+  margin-top: 18px;
+}
+.search-grid :deep(.pcard) {
+  width: 100% !important;
+}
+.search-skeleton__art {
+  aspect-ratio: 2 / 3;
+  border-radius: 16px;
+}
+.search-skeleton__line {
+  height: 14px;
+  width: 70%;
+  margin-top: 12px;
+  border-radius: 6px;
+}
+.search-empty {
+  margin-top: 30px;
+  padding: 50px 24px;
+  border-radius: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+.search-empty__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 20px;
+  color: var(--sol-gold);
+  background: rgba(246, 182, 75, 0.1);
+  border: 1px solid rgba(246, 182, 75, 0.2);
+  margin-bottom: 6px;
+}
+.search-empty h3 {
+  font-size: 18px;
+}
+.search-empty p {
+  max-width: 520px;
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--sol-text-2);
+  margin-bottom: 8px;
+}
+.spin {
+  animation: sol-spin 1s linear infinite;
+}
+@media (max-width: 640px) {
+  .search-grid {
+    grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+    gap: 20px 12px;
+  }
+  .search-box {
+    padding-left: 14px;
+    border-radius: 16px;
+  }
+  .search-box input {
+    font-size: 14px;
+  }
+}
+</style>

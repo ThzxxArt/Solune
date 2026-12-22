@@ -1,0 +1,46 @@
+[plugin]
+id = "metadata.tmdb"
+name = "TMDB 刮削源"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+entry = "solune_metadata_tmdb:plugin"
+description = "通过 TMDB 获取中文标题、简介、海报、背景、演职员与分集标题。需要在插件配置中填写你自己的 API Key 或 Read Access Token。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🌍"
+homepage = "https://github.com/ThzxxArt/Solune"
+
+[permissions]
+"net.outbound" = ["api.themoviedb.org"]
+"library.write" = ["metadata", "episodes"]
+
+[[capabilities]]
+point = "metadata.provider"
+name = "tmdb"
+priority = 80
+
+[capabilities.meta]
+kinds = ["movie", "series", "variety", "short_drama"]
+languages = ["zh-CN", "zh-TW", "en-US", "*"]
+
+[config]
+language = "zh-CN"
+api_key = ""
+access_token = ""
+
+[config_schema.api_key]
+label = "TMDB API Key（v3）"
+type = "password"
+placeholder = "填写后启用 TMDB 刮削"
+
+[config_schema.access_token]
+label = "TMDB Read Access Token（v4，可选）"
+type = "password"
+placeholder = "与 API Key 二选一"
+
+[config_schema.language]
+label = "元数据语言"
+type = "text"
+placeholder = "zh-CN"
+default = "zh-CN"

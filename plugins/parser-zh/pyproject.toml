@@ -1,0 +1,17 @@
+[project]
+name = "solune-plugin-parser-zh"
+version = "0.1.0"
+description = "Rules for parsing Chinese media filenames (fansub releases, CN dramas, variety, short dramas, movies)"
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = ["solune-plugin-sdk"]
+
+[project.entry-points."solune.plugins"]
+parser-zh = "solune_parser_zh:plugin"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solune_parser_zh"]

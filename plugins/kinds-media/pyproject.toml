@@ -1,0 +1,17 @@
+[project]
+name = "solune-plugin-kinds-media"
+version = "0.1.0"
+description = "Music & photo media kinds for Solune (declarative capability plugin)"
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = ["solune-plugin-sdk"]
+
+[project.entry-points."solune.plugins"]
+kinds-media = "solune_kinds_media:plugin"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solune_kinds_media"]

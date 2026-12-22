@@ -1,0 +1,73 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import { api, refreshSession, tokenStore } from '@/lib/api'
+import type { User } from '@/lib/types'
+
+export const useAuthStore = defineStore('auth', () => {
+  const user = ref<User | null>(null)
+  const ready = ref(false)
+  const isAdmin = computed(() => user.value?.role === 'admin')
+
+  function apply(payload: { accessToken: string; user: User }) {
+    tokenStore.set(payload.accessToken)
+    user.value = payload.user
+  }
+
+  async function bootstrap() {
+    if (ready.value) return
+    try {
+      if (tokenStore.get()) {
+        try {
+          const me = await api('/auth/me')
+          user.value = me.user
+        } catch {
+          tokenStore.clear()
+        }
+      }
+      if (!user.value) {
+        const data = await refreshSession()
+        if (data?.user) user.value = data.user
+      }
+    } finally {
+      ready.value = true
+    }
+  }
+
+  async function login(username: string, password: string) {
+    const data = await api('/auth/login', {
+      method: 'POST',
+      body: { username, password, deviceName: 'Web' },
+      auth: false,
+    })
+    apply(data)
+    return data.user as User
+  }
+
+  async function setup(username: string, password: string, displayName?: string) {
+    const data = await api('/auth/setup', {
+      method: 'POST',
+      body: { username, password, displayName },
+      auth: false,
+    })
+    apply(data)
+    return data.user as User
+  }
+
+  async function updateProfile(payload: { displayName?: string; preferences?: Record<string, any> }) {
+    const data = await api('/auth/me', { method: 'PATCH', body: payload })
+    user.value = data.user
+    return data.user as User
+  }
+
+  async function logout() {
+    try {
+      await api('/auth/logout', { method: 'POST', body: {} })
+    } catch {
+      /* ignore */
+    }
+    tokenStore.clear()
+    user.value = null
+  }
+
+  return { user, ready, isAdmin, bootstrap, login, setup, updateProfile, logout }
+})

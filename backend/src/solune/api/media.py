@@ -1,0 +1,178 @@
+"""Media delivery endpoints: images, photos, direct streams, HLS and subtitles."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import re
+from pathlib import Path
+
+from fastapi import APIRouter, Request
+from fastapi.responses import FileResponse, PlainTextResponse, Response
+
+from ..images import VALID_SIZES
+from ..models import MediaFile, MediaItem, MediaStream, PlaybackSession
+from ..playback import file_stream_response
+from ..storage import safe_join
+from ..subtitles import subtitle_to_vtt_file
+from .deps import CtxDep, CurrentUser, DbDep, api_error
+
+router = APIRouter(prefix="/media", tags=["media"])
+
+_IMAGE_KEY_RE = re.compile(r"^[a-f0-9]{16,64}$")
+_HLS_FILE_RE = re.compile(r"^(index\.m3u8|init\.mp4|seg_\d+\.m4s)$")
+_IMMUTABLE = {"Cache-Control": "private, max-age=31536000, immutable"}
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+@router.get("/images/{key}")
+async def get_image(key: str, user: CurrentUser, ctx: CtxDep, size: str = "md") -> Response:
+    if not _IMAGE_KEY_RE.fullmatch(key) or size not in VALID_SIZES:
+        raise api_error(404, "image_not_found", "图片不存在")
+    path = await asyncio.to_thread(ctx.images.ensure_variant, key, size)
+    if path is None or not path.is_file():
+        raise api_error(404, "image_not_found", "图片不存在")
+    return FileResponse(path, media_type="image/jpeg", headers=_IMMUTABLE)
+
+
+@router.get("/photos/{file_id}")
+async def get_photo(
+    file_id: str, request: Request, user: CurrentUser, ctx: CtxDep, db: DbDep, size: str = "md"
+) -> Response:
+    if size not in VALID_SIZES:
+        raise api_error(404, "image_not_found", "图片不存在")
+    file = await db.get(MediaFile, file_id)
+    if file is None:
+        raise api_error(404, "image_not_found", "图片不存在")
+    item = await db.get(MediaItem, file.item_id)
+    if item is None or not (item.kind or "").endswith(".image"):
+        raise api_error(404, "image_not_found", "图片不存在")
+    source = Path(file.root_path).expanduser() / file.rel_path
+    if not source.is_file():
+        raise api_error(404, "file_missing", "图片文件不存在")
+    if size == "orig":
+        return file_stream_response(request, source)
+    variant = await asyncio.to_thread(ctx.images.photo_variant, file.id, source, size)
+    if variant is None or not variant.is_file():
+        raise api_error(404, "image_not_found", "图片处理失败")
+    return FileResponse(variant, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.get("/files/{file_id}/stream")
+async def stream_file(file_id: str, request: Request, user: CurrentUser, ctx: CtxDep, db: DbDep) -> Response:
+    file = await db.get(MediaFile, file_id)
+    if file is None or file.missing_at is not None:
+        raise api_error(404, "file_not_found", "媒体文件不存在")
+    source = Path(file.root_path).expanduser() / file.rel_path
+    if not source.is_file():
+        raise api_error(404, "file_missing", "媒体文件不存在，可能已被移动或删除")
+    _ = ctx
+    return file_stream_response(request, source)
+
+
+@router.get("/hls/{session_id}/{token}/{file_path:path}")
+async def get_hls_file(session_id: str, token: str, file_path: str, ctx: CtxDep, db: DbDep) -> Response:
+    if not _HLS_FILE_RE.fullmatch(file_path):
+        raise api_error(404, "not_found", "文件不存在")
+    playback = await db.get(PlaybackSession, session_id)
+    if (
+        playback is None
+        or playback.status != "active"
+        or not playback.hls_dir
+        or not hmac.compare_digest(playback.token, token)
+    ):
+        raise api_error(404, "session_not_found", "播放会话不存在或已结束")
+    base_dir = (ctx.settings.transcodes_dir / session_id).resolve()
+    try:
+        target = safe_join(base_dir, file_path)
+    except ValueError:
+        raise api_error(404, "not_found", "文件不存在") from None
+    if not target.is_file():
+        raise api_error(404, "not_ready", "分片尚未生成")
+    ctx.transcode.touch(session_id)
+    if file_path.endswith(".m3u8"):
+        return FileResponse(target, media_type="application/vnd.apple.mpegurl", headers=_NO_STORE)
+    return FileResponse(target, media_type="video/mp4", headers=_NO_STORE)
+
+
+def _lang_from_name(name: str) -> str:
+    low = name.lower()
+    if any(k in low for k in ("zh-hant", "cht", ".tc", "繁", "zh-tw")):
+        return "zh-Hant"
+    if any(k in low for k in ("zh-hans", "chs", ".sc", "简", "zh-cn", "chi")):
+        return "zh-Hans"
+    return ""
+
+
+async def _extract_embedded_subtitle(
+    ctx: CtxDep, source: Path, stream_idx: int, cache_path: Path
+) -> str | None:
+    if cache_path.is_file():
+        return cache_path.read_text(encoding="utf-8")
+
+    async def _read(fh) -> bytes:
+        return await fh.read()
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ctx.settings.ffmpeg,
+            "-v",
+            "error",
+            "-nostdin",
+            "-i",
+            str(source),
+            "-map",
+            f"0:{stream_idx}",
+            "-f",
+            "webvtt",
+            "-",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL,
+        )
+    except (FileNotFoundError, OSError):
+        return None
+    try:
+        out, _err = await asyncio.wait_for(proc.communicate(), timeout=25)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        return None
+    if proc.returncode != 0 or not out:
+        return None
+    text = out.decode("utf-8", errors="replace")
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(text, encoding="utf-8")
+    return text
+
+
+@router.get("/subtitles/{stream_id}")
+async def get_subtitle(stream_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep) -> Response:
+    stream = await db.get(MediaStream, stream_id)
+    if stream is None or stream.kind != "subtitle":
+        raise api_error(404, "not_found", "字幕不存在")
+    file = await db.get(MediaFile, stream.file_id)
+    if file is None:
+        raise api_error(404, "not_found", "字幕不存在")
+    if stream.is_external and stream.path:
+        path = Path(stream.path)
+        if not path.is_file():
+            path = Path(file.root_path).expanduser() / stream.path
+        if not path.is_file():
+            raise api_error(404, "subtitle_missing", "外挂字幕文件不存在")
+        text = await asyncio.to_thread(subtitle_to_vtt_file, path, stream.format or "")
+        return PlainTextResponse(
+            text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "private, max-age=86400"}
+        )
+    source = Path(file.root_path).expanduser() / file.rel_path
+    if not source.is_file():
+        raise api_error(404, "subtitle_missing", "媒体文件不存在，无法提取内封字幕")
+    cache_path = ctx.settings.cache_dir / "subtitles" / f"{file.id}_{stream.idx}_{int(file.mtime or 0)}.vtt"
+    text = await _extract_embedded_subtitle(ctx, source, stream.idx, cache_path)
+    if not text:
+        raise api_error(500, "subtitle_extract_failed", "内封字幕提取失败（可能是图形字幕）")
+    return PlainTextResponse(
+        text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "private, max-age=86400"}
+    )

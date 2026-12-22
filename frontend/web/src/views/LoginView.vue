@@ -1,0 +1,508 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ArrowRight, Clapperboard, Eye, EyeOff, Globe2, Loader2, Puzzle, Sparkles, Zap } from 'lucide-vue-next'
+import AuroraBg from '@/components/AuroraBg.vue'
+import { api, errorMessage } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth'
+import { useLibraryStore } from '@/stores/library'
+import { useUiStore } from '@/stores/ui'
+
+const auth = useAuthStore()
+const libraryStore = useLibraryStore()
+const ui = useUiStore()
+const route = useRoute()
+const router = useRouter()
+
+const checking = ref(true)
+const setupRequired = ref(false)
+const version = ref('0.1.0')
+const siteName = ref('拾光')
+const submitting = ref(false)
+const error = ref('')
+const showPassword = ref(false)
+
+const form = reactive({ username: '', displayName: '', password: '', confirm: '' })
+
+const FEATURES = [
+  { icon: Puzzle, title: '一切皆插件', text: '媒体类型、刮削源、转码档位与首页模块，全部可以插拔扩展。' },
+  { icon: Globe2, title: '为中文而生', text: '豆瓣与 TMDB 中文元数据、拼音首字母搜索、繁简互通、ASS 字幕。' },
+  { icon: Zap, title: '可解释的播放', text: '直链优先，必要时自动重封装或实时转码，并告诉你每一步的原因。' },
+  { icon: Clapperboard, title: '七种媒体，一个家', text: '电影、剧集、综艺、短剧、短视频、音乐与图片，统一收藏与续播。' },
+]
+
+onMounted(async () => {
+  try {
+    const status = await api('/auth/status', { auth: false })
+    setupRequired.value = !!status.setupRequired
+    version.value = status.version || '0.1.0'
+    siteName.value = status.siteName || '拾光'
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    checking.value = false
+  }
+})
+
+const heading = computed(() => (setupRequired.value ? '欢迎回家，先创建一个管理员' : '欢迎回来'))
+
+async function submit() {
+  error.value = ''
+  const username = form.username.trim()
+  if (!username || !form.password) {
+    error.value = '请填写用户名和密码'
+    return
+  }
+  if (setupRequired.value) {
+    if (form.password.length < 8) {
+      error.value = '密码至少需要 8 位'
+      return
+    }
+    if (form.password !== form.confirm) {
+      error.value = '两次输入的密码不一致'
+      return
+    }
+  }
+  submitting.value = true
+  try {
+    if (setupRequired.value) {
+      await auth.setup(username, form.password, form.displayName.trim() || username)
+      ui.toast('初始化完成，欢迎来到拾光', 'success')
+    } else {
+      await auth.login(username, form.password)
+      ui.toast('登录成功', 'success')
+    }
+    libraryStore.reset()
+    const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') ? route.query.redirect : '/'
+    await router.push(redirect)
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    submitting.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="login">
+    <AuroraBg />
+    <div class="login__glow login__glow--gold"></div>
+    <div class="login__glow login__glow--blue"></div>
+
+    <div class="login__wrap">
+      <section class="showcase">
+        <div class="showcase__brand">
+          <img src="/branding/logo-mark.svg" alt="Solune" class="showcase__mark" />
+          <span class="showcase__name">Solune</span>
+          <span class="showcase__cn">拾光</span>
+        </div>
+        <h1 class="showcase__slogan">
+          把<span class="text-gradient">光影与旋律</span>，<br />收进一个家。
+        </h1>
+        <p class="showcase__sub">Sol + Lune · 拾取时光 · 面向中文用户的现代化自托管媒体中心</p>
+
+        <ul class="showcase__features">
+          <li v-for="feature in FEATURES" :key="feature.title">
+            <span class="showcase__ficon"><component :is="feature.icon" :size="18" /></span>
+            <div>
+              <strong>{{ feature.title }}</strong>
+              <p>{{ feature.text }}</p>
+            </div>
+          </li>
+        </ul>
+
+        <div class="showcase__foot">
+          <span>v{{ version }}</span>
+          <span class="dot">·</span>
+          <span>MIT 开源</span>
+          <span class="dot">·</span>
+          <span>github.com/ThzxxArt/Solune</span>
+        </div>
+      </section>
+
+      <section class="panel glass">
+        <div class="panel__head">
+          <span class="panel__badge"><Sparkles :size="13" /> {{ setupRequired ? '初次设置' : '登录' }}</span>
+          <h2>{{ heading }}</h2>
+          <p v-if="setupRequired">创建第一个管理员账号，之后可以在管理后台添加媒体库、用户与插件。</p>
+          <p v-else>登录你的 {{ siteName }}，继续上次的故事。</p>
+        </div>
+
+        <div v-if="checking" class="panel__checking">
+          <Loader2 :size="20" class="spin" />
+          <span>正在连接 Solune 服务…</span>
+        </div>
+
+        <form v-else class="form" @submit.prevent="submit">
+          <label v-if="setupRequired" class="field">
+            <span>昵称</span>
+            <input v-model="form.displayName" type="text" placeholder="怎么称呼你（可选）" maxlength="64" autocomplete="nickname" />
+          </label>
+
+          <label class="field">
+            <span>用户名</span>
+            <input
+              v-model="form.username"
+              type="text"
+              placeholder="3–32 位字母、数字、下划线"
+              maxlength="32"
+              autocomplete="username"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+          </label>
+
+          <label class="field">
+            <span>密码</span>
+            <div class="field__password">
+              <input
+                v-model="form.password"
+                :type="showPassword ? 'text' : 'password'"
+                :placeholder="setupRequired ? '至少 8 位，请妥善保管' : '输入密码'"
+                maxlength="128"
+                :autocomplete="setupRequired ? 'new-password' : 'current-password'"
+              />
+              <button type="button" class="field__eye" :aria-label="showPassword ? '隐藏密码' : '显示密码'" @click="showPassword = !showPassword">
+                <EyeOff v-if="showPassword" :size="17" />
+                <Eye v-else :size="17" />
+              </button>
+            </div>
+          </label>
+
+          <label v-if="setupRequired" class="field">
+            <span>确认密码</span>
+            <input v-model="form.confirm" :type="showPassword ? 'text' : 'password'" placeholder="再输入一次密码" maxlength="128" autocomplete="new-password" />
+          </label>
+
+          <transition name="fade">
+            <p v-if="error" class="form__error" role="alert">{{ error }}</p>
+          </transition>
+
+          <button class="btn btn-primary form__submit" type="submit" :disabled="submitting || checking">
+            <Loader2 v-if="submitting" :size="18" class="spin" />
+            <span>{{ setupRequired ? '创建管理员并进入拾光' : '进入拾光' }}</span>
+            <ArrowRight v-if="!submitting" :size="18" />
+          </button>
+
+          <p class="form__hint">
+            <template v-if="setupRequired">所有数据都保存在你自己的服务器上，不会上传到任何第三方。</template>
+            <template v-else>忘记了密码？可在服务器上运行 <code>solune create-admin --username 你的用户名</code> 重置。</template>
+          </p>
+        </form>
+      </section>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.login {
+  position: relative;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(20px, 4vw, 56px) 18px;
+  overflow: hidden;
+}
+.login__glow {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(120px);
+  pointer-events: none;
+  z-index: -1;
+}
+.login__glow--gold {
+  width: 520px;
+  height: 520px;
+  left: -160px;
+  top: -120px;
+  background: rgba(246, 182, 75, 0.22);
+}
+.login__glow--blue {
+  width: 560px;
+  height: 560px;
+  right: -180px;
+  bottom: -200px;
+  background: rgba(91, 140, 255, 0.24);
+}
+.login__wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 440px);
+  align-items: center;
+  gap: clamp(32px, 5vw, 88px);
+  width: 100%;
+  max-width: 1180px;
+}
+
+/* Showcase */
+.showcase__brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.showcase__mark {
+  width: 64px;
+  height: 64px;
+  border-radius: 19px;
+  box-shadow: 0 18px 44px -14px rgba(246, 182, 75, 0.65);
+}
+.showcase__name {
+  font-family: var(--sol-font-display);
+  font-size: clamp(34px, 3.6vw, 46px);
+  font-weight: 800;
+  letter-spacing: 0.005em;
+  background: linear-gradient(135deg, #fff 8%, #ffe7b8 58%, #f6b64b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.showcase__cn {
+  margin-left: 2px;
+  padding-top: 8px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: var(--sol-gold);
+}
+.showcase__slogan {
+  margin-top: clamp(22px, 3vw, 40px);
+  font-size: clamp(34px, 4.4vw, 60px);
+  font-weight: 800;
+  line-height: 1.16;
+  letter-spacing: -0.005em;
+  text-shadow: 0 16px 50px rgba(0, 0, 0, 0.4);
+}
+.showcase__sub {
+  margin-top: 18px;
+  font-size: clamp(13.5px, 1.1vw, 15.5px);
+  letter-spacing: 0.06em;
+  color: var(--sol-text-2);
+}
+.showcase__features {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 22px;
+  margin-top: clamp(24px, 3.4vw, 44px);
+}
+.showcase__features li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.showcase__ficon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  color: var(--sol-gold-soft);
+  background: rgba(246, 182, 75, 0.1);
+  border: 1px solid rgba(246, 182, 75, 0.2);
+}
+.showcase__features strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+.showcase__features p {
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--sol-text-3);
+}
+.showcase__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: clamp(24px, 3.4vw, 44px);
+  font-size: 12px;
+  color: var(--sol-text-3);
+  letter-spacing: 0.03em;
+}
+.dot {
+  opacity: 0.6;
+}
+
+/* Panel */
+.panel {
+  padding: clamp(24px, 3vw, 38px);
+  border-radius: 28px;
+  background: linear-gradient(180deg, rgba(22, 26, 46, 0.82), rgba(11, 13, 24, 0.86));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 44px 100px -40px rgba(0, 0, 0, 0.95);
+}
+.panel__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--sol-gold-soft);
+  background: rgba(246, 182, 75, 0.1);
+  border: 1px solid rgba(246, 182, 75, 0.22);
+}
+.panel__head h2 {
+  margin-top: 16px;
+  font-size: clamp(22px, 2vw, 27px);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.panel__head p {
+  margin-top: 8px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--sol-text-2);
+}
+.panel__checking {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 36px 0 20px;
+  color: var(--sol-text-2);
+  font-size: 13.5px;
+}
+.form {
+  display: grid;
+  gap: 16px;
+  margin-top: 24px;
+}
+.field {
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--sol-text-2);
+}
+.field input {
+  width: 100%;
+  height: 46px;
+  padding: 0 14px;
+  border-radius: 13px;
+  font-size: 14.5px;
+  color: var(--sol-text);
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--sol-border);
+  outline: none;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s,
+    background 0.2s;
+}
+.field input::placeholder {
+  color: var(--sol-text-3);
+}
+.field input:focus {
+  border-color: rgba(246, 182, 75, 0.65);
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: 0 0 0 4px rgba(246, 182, 75, 0.12);
+}
+.field__password {
+  position: relative;
+}
+.field__password input {
+  padding-right: 46px;
+}
+.field__eye {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: var(--sol-text-3);
+  transition:
+    color 0.2s,
+    background 0.2s;
+}
+.field__eye:hover {
+  color: var(--sol-text);
+  background: var(--sol-surface-2);
+}
+.form__error {
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  color: #ffb3b3;
+  background: rgba(242, 109, 109, 0.12);
+  border: 1px solid rgba(242, 109, 109, 0.28);
+}
+.form__submit {
+  width: 100%;
+  height: 46px;
+  margin-top: 4px;
+  font-size: 15px;
+}
+.form__hint {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--sol-text-3);
+  text-align: center;
+}
+.form__hint code {
+  font-family: var(--sol-font-mono);
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--sol-surface);
+  color: var(--sol-text-2);
+}
+.spin {
+  animation: sol-spin 1s linear infinite;
+}
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+@media (max-width: 960px) {
+  .login__wrap {
+    grid-template-columns: 1fr;
+    max-width: 480px;
+    gap: 26px;
+  }
+  .showcase {
+    text-align: center;
+  }
+  .showcase__brand {
+    justify-content: center;
+  }
+  .showcase__mark {
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+  }
+  .showcase__name {
+    font-size: 32px;
+  }
+  .showcase__cn {
+    font-size: 16px;
+    padding-top: 6px;
+  }
+  .showcase__slogan {
+    margin-top: 18px;
+    font-size: clamp(27px, 7.6vw, 38px);
+  }
+  .showcase__sub {
+    margin-top: 12px;
+    font-size: 12.5px;
+  }
+  .showcase__features,
+  .showcase__foot {
+    display: none;
+  }
+}
+</style>

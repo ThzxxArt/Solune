@@ -1,0 +1,17 @@
+[project]
+name = "solune-plugin-metadata-douban"
+version = "0.1.0"
+description = "Experimental Douban metadata provider for Solune (ratings, summaries, posters)"
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = ["solune-plugin-sdk"]
+
+[project.entry-points."solune.plugins"]
+metadata-douban = "solune_metadata_douban:plugin"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solune_metadata_douban"]

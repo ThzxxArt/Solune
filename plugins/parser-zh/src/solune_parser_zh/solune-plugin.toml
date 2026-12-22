@@ -1,0 +1,77 @@
+[plugin]
+id = "parser.zh"
+name = "中文文件名解析规则包"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["capability"]
+description = "识别字幕组发布格式、国产剧 SxxExx、综艺日期/期数、短剧合集、电影年份等中文常见命名。纯声明式，无需写代码。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "📝"
+homepage = "https://github.com/ThzxxArt/Solune"
+
+[permissions]
+"library.read" = ["filename"]
+
+# ---------------------------------------------------------------------------
+# 解析规则：按优先级依次尝试，第一条产出 title 的规则生效。
+# 字段：title / year / season / episode / episode_end / air_date / group
+# ---------------------------------------------------------------------------
+
+[[capabilities]]
+point = "filename.parser"
+name = "zh-release"
+priority = 70
+
+# 国产剧 / 欧美剧：剧名.S02E01 / 剧名 S2E1
+[[capabilities.meta.rules]]
+id = "cn-drama-sxxexx"
+example = "庆余年.S02E01.2160p.WEB-DL.H265"
+pattern = '''(?i)^(?P<title>.+?)[.\s_-]+S(?P<season>\d{1,2})[.\s_-]*E(?P<episode>\d{1,3})(?:[-~E](?P<episode_end>\d{1,3}))?'''
+
+[[capabilities.meta.rules]]
+id = "cn-drama-ep-only"
+example = "庆余年 第01集"
+pattern = '''^(?P<title>.+?)[.\s_-]*第\s*(?P<episode>[0-9零一二三四五六七八九十百千两]+)\s*[集话期]'''
+
+# 字幕组格式：[字幕组][剧名][01][1080p][简繁日内封]
+[[capabilities.meta.rules]]
+id = "fansub-bracket"
+example = "[桜都字幕组][葬送的芙莉莲][01][1080p][简繁日内封]"
+pattern = '''^\[(?P<group>[^\]]{2,24})\]\s*\[(?P<title>[^\]]{1,80})\](?:\s*\[(?P<episode>\d{1,3})(?:v\d)?\])?'''
+
+# 字幕组格式变体：【字幕组】剧名 - 01 [1080P]
+[[capabilities.meta.rules]]
+id = "fansub-dash"
+example = "【幻月字幕组】葬送的芙莉莲 - 01 [1080P]"
+pattern = '''^【(?P<group>[^】]{2,24})】\s*(?P<title>.+?)\s*[-–—]\s*(?P<episode>\d{1,3})\b'''
+
+# 综艺：名称.20240512 / 名称 2024-05-12
+[[capabilities.meta.rules]]
+id = "variety-airdate"
+example = "奔跑吧.20240512.1080p.HDTV"
+pattern = '''^(?P<title>.+?)[.\s_-]+(?P<air_date>(?:19|20)\d{2}[-._]?(?:0[1-9]|1[0-2])[-._]?(?:0[1-9]|[12]\d|3[01]))(?:[.\s_-]|$)'''
+
+# 综艺：名称 第X期
+[[capabilities.meta.rules]]
+id = "variety-episode"
+example = "奔跑吧 第12期"
+pattern = '''^(?P<title>.+?)[.\s_-]*第\s*(?P<episode>[0-9零一二三四五六七八九十百千两]+)\s*期'''
+
+# 短剧合集：《剧名》1-80集全 / 剧名(1-100集)
+[[capabilities.meta.rules]]
+id = "short-drama-range"
+example = "《总裁的替身新娘》1-80集全"
+pattern = '''^《?(?P<title>[^》]{1,60}?)》?[\s._-]*[（(]?(?P<range_start>\d{1,4})\s*[-~至到]\s*(?P<range_end>\d{1,4})\s*集'''
+
+# 电影：让子弹飞.2010.BluRay.1080p.x265
+[[capabilities.meta.rules]]
+id = "movie-year"
+example = "让子弹飞.2010.BluRay.1080p.x265.10bit"
+pattern = '''^(?P<title>.+?)[.\s_]+[（(]?(?P<year>(?:19|20)\d{2})[）)]?(?:[.\s_-]|$)'''
+
+# 通用季集：剧名 第2季 / 剧名 Season 2（仅产出色 season，不产出 title，供目录名解析）
+[[capabilities.meta.rules]]
+id = "season-dir"
+example = "第2季 / Season 2 / S02"
+pattern = '''(?i)^(?:season[.\s_-]*|S)(?P<season>\d{1,2})$|^第\s*(?P<season_cn>[0-9零一二三四五六七八九十两]+)\s*季$'''

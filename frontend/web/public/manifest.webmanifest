@@ -1,0 +1,15 @@
+{
+  "name": "拾光 · Solune",
+  "short_name": "拾光",
+  "description": "把光影与旋律，收进一个家。一切皆插件的现代化自托管媒体中心。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#070810",
+  "theme_color": "#070810",
+  "icons": [
+    { "src": "/branding/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/branding/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

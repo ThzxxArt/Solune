@@ -1,0 +1,1041 @@
+"""Admin API: dashboard, libraries, review queue, users, plugins, jobs, system, audit."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from solune_plugin_sdk import API_VERSION
+
+from .. import __version__
+from ..kinds import all_kinds, kind_for_library
+from ..models import (
+    AuditLog,
+    Favorite,
+    Job,
+    Library,
+    LibraryPath,
+    MediaFile,
+    MediaItem,
+    MetadataCandidate,
+    PlaybackSession,
+    PlaybackState,
+    RefreshToken,
+    Storage,
+    User,
+    utcnow,
+)
+from ..naming import to_sort_title
+from ..probe import ffmpeg_available
+from ..security import hash_password
+from ..serializers import iso, item_brief, job_public, library_public, user_public
+from .deps import AdminUser, CtxDep, DbDep, api_error, client_ip
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+
+
+# --------------------------------------------------------------------------- #
+# Request models
+# --------------------------------------------------------------------------- #
+
+
+class LibraryPathInput(BaseModel):
+    rootPath: str = Field(min_length=1, max_length=1024)
+    exclude: list[str] = Field(default_factory=list)
+
+
+class LibraryCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kind: str = Field(min_length=1, max_length=64)
+    icon: str | None = Field(default=None, max_length=64)
+    paths: list[LibraryPathInput] = Field(min_length=1)
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
+class LibraryUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    icon: str | None = Field(default=None, max_length=64)
+    sortOrder: int | None = None
+    options: dict[str, Any] | None = None
+    paths: list[LibraryPathInput] | None = None
+
+
+class ScanRequest(BaseModel):
+    full: bool = False
+
+
+class MatchRequest(BaseModel):
+    candidateId: str
+
+
+class ItemUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=512)
+    originalTitle: str | None = Field(default=None, max_length=512)
+    year: int | None = Field(default=None, ge=1800, le=2200)
+    overview: str | None = None
+    genres: list[str] | None = None
+    tags: list[str] | None = None
+    locked: list[str] | None = None
+
+
+class UserCreateRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(min_length=8, max_length=128)
+    displayName: str | None = Field(default=None, max_length=64)
+    role: str = "user"
+
+
+class UserUpdateRequest(BaseModel):
+    displayName: str | None = Field(default=None, max_length=64)
+    role: str | None = None
+    disabled: bool | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+    preferences: dict[str, Any] | None = None
+
+
+class PluginConfigRequest(BaseModel):
+    config: dict[str, Any]
+
+
+def _audit(
+    db: AsyncSession,
+    user: User | None,
+    action: str,
+    target: str | None = None,
+    detail: dict[str, Any] | None = None,
+    request: Request | None = None,
+) -> None:
+    db.add(
+        AuditLog(
+            actor_id=user.id if user else None,
+            action=action,
+            target=target,
+            detail=detail or {},
+            ip=client_ip(request) if request else None,
+        )
+    )
+
+
+async def _get_local_storage(db: AsyncSession) -> Storage:
+    row = (await db.execute(select(Storage).where(Storage.plugin_id == "local").limit(1))).scalars().first()
+    if row is None:
+        row = Storage(id="local", plugin_id="local", name="本地存储", config={})
+        db.add(row)
+        await db.flush()
+    return row
+
+
+def _validate_paths(paths: list[LibraryPathInput]) -> list[tuple[str, list[str]]]:
+    out: list[tuple[str, list[str]]] = []
+    seen: set[str] = set()
+    for entry in paths:
+        raw = entry.rootPath.strip()
+        expanded = Path(raw).expanduser()
+        if not expanded.is_dir():
+            raise api_error(422, "invalid_path", f"路径不存在或不是目录：{raw}")
+        resolved = str(expanded.resolve())
+        if resolved in seen:
+            raise api_error(422, "duplicate_path", f"路径重复：{raw}")
+        seen.add(resolved)
+        out.append((resolved, [item.strip() for item in entry.exclude if item.strip()]))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Overview
+# --------------------------------------------------------------------------- #
+
+
+@router.get("/overview")
+async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
+    user_count = int((await db.execute(select(func.count()).select_from(User))).scalar_one())
+    libraries = (
+        (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
+    )
+
+    items_total = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(MediaItem).where(MediaItem.deleted_at.is_(None))
+            )
+        ).scalar_one()
+    )
+    files_total = int((await db.execute(select(func.count()).select_from(MediaFile))).scalar_one())
+    total_size = int((await db.execute(select(func.coalesce(func.sum(MediaFile.size), 0)))).scalar_one())
+    missing_files = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(MediaFile).where(MediaFile.missing_at.is_not(None))
+            )
+        ).scalar_one()
+    )
+
+    items_by_library: list[dict[str, Any]] = []
+    for library in libraries:
+        spec = kind_for_library(ctx.registry, library.kind)
+        count = int(
+            (
+                await db.execute(
+                    select(func.count())
+                    .select_from(MediaItem)
+                    .where(
+                        MediaItem.library_id == library.id,
+                        MediaItem.kind == library.kind,
+                        MediaItem.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one()
+        )
+        items_by_library.append(
+            {
+                "libraryId": library.id,
+                "name": library.name,
+                "kind": library.kind,
+                "kindLabel": spec.label if spec else library.kind,
+                "icon": spec.icon if spec else "library",
+                "accent": spec.accent if spec else "#F6B64B",
+                "count": count,
+            }
+        )
+
+    top_kinds = [library.kind for library in libraries]
+    recent_rows: list[MediaItem] = []
+    if top_kinds:
+        recent_rows = list(
+            (
+                await db.execute(
+                    select(MediaItem)
+                    .where(MediaItem.kind.in_(top_kinds), MediaItem.deleted_at.is_(None))
+                    .order_by(MediaItem.created_at.desc())
+                    .limit(8)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    review_count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(MediaItem)
+                .where(MediaItem.status == "needs_review", MediaItem.deleted_at.is_(None))
+            )
+        ).scalar_one()
+    )
+
+    sessions = (
+        (
+            await db.execute(
+                select(PlaybackSession)
+                .where(PlaybackSession.status == "active")
+                .order_by(PlaybackSession.started_at.desc())
+                .limit(10)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    active_sessions: list[dict[str, Any]] = []
+    for playback in sessions:
+        user = await db.get(User, playback.user_id)
+        item = await db.get(MediaItem, playback.item_id) if playback.item_id else None
+        active_sessions.append(
+            {
+                "id": playback.id,
+                "userId": playback.user_id,
+                "userName": user.display_name if user else "未知用户",
+                "itemId": playback.item_id,
+                "title": item.title if item else "",
+                "mode": playback.mode,
+                "profileId": playback.profile_id,
+                "startedAt": iso(playback.started_at),
+                "lastHeartbeat": iso(playback.last_heartbeat),
+            }
+        )
+    jobs, jobs_total = await ctx.jobs.list_jobs(limit=8)
+
+    ffmpeg_ok = await ffmpeg_available(ctx.settings)
+    try:
+        disk = shutil.disk_usage(ctx.settings.data_dir)
+        disk_info = {"total": disk.total, "used": disk.used, "free": disk.free}
+    except OSError:
+        disk_info = None
+    db_bytes = 0
+    for suffix in ("", "-wal", "-shm"):
+        candidate = Path(str(ctx.settings.db_path) + suffix)
+        if candidate.exists():
+            db_bytes += candidate.stat().st_size
+
+    states = ctx.runtime.states
+    plugin_summary = {
+        "total": len(states),
+        "running": sum(1 for s in states.values() if s.status == "running"),
+        "error": sum(1 for s in states.values() if s.status == "error"),
+        "disabled": sum(1 for s in states.values() if s.status == "disabled"),
+    }
+
+    return {
+        "stats": {
+            "users": user_count,
+            "libraries": len(libraries),
+            "items": items_total,
+            "files": files_total,
+            "totalSize": total_size,
+            "missingFiles": missing_files,
+            "reviewPending": review_count,
+            "jobsTotal": jobs_total,
+        },
+        "itemsByLibrary": items_by_library,
+        "recentItems": [item_brief(row) for row in recent_rows],
+        "activeSessions": active_sessions,
+        "jobs": [job_public(job) for job in jobs],
+        "plugins": plugin_summary,
+        "system": {
+            "version": __version__,
+            "apiVersion": API_VERSION,
+            "ffmpeg": ffmpeg_ok,
+            "dataDir": str(ctx.settings.data_dir),
+            "dbBytes": db_bytes,
+            "disk": disk_info,
+            "uptimeSeconds": int(max(0.0, __import__("time").time() - ctx.started_at)),
+        },
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Libraries
+# --------------------------------------------------------------------------- #
+
+
+async def _admin_library_payload(ctx: CtxDep, db: AsyncSession, library: Library) -> dict[str, Any]:
+    spec = kind_for_library(ctx.registry, library.kind)
+    item_count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(MediaItem)
+                .where(
+                    MediaItem.library_id == library.id,
+                    MediaItem.kind == library.kind,
+                    MediaItem.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one()
+    )
+    file_count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(MediaFile)
+                .join(MediaItem, MediaItem.id == MediaFile.item_id)
+                .where(MediaItem.library_id == library.id)
+            )
+        ).scalar_one()
+    )
+    paths = (
+        (await db.execute(select(LibraryPath).where(LibraryPath.library_id == library.id))).scalars().all()
+    )
+    active_jobs = (
+        (
+            await db.execute(
+                select(Job)
+                .where(Job.type == "scan.library", Job.status.in_(("pending", "running")))
+                .order_by(Job.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    scan_job = next(
+        (job for job in active_jobs if str((job.payload or {}).get("libraryId")) == library.id), None
+    )
+    payload = library_public(library, spec.to_dict() if spec else None, item_count, None)
+    payload.update(
+        {
+            "paths": [
+                {
+                    "id": row.id,
+                    "storageId": row.storage_id,
+                    "rootPath": row.root_path,
+                    "exclude": row.exclude or [],
+                }
+                for row in paths
+            ],
+            "fileCount": file_count,
+            "scanJob": job_public(scan_job) if scan_job is not None else None,
+        }
+    )
+    return payload
+
+
+async def _get_library_or_404(db: AsyncSession, library_id: str) -> Library:
+    library = await db.get(Library, library_id)
+    if library is None:
+        raise api_error(404, "library_not_found", "媒体库不存在")
+    return library
+
+
+@router.get("/libraries")
+async def admin_list_libraries(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
+    libraries = (
+        (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
+    )
+    return {
+        "items": [await _admin_library_payload(ctx, db, library) for library in libraries],
+        "kinds": [spec.to_dict() for spec in all_kinds(ctx.registry).values()],
+    }
+
+
+@router.post("/libraries")
+async def admin_create_library(
+    body: LibraryCreateRequest, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    spec = kind_for_library(ctx.registry, body.kind)
+    if spec is None:
+        raise api_error(422, "unknown_kind", f"没有插件提供媒体类型 {body.kind!r}")
+    validated = _validate_paths(body.paths)
+    storage = await _get_local_storage(db)
+    max_order = (await db.execute(select(func.coalesce(func.max(Library.sort_order), 0)))).scalar_one()
+    library = Library(
+        name=body.name.strip(),
+        kind=body.kind,
+        icon=body.icon or spec.icon,
+        sort_order=int(max_order or 0) + 1,
+        options=body.options or {},
+    )
+    db.add(library)
+    await db.flush()
+    for root_path, exclude in validated:
+        db.add(
+            LibraryPath(library_id=library.id, storage_id=storage.id, root_path=root_path, exclude=exclude)
+        )
+    _audit(
+        db,
+        admin,
+        "library.create",
+        library.name,
+        {"kind": body.kind, "paths": [v[0] for v in validated]},
+        request,
+    )
+    await db.commit()
+    await db.refresh(library)
+    return {"library": await _admin_library_payload(ctx, db, library)}
+
+
+@router.patch("/libraries/{library_id}")
+async def admin_update_library(
+    library_id: str, body: LibraryUpdateRequest, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    library = await _get_library_or_404(db, library_id)
+    changed: dict[str, Any] = {}
+    if body.name is not None and body.name.strip():
+        library.name = body.name.strip()
+        changed["name"] = library.name
+    if body.icon is not None:
+        library.icon = body.icon
+    if body.sortOrder is not None:
+        library.sort_order = body.sortOrder
+    if body.options is not None:
+        library.options = body.options
+    if body.paths is not None:
+        validated = _validate_paths(body.paths)
+        storage = await _get_local_storage(db)
+        old_rows = (
+            (await db.execute(select(LibraryPath).where(LibraryPath.library_id == library.id)))
+            .scalars()
+            .all()
+        )
+        old_roots = {row.root_path for row in old_rows}
+        new_roots = {root for root, _ in validated}
+        removed_roots = old_roots - new_roots
+        for row in old_rows:
+            await db.delete(row)
+        await db.flush()
+        for root_path, exclude in validated:
+            db.add(
+                LibraryPath(
+                    library_id=library.id, storage_id=storage.id, root_path=root_path, exclude=exclude
+                )
+            )
+        if removed_roots:
+            await db.execute(
+                update(MediaFile)
+                .where(MediaFile.root_path.in_(removed_roots), MediaFile.missing_at.is_(None))
+                .values(missing_at=utcnow())
+            )
+        changed["paths"] = sorted(new_roots)
+    library.updated_at = utcnow()
+    _audit(db, admin, "library.update", library.name, changed, request)
+    await db.commit()
+    await db.refresh(library)
+    return {"library": await _admin_library_payload(ctx, db, library)}
+
+
+@router.delete("/libraries/{library_id}")
+async def admin_delete_library(
+    library_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    library = await _get_library_or_404(db, library_id)
+    item_ids = (
+        (await db.execute(select(MediaItem.id).where(MediaItem.library_id == library.id))).scalars().all()
+    )
+    # Remove FTS rows in chunks, then delete the library (items/files cascade at the DB level).
+    for start in range(0, len(item_ids), 400):
+        chunk = item_ids[start : start + 400]
+        for item_id in chunk:
+            await ctx.search.remove_item(db, str(item_id))
+    name = library.name
+    await db.delete(library)
+    _audit(db, admin, "library.delete", name, {"items": len(item_ids)}, request)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/libraries/{library_id}/scan")
+async def admin_scan_library(
+    library_id: str, body: ScanRequest, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    library = await _get_library_or_404(db, library_id)
+    job = await ctx.jobs.submit(
+        "scan.library",
+        {"libraryId": library.id, "full": bool(body.full)},
+        queue="scan",
+        created_by=admin.id,
+        dedupe=True,
+    )
+    _audit(db, admin, "library.scan", library.name, {"jobId": job.id, "full": body.full}, request)
+    await db.commit()
+    return {"jobId": job.id, "job": job_public(job)}
+
+
+@router.get("/storages")
+async def admin_list_storages(db: DbDep, admin: AdminUser) -> dict[str, Any]:
+    rows = (await db.execute(select(Storage))).scalars().all()
+    return {
+        "items": [
+            {"id": row.id, "pluginId": row.plugin_id, "name": row.name, "enabled": row.enabled}
+            for row in rows
+        ]
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Review queue & metadata editing
+# --------------------------------------------------------------------------- #
+
+
+def _candidate_public(row: MetadataCandidate) -> dict[str, Any]:
+    payload = row.payload or {}
+    return {
+        "id": row.id,
+        "provider": row.provider,
+        "externalId": row.external_id,
+        "score": round(float(row.score or 0.0), 3),
+        "title": payload.get("title") or "",
+        "originalTitle": payload.get("original_title"),
+        "year": payload.get("year"),
+        "overview": payload.get("overview") or "",
+        "posterUrl": payload.get("poster_url"),
+        "backdropUrl": payload.get("backdrop_url"),
+        "status": row.status,
+    }
+
+
+@router.get("/review")
+async def admin_review_queue(
+    ctx: CtxDep, db: DbDep, admin: AdminUser, limit: int = Query(default=50, ge=1, le=100)
+) -> dict[str, Any]:
+    total = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(MediaItem)
+                .where(MediaItem.status == "needs_review", MediaItem.deleted_at.is_(None))
+            )
+        ).scalar_one()
+    )
+    items = (
+        (
+            await db.execute(
+                select(MediaItem)
+                .where(MediaItem.status == "needs_review", MediaItem.deleted_at.is_(None))
+                .order_by(MediaItem.updated_at.desc())
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    entries: list[dict[str, Any]] = []
+    for item in items:
+        files = (await db.execute(select(MediaFile).where(MediaFile.item_id == item.id))).scalars().all()
+        candidates = (
+            (
+                await db.execute(
+                    select(MetadataCandidate)
+                    .where(MetadataCandidate.item_id == item.id)
+                    .order_by(MetadataCandidate.score.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        entries.append(
+            {
+                "item": item_brief(item),
+                "files": [
+                    {"id": f.id, "relPath": f.rel_path, "size": f.size, "durationMs": f.duration_ms}
+                    for f in files
+                ],
+                "candidates": [_candidate_public(row) for row in candidates],
+            }
+        )
+    return {"items": entries, "total": total}
+
+
+@router.post("/items/{item_id}/match")
+async def admin_match_item(
+    item_id: str, body: MatchRequest, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    row = await db.get(MetadataCandidate, body.candidateId)
+    if row is None or row.item_id != item.id:
+        raise api_error(404, "candidate_not_found", "候选不存在")
+    candidate = ctx.metadata.candidate_from_payload(row.provider, row.payload or {})
+    outcome = await ctx.metadata.apply_candidate(db, item, candidate, force=True)
+    _audit(
+        db,
+        admin,
+        "item.match",
+        item.title,
+        {"provider": row.provider, "externalId": row.external_id, "outcome": outcome},
+        request,
+    )
+    await db.commit()
+    await db.refresh(item)
+    return {"outcome": outcome, "item": item_brief(item)}
+
+
+@router.post("/items/{item_id}/ignore")
+async def admin_ignore_item(
+    item_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    await ctx.metadata.mark_ignored(db, item)
+    _audit(db, admin, "item.ignore", item.title, {}, request)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/items/{item_id}/enrich")
+async def admin_enrich_item(
+    item_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    outcome = await ctx.metadata.enrich(db, item, force=True)
+    _audit(db, admin, "item.enrich", item.title, {"outcome": outcome}, request)
+    await db.commit()
+    await db.refresh(item)
+    return {"outcome": outcome, "item": item_brief(item)}
+
+
+@router.patch("/items/{item_id}")
+async def admin_update_item(
+    item_id: str, body: ItemUpdateRequest, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    changes: dict[str, Any] = {}
+    if body.title is not None and body.title.strip():
+        item.title = body.title.strip()
+        item.sort_title = to_sort_title(item.title)
+        changes["title"] = item.title
+    if body.originalTitle is not None:
+        item.original_title = body.originalTitle.strip() or None
+        changes["originalTitle"] = item.original_title
+    if body.year is not None:
+        item.year = body.year
+        changes["year"] = body.year
+    if body.overview is not None:
+        item.overview = body.overview
+        changes["overview"] = True
+    if body.genres is not None:
+        item.genres = [g.strip() for g in body.genres if g.strip()]
+        changes["genres"] = item.genres
+    if body.tags is not None:
+        item.tags = [t.strip() for t in body.tags if t.strip()]
+        changes["tags"] = item.tags
+    if body.locked is not None:
+        item.locked = [field.strip() for field in body.locked if field.strip()]
+        changes["locked"] = item.locked
+    item.updated_at = utcnow()
+    await db.flush()
+    await ctx.search.index_item(db, item)
+    _audit(db, admin, "item.update", item.title, changes, request)
+    await db.commit()
+    await db.refresh(item)
+    return {"item": item_brief(item)}
+
+
+@router.get("/items")
+async def admin_list_items(
+    db: DbDep,
+    admin: AdminUser,
+    q: str | None = Query(default=None, max_length=100),
+    status: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=30, ge=1, le=100),
+) -> dict[str, Any]:
+    conditions = [MediaItem.deleted_at.is_(None)]
+    if status:
+        conditions.append(MediaItem.status == status)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        conditions.append(MediaItem.title.like(like) | func.coalesce(MediaItem.original_title, "").like(like))
+    total = int(
+        (await db.execute(select(func.count()).select_from(MediaItem).where(*conditions))).scalar_one()
+    )
+    rows = (
+        (
+            await db.execute(
+                select(MediaItem)
+                .where(*conditions)
+                .order_by(MediaItem.updated_at.desc())
+                .limit(page_size)
+                .offset((page - 1) * page_size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {"items": [item_brief(row) for row in rows], "total": total, "page": page, "pageSize": page_size}
+
+
+# --------------------------------------------------------------------------- #
+# Users
+# --------------------------------------------------------------------------- #
+
+
+async def _admin_count(db: AsyncSession) -> int:
+    return int(
+        (
+            await db.execute(
+                select(func.count()).select_from(User).where(User.role == "admin", User.disabled.is_(False))
+            )
+        ).scalar_one()
+    )
+
+
+@router.get("/users")
+async def admin_list_users(db: DbDep, admin: AdminUser) -> dict[str, Any]:
+    rows = (await db.execute(select(User).order_by(User.created_at))).scalars().all()
+    return {"items": [user_public(row) for row in rows]}
+
+
+@router.post("/users")
+async def admin_create_user(
+    body: UserCreateRequest, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    username = body.username.strip()
+    if not _USERNAME_RE.match(username):
+        raise api_error(422, "invalid_username", "用户名需为 3–32 位字母、数字、下划线、点或短横线")
+    existing = (
+        (await db.execute(select(User).where(func.lower(User.username) == username.lower())))
+        .scalars()
+        .first()
+    )
+    if existing is not None:
+        raise api_error(409, "username_taken", "用户名已存在")
+    if body.role not in {"admin", "user"}:
+        raise api_error(422, "invalid_role", "角色只能是 admin 或 user")
+    user = User(
+        username=username,
+        display_name=(body.displayName or username).strip()[:64] or username,
+        password_hash=hash_password(body.password),
+        role=body.role,
+        preferences={},
+    )
+    db.add(user)
+    await db.flush()
+    _audit(db, admin, "user.create", user.username, {"role": user.role}, request)
+    await db.commit()
+    await db.refresh(user)
+    return {"user": user_public(user)}
+
+
+@router.patch("/users/{user_id}")
+async def admin_update_user(
+    user_id: str, body: UserUpdateRequest, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    user = await db.get(User, user_id)
+    if user is None:
+        raise api_error(404, "not_found", "用户不存在")
+    changes: dict[str, Any] = {}
+    if body.displayName is not None and body.displayName.strip():
+        user.display_name = body.displayName.strip()[:64]
+        changes["displayName"] = user.display_name
+    if body.role is not None:
+        if body.role not in {"admin", "user"}:
+            raise api_error(422, "invalid_role", "角色只能是 admin 或 user")
+        if user.role == "admin" and body.role != "admin":
+            if await _admin_count(db) <= 1:
+                raise api_error(422, "last_admin", "不能降级最后一个管理员")
+            changes["role"] = body.role
+            user.role = body.role
+    if body.disabled is not None:
+        if body.disabled and user.id == admin.id:
+            raise api_error(422, "cannot_disable_self", "不能禁用当前登录的账号")
+        if body.disabled and user.role == "admin" and await _admin_count(db) <= 1:
+            raise api_error(422, "last_admin", "不能禁用最后一个管理员")
+        user.disabled = body.disabled
+        changes["disabled"] = body.disabled
+    if body.password:
+        user.password_hash = hash_password(body.password)
+        await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
+        changes["password"] = "reset"
+    if body.preferences is not None:
+        merged = dict(user.preferences or {})
+        merged.update(body.preferences)
+        user.preferences = merged
+        changes["preferences"] = True
+    _audit(db, admin, "user.update", user.username, changes, request)
+    await db.commit()
+    await db.refresh(user)
+    return {"user": user_public(user)}
+
+
+@router.delete("/users/{user_id}")
+async def admin_delete_user(
+    user_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    user = await db.get(User, user_id)
+    if user is None:
+        raise api_error(404, "not_found", "用户不存在")
+    if user.id == admin.id:
+        raise api_error(422, "cannot_delete_self", "不能删除当前登录的账号")
+    if user.role == "admin" and await _admin_count(db) <= 1:
+        raise api_error(422, "last_admin", "不能删除最后一个管理员")
+    username = user.username
+    await db.execute(delete(Favorite).where(Favorite.user_id == user.id))
+    await db.execute(delete(PlaybackState).where(PlaybackState.user_id == user.id))
+    await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
+    await db.execute(delete(PlaybackSession).where(PlaybackSession.user_id == user.id))
+    await db.delete(user)
+    _audit(db, admin, "user.delete", username, {}, request)
+    await db.commit()
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- #
+# Plugins
+# --------------------------------------------------------------------------- #
+
+
+async def _plugin_entry(ctx: CtxDep, plugin_id: str) -> dict[str, Any] | None:
+    for entry in await ctx.runtime.list_plugins():
+        if entry["id"] == plugin_id:
+            return entry
+    return None
+
+
+@router.get("/plugins")
+async def admin_list_plugins(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
+    return {
+        "items": await ctx.runtime.list_plugins(),
+        "extensions": ctx.registry.snapshot(),
+        "kernelApi": API_VERSION,
+    }
+
+
+@router.post("/plugins/reload")
+async def admin_reload_plugins(request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
+    await ctx.runtime.reload()
+    _audit(db, admin, "plugin.reload", None, {}, request)
+    await db.commit()
+    return {"items": await ctx.runtime.list_plugins(), "extensions": ctx.registry.snapshot()}
+
+
+@router.post("/plugins/{plugin_id}/enable")
+async def admin_enable_plugin(
+    plugin_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    if plugin_id not in ctx.runtime.states:
+        raise api_error(404, "plugin_not_found", "插件不存在")
+    state = await ctx.runtime.enable(plugin_id)
+    _audit(db, admin, "plugin.enable", plugin_id, {"status": state.status, "error": state.error}, request)
+    await db.commit()
+    return {"item": await _plugin_entry(ctx, plugin_id)}
+
+
+@router.post("/plugins/{plugin_id}/disable")
+async def admin_disable_plugin(
+    plugin_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    if plugin_id not in ctx.runtime.states:
+        raise api_error(404, "plugin_not_found", "插件不存在")
+    await ctx.runtime.disable(plugin_id)
+    _audit(db, admin, "plugin.disable", plugin_id, {}, request)
+    await db.commit()
+    return {"item": await _plugin_entry(ctx, plugin_id)}
+
+
+@router.post("/plugins/{plugin_id}/restart")
+async def admin_restart_plugin(
+    plugin_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    if plugin_id not in ctx.runtime.states:
+        raise api_error(404, "plugin_not_found", "插件不存在")
+    state = await ctx.runtime.restart(plugin_id)
+    _audit(db, admin, "plugin.restart", plugin_id, {"status": state.status}, request)
+    await db.commit()
+    return {"item": await _plugin_entry(ctx, plugin_id)}
+
+
+@router.put("/plugins/{plugin_id}/config")
+async def admin_update_plugin_config(
+    plugin_id: str, body: PluginConfigRequest, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    if plugin_id not in ctx.runtime.states:
+        raise api_error(404, "plugin_not_found", "插件不存在")
+    config = await ctx.runtime.update_config(plugin_id, body.config)
+    _audit(db, admin, "plugin.config", plugin_id, {"keys": sorted(body.config)}, request)
+    await db.commit()
+    return {"config": config, "item": await _plugin_entry(ctx, plugin_id)}
+
+
+# --------------------------------------------------------------------------- #
+# Jobs, system, audit
+# --------------------------------------------------------------------------- #
+
+
+@router.get("/jobs")
+async def admin_list_jobs(
+    ctx: CtxDep,
+    admin: AdminUser,
+    status: str | None = Query(default=None),
+    type: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> dict[str, Any]:
+    jobs, total = await ctx.jobs.list_jobs(
+        status=status, type_name=type, limit=page_size, offset=(page - 1) * page_size
+    )
+    return {"items": [job_public(job) for job in jobs], "total": total, "page": page, "pageSize": page_size}
+
+
+@router.get("/jobs/{job_id}")
+async def admin_get_job(job_id: str, ctx: CtxDep, admin: AdminUser) -> dict[str, Any]:
+    job = await ctx.jobs.get(job_id)
+    if job is None:
+        raise api_error(404, "not_found", "任务不存在")
+    return {"job": job_public(job)}
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def admin_cancel_job(
+    job_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    ok = await ctx.jobs.cancel(job_id)
+    if not ok:
+        raise api_error(409, "not_cancellable", "任务不存在或已结束")
+    _audit(db, admin, "job.cancel", job_id, {}, request)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/jobs/{job_id}/retry")
+async def admin_retry_job(
+    job_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    job = await ctx.jobs.retry(job_id)
+    if job is None:
+        raise api_error(409, "not_retryable", "任务状态不允许重试")
+    _audit(db, admin, "job.retry", job_id, {}, request)
+    await db.commit()
+    return {"job": job_public(job)}
+
+
+@router.get("/system")
+async def admin_system(ctx: CtxDep, admin: AdminUser) -> dict[str, Any]:
+    ffmpeg_ok = await ffmpeg_available(ctx.settings)
+    return {
+        "version": __version__,
+        "kernelApi": API_VERSION,
+        "python": sys.version.split()[0],
+        "platform": sys.platform,
+        "ffmpeg": ffmpeg_ok,
+        "dataDir": str(ctx.settings.data_dir),
+        "dbUrl": "sqlite" if ctx.settings.async_db_url().startswith("sqlite") else "postgresql",
+        "imageCacheBytes": await __import__("asyncio").to_thread(ctx.images.cache_size_bytes),
+        "transcodeDir": str(ctx.settings.transcodes_dir),
+        "plugins": {
+            "total": len(ctx.runtime.states),
+            "running": sum(1 for s in ctx.runtime.states.values() if s.status == "running"),
+        },
+        "extensionPoints": ctx.registry.points(),
+        "jobTypes": [spec.type for spec in ctx.jobs.tasks.all()],
+    }
+
+
+@router.get("/audit-logs")
+async def admin_audit_logs(
+    db: DbDep,
+    admin: AdminUser,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=30, ge=1, le=100),
+) -> dict[str, Any]:
+    total = int((await db.execute(select(func.count()).select_from(AuditLog))).scalar_one())
+    rows = (
+        (
+            await db.execute(
+                select(AuditLog)
+                .order_by(AuditLog.created_at.desc())
+                .limit(page_size)
+                .offset((page - 1) * page_size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    actor_ids = {row.actor_id for row in rows if row.actor_id}
+    actors: dict[str, User] = {}
+    for actor_id in actor_ids:
+        user = await db.get(User, actor_id)
+        if user is not None:
+            actors[actor_id] = user
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "actorId": row.actor_id,
+                "actorName": actors[row.actor_id].username if row.actor_id in actors else None,
+                "action": row.action,
+                "target": row.target,
+                "detail": row.detail or {},
+                "ip": row.ip,
+                "createdAt": iso(row.created_at),
+            }
+            for row in rows
+        ],
+        "total": total,
+        "page": page,
+        "pageSize": page_size,
+    }
