@@ -1,0 +1,42 @@
+[plugin]
+id = "metadata.bangumi"
+name = "Bangumi 番组计划"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+description = "通过 Bangumi（bgm.tv）公开 API 搜索并获取动画 / 剧集的标题、简介、评分、标签、海报与分集信息。默认关闭，可在插件中心启用并填写访问令牌。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🌸"
+homepage = "https://bgm.tv"
+
+[permissions]
+"net.outbound" = ["api.bgm.tv"]
+
+[[capabilities]]
+point = "metadata.provider"
+name = "bangumi"
+priority = 75
+
+[capabilities.meta]
+kinds = ["movie", "series", "variety", "short_drama"]
+languages = ["*"]
+
+[config]
+enabled = false
+base_url = "https://api.bgm.tv"
+access_token = ""
+
+[config_schema.enabled]
+label = "启用 Bangumi 刮削"
+type = "boolean"
+
+[config_schema.base_url]
+label = "API 地址"
+type = "text"
+placeholder = "https://api.bgm.tv"
+
+[config_schema.access_token]
+label = "访问令牌（可选，提升限流额度）"
+type = "password"
+placeholder = "在 next.bgm.tv 申请 Personal Access Token"

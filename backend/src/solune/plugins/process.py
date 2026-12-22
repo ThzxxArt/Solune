@@ -1,0 +1,390 @@
+"""Process-isolated plugin runtime: JSON-RPC over stdin/stdout for ``runtime = "process"`` plugins.
+
+Drop-in plugins can opt out of in-process execution by declaring::
+
+    [plugin]
+    runtime = "process"
+
+    [process]
+    command = ["python", "worker.py"]
+    events = ["item.imported"]
+
+The kernel launches ``command`` inside the plugin directory with a sanitized environment and
+talks newline-delimited JSON-RPC (requests ``{id, method, params}`` → responses
+``{id, result}`` / ``{id, error}``). External plugins never receive kernel objects, database
+sessions or secrets; every capability is mediated through this message channel.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import json
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import structlog
+
+from solune_plugin_sdk import (
+    EpisodeInfo,
+    MetadataCandidate,
+    MetadataQuery,
+    MetadataResult,
+    Plugin,
+)
+
+if TYPE_CHECKING:
+    from solune_plugin_sdk import PluginContext
+
+logger = structlog.get_logger("solune.plugins.process")
+
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+RPC_TIMEOUT = 30.0
+
+
+def _clean_env(plugin_id: str) -> dict[str, str]:
+    keep = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "PYTHONPATH", "VIRTUAL_ENV")
+    env = {key: value for key, value in os.environ.items() if key in keep}
+    env["SOLUNE_PLUGIN_ID"] = plugin_id
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def candidate_from_dict(data: dict[str, Any]) -> MetadataCandidate:
+    return MetadataCandidate(
+        provider=str(data.get("provider") or ""),
+        external_id=str(data.get("external_id") or data.get("externalId") or ""),
+        title=str(data.get("title") or ""),
+        original_title=data.get("original_title") or data.get("originalTitle"),
+        year=int(data["year"]) if data.get("year") else None,
+        overview=str(data.get("overview") or ""),
+        poster_url=data.get("poster_url") or data.get("posterUrl"),
+        backdrop_url=data.get("backdrop_url") or data.get("backdropUrl"),
+        score=float(data.get("score") or 0),
+        payload=dict(data.get("payload") or {}),
+    )
+
+
+def result_from_dict(data: dict[str, Any]) -> MetadataResult:
+    episodes = []
+    for raw in data.get("episodes") or []:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            episodes.append(
+                EpisodeInfo(
+                    season_number=int(raw.get("season_number") or raw.get("seasonNumber") or 1),
+                    episode_number=int(raw.get("episode_number") or raw.get("episodeNumber") or 0),
+                    title=str(raw.get("title") or ""),
+                    overview=str(raw.get("overview") or ""),
+                    air_date=raw.get("air_date") or raw.get("airDate"),
+                    still_url=raw.get("still_url") or raw.get("stillUrl"),
+                )
+            )
+        except (TypeError, ValueError):
+            continue
+    return MetadataResult(
+        provider=str(data.get("provider") or ""),
+        external_id=str(data.get("external_id") or data.get("externalId") or ""),
+        title=str(data.get("title") or ""),
+        original_title=data.get("original_title") or data.get("originalTitle"),
+        year=int(data["year"]) if data.get("year") else None,
+        overview=str(data.get("overview") or ""),
+        poster_url=data.get("poster_url") or data.get("posterUrl"),
+        backdrop_url=data.get("backdrop_url") or data.get("backdropUrl"),
+        logo_url=data.get("logo_url") or data.get("logoUrl"),
+        ratings={str(k): float(v) for k, v in (data.get("ratings") or {}).items() if v is not None},
+        genres=[str(x) for x in data.get("genres") or []],
+        tags=[str(x) for x in data.get("tags") or []],
+        countries=[str(x) for x in data.get("countries") or []],
+        premiere_date=data.get("premiere_date") or data.get("premiereDate"),
+        runtime_ms=data.get("runtime_ms") or data.get("runtimeMs"),
+        cast=[c for c in (data.get("cast") or []) if isinstance(c, dict)],
+        episodes=episodes,
+        extra=dict(data.get("extra") or {}),
+    )
+
+
+class ProcessRpc:
+    """Line-delimited JSON-RPC client bound to one worker subprocess."""
+
+    def __init__(self, plugin_id: str, cwd: Path, command: list[str]) -> None:
+        self.plugin_id = plugin_id
+        self.cwd = cwd
+        self.command = command
+        self.process: asyncio.subprocess.Process | None = None
+        self._pending: dict[int, asyncio.Future[Any]] = {}
+        self._next_id = 0
+        self._reader_task: asyncio.Task[None] | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._write_lock = asyncio.Lock()
+
+    async def start(self) -> None:
+        self.process = await asyncio.create_subprocess_exec(
+            *self.command,
+            cwd=str(self.cwd),
+            env=_clean_env(self.plugin_id),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=MAX_RESPONSE_BYTES,
+        )
+        self._reader_task = asyncio.create_task(self._read_loop())
+        self._stderr_task = asyncio.create_task(self._stderr_loop())
+        await self.call("ping", {}, timeout=8.0)
+
+    async def _stderr_loop(self) -> None:
+        process = self.process
+        if process is None or process.stderr is None:
+            return
+        while True:
+            line = await process.stderr.readline()
+            if not line:
+                return
+            logger.debug(
+                "plugin stderr", plugin=self.plugin_id, line=line.decode("utf-8", "replace").rstrip()[:300]
+            )
+
+    async def _read_loop(self) -> None:
+        process = self.process
+        if process is None or process.stdout is None:
+            return
+        while True:
+            try:
+                line = await process.stdout.readline()
+            except (ValueError, asyncio.LimitOverrunError):
+                self._fail_pending(RuntimeError("插件响应超过大小限制"))
+                return
+            if not line:
+                self._fail_pending(RuntimeError("插件进程已退出"))
+                return
+            try:
+                message = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                logger.warning("invalid JSON from plugin", plugin=self.plugin_id)
+                continue
+            request_id = message.get("id")
+            future = self._pending.pop(request_id, None)
+            if future is None or future.done():
+                continue
+            if message.get("error"):
+                future.set_exception(RuntimeError(str(message["error"])))
+            else:
+                future.set_result(message.get("result"))
+
+    def _fail_pending(self, exc: Exception) -> None:
+        for future in list(self._pending.values()):
+            if not future.done():
+                future.set_exception(exc)
+        self._pending.clear()
+
+    async def call(
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        timeout: float = RPC_TIMEOUT,  # noqa: ASYNC109
+    ) -> Any:
+        process = self.process
+        if process is None or process.stdin is None or process.returncode is not None:
+            raise RuntimeError("插件进程未运行")
+        self._next_id += 1
+        request_id = self._next_id
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        payload = json.dumps({"id": request_id, "method": method, "params": params}, ensure_ascii=False)
+        async with self._write_lock:
+            process.stdin.write((payload + "\n").encode("utf-8"))
+            await process.stdin.drain()
+        try:
+            return await asyncio.wait_for(future, timeout=timeout)
+        except TimeoutError:
+            self._pending.pop(request_id, None)
+            raise RuntimeError(f"插件调用 {method} 超时") from None
+
+    async def close(self) -> None:
+        process = self.process
+        self._fail_pending(RuntimeError("插件已停止"))
+        if process is not None and process.returncode is None:
+            with contextlib.suppress(Exception):
+                if process.stdin is not None:
+                    process.stdin.close()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=2.0)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2.0)
+                except TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                    with contextlib.suppress(Exception):
+                        await process.wait()
+        for task in (self._reader_task, self._stderr_task):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+
+
+class _ProcessMetadataProvider:
+    def __init__(self, rpc: ProcessRpc, name: str) -> None:
+        self.rpc = rpc
+        self.name = name
+
+    async def search(self, query: MetadataQuery) -> list[MetadataCandidate]:
+        payload = {
+            "title": query.title,
+            "kind": query.kind,
+            "year": query.year,
+            "library_kind": query.library_kind,
+            "extra": query.extra,
+        }
+        raw = await self.rpc.call("search", payload)
+        items = raw if isinstance(raw, list) else []
+        return [candidate_from_dict(item) for item in items if isinstance(item, dict)]
+
+    async def fetch(self, candidate: MetadataCandidate) -> MetadataResult | None:
+        raw = await self.rpc.call("fetch", {"candidate": dataclasses.asdict(candidate)})
+        if not isinstance(raw, dict):
+            return None
+        return result_from_dict(raw)
+
+
+class _ProcessNotificationChannel:
+    def __init__(self, rpc: ProcessRpc, name: str) -> None:
+        self.rpc = rpc
+        self.name = name
+
+    async def send(self, event_type: str, payload: dict[str, Any]) -> bool:
+        try:
+            result = await self.rpc.call("send", {"event_type": event_type, "payload": payload})
+            return bool(result) if result is not None else True
+        except Exception:
+            return False
+
+
+class _ProcessDanmakuProvider:
+    def __init__(self, rpc: ProcessRpc, name: str) -> None:
+        self.rpc = rpc
+        self.name = name
+
+    async def fetch_comments(self, context: dict[str, Any]) -> list[dict[str, Any]]:
+        raw = await self.rpc.call("fetch_comments", {"context": context})
+        return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+
+
+class _ProcessSubtitleProvider:
+    def __init__(self, rpc: ProcessRpc, name: str) -> None:
+        self.rpc = rpc
+        self.name = name
+
+    async def search(self, context: dict[str, Any]) -> list[dict[str, Any]]:
+        raw = await self.rpc.call("search_subtitles", {"context": context})
+        return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+
+    async def download(self, result_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        raw = await self.rpc.call("download_subtitle", {"result_id": result_id, "payload": payload})
+        if not isinstance(raw, dict):
+            raise RuntimeError("无效的字幕下载响应")
+        content = raw.get("content")
+        if isinstance(content, str):
+            raw["content"] = content.encode("utf-8")
+        return raw
+
+
+class ProcessPlugin(Plugin):
+    """Drop-in plugin executed out of process over the JSON-RPC worker protocol."""
+
+    def __init__(self, manifest_path: Path, manifest: dict[str, Any] | None = None) -> None:
+        self.manifest_path = Path(manifest_path)
+        self._manifest = manifest
+        self._rpc: ProcessRpc | None = None
+        self._ctx: PluginContext | None = None
+        self._events: list[str] = []
+
+    @property
+    def manifest(self) -> dict[str, Any] | None:  # type: ignore[override]
+        return self._manifest
+
+    @manifest.setter
+    def manifest(self, value: dict[str, Any] | None) -> None:
+        self._manifest = value
+
+    def _command(self) -> list[str]:
+        block = (self.manifest or {}).get("process") or {}
+        command = block.get("command") or ["python", "worker.py"]
+        if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
+            raise ValueError("process.command 必须是字符串数组")
+        return command
+
+    async def setup(self, ctx: PluginContext) -> None:
+        manifest = ctx.manifest
+        command = self._command()
+        cwd = self.manifest_path.parent
+        rpc = ProcessRpc(ctx.plugin_id, cwd, command)
+        await rpc.start()
+        self._rpc = rpc
+        self._ctx = ctx
+        try:
+            for capability in manifest.get("capabilities", []):
+                point = str(capability.get("point") or "")
+                name = str(capability.get("name") or point.rsplit(".", 1)[-1] or "worker")
+                priority = int(capability.get("priority", 50))
+                meta = dict(capability.get("meta") or {})
+                if point == "metadata.provider":
+                    ctx.register(
+                        point,
+                        name,
+                        _ProcessMetadataProvider(rpc, name),
+                        priority=priority,
+                        **meta,
+                    )
+                elif point == "notification.channel":
+                    ctx.register(
+                        point,
+                        name,
+                        _ProcessNotificationChannel(rpc, name),
+                        priority=priority,
+                        **meta,
+                    )
+                elif point == "danmaku.provider":
+                    ctx.register(
+                        point,
+                        name,
+                        _ProcessDanmakuProvider(rpc, name),
+                        priority=priority,
+                        **meta,
+                    )
+                elif point == "subtitle.provider":
+                    ctx.register(
+                        point,
+                        name,
+                        _ProcessSubtitleProvider(rpc, name),
+                        priority=priority,
+                        **meta,
+                    )
+            events = (manifest.get("process") or {}).get("events") or []
+            self._events = [str(event) for event in events if isinstance(event, str)]
+
+            async def forward(event_type: str, payload: dict[str, Any]) -> None:
+                if self._rpc is not None:
+                    with contextlib.suppress(Exception):
+                        await self._rpc.call("on_event", {"event_type": event_type, "payload": payload})
+
+            for event_name in self._events:
+                ctx.subscribe(event_name, lambda payload, name=event_name: forward(name, payload))
+        except Exception:
+            await rpc.close()
+            self._rpc = None
+            raise
+
+    async def on_disable(self) -> None:
+        rpc = self._rpc
+        self._rpc = None
+        if rpc is not None:
+            await rpc.close()

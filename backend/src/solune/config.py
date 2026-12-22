@@ -24,6 +24,13 @@ class Settings(BaseSettings):
     web_dist: Path | None = None
     admin_dist: Path | None = None
     base_path: str = ""
+    # Plugin marketplace: signed index sources, optional mirrors and the trusted Ed25519 public key (base64 / hex).
+    market_urls: list[str] = Field(default_factory=list)
+    market_mirrors: list[str] = Field(default_factory=list)
+    market_public_key: str = ""
+    market_allow_unsigned: bool = False
+    # DLNA / UPnP casting
+    cast_enabled: bool = True
     secret_key: str | None = None
     access_token_minutes: int = 720
     refresh_token_days: int = 30

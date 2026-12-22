@@ -9,12 +9,15 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from .cast import CastService
 from .config import Settings
+from .danmaku import DanmakuService
 from .db import create_engine, create_sessionmaker
 from .events import EventBus
 from .hardware import HardwareInfo
 from .images import ImageService
 from .jobs import JobContext, JobQueue
+from .marketplace import MarketplaceService
 from .metadata import MetadataService
 from .models import Storage
 from .party import PartyManager
@@ -24,6 +27,7 @@ from .plugins.runtime import PluginRuntime
 from .scanner import Scanner
 from .search import SearchService
 from .storage import StorageManager
+from .subtitles_online import AssistantService, SubtitleSearchService
 from .ws import WsHub
 
 
@@ -47,6 +51,11 @@ class AppContext:
     started_at: float = 0.0
     hardware: HardwareInfo = field(default_factory=HardwareInfo)
     party: PartyManager = field(default_factory=PartyManager)
+    danmaku: DanmakuService = None  # type: ignore[assignment]
+    subtitle_search: SubtitleSearchService = None  # type: ignore[assignment]
+    assistant: AssistantService = None  # type: ignore[assignment]
+    cast: CastService = None  # type: ignore[assignment]
+    marketplace: MarketplaceService = None  # type: ignore[assignment]
 
     @classmethod
     def create(cls, settings: Settings) -> AppContext:
@@ -79,6 +88,11 @@ class AppContext:
         ctx.metadata = MetadataService(ctx)
         ctx.scanner = Scanner(ctx)
         ctx.transcode = TranscodeManager(ctx)
+        ctx.danmaku = DanmakuService(ctx)
+        ctx.subtitle_search = SubtitleSearchService(ctx)
+        ctx.assistant = AssistantService(ctx)
+        ctx.cast = CastService(ctx)
+        ctx.marketplace = MarketplaceService(ctx)
         ctx.ws.bind_events(events)
         _register_core_tasks(ctx)
         return ctx

@@ -12,7 +12,7 @@ homepage = "https://github.com/ThzxxArt/Solune"
 
 [permissions]
 "net.outbound" = ["*"]
-"event.subscribe" = ["item.imported", "item.metadata.updated", "library.scanned"]
+"event.subscribe" = ["item.imported", "item.metadata.updated", "library.scanned", "watchlist.new_episode"]
 
 [[capabilities]]
 point = "notification.channel"

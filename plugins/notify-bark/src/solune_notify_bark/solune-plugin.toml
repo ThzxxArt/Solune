@@ -1,0 +1,48 @@
+[plugin]
+id = "notify.bark"
+name = "通知渠道 · Bark（iOS 推送）"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+description = "通过 Bark 服务向 iPhone 推送新剧集、入库与任务通知。默认只订阅追更事件，可配置为任意支持的领域事件。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "📣"
+homepage = "https://github.com/Finb/Bark"
+
+[permissions]
+"net.outbound" = ["*"]
+"event.subscribe" = ["watchlist.new_episode", "item.imported", "library.scanned", "item.metadata.updated"]
+
+[[capabilities]]
+point = "notification.channel"
+name = "bark"
+priority = 50
+
+[capabilities.meta]
+label = "Bark"
+description = "向 iOS 设备推送通知"
+
+[config]
+server = "https://api.day.app"
+device_key = ""
+group = "Solune"
+events = "watchlist.new_episode"
+
+[config_schema.server]
+label = "Bark 服务地址"
+type = "text"
+placeholder = "https://api.day.app"
+
+[config_schema.device_key]
+label = "设备 Key（推送地址最后一段）"
+type = "password"
+
+[config_schema.group]
+label = "通知分组"
+type = "text"
+
+[config_schema.events]
+label = "订阅事件（逗号分隔）"
+type = "text"
+default = "watchlist.new_episode"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Film, ListVideo, Plus, Trash2, X } from 'lucide-vue-next'
+import { Film, ListVideo, Plus, Trash2, Upload, X } from 'lucide-vue-next'
 import MediaImage from '@/components/MediaImage.vue'
 import { api, errorMessage } from '@/lib/api'
 import type { Collection } from '@/lib/types'
@@ -18,6 +18,8 @@ const creating = ref(false)
 const newName = ref('')
 const newDesc = ref('')
 const saving = ref(false)
+const importing = ref(false)
+const importInput = ref<HTMLInputElement | null>(null)
 
 async function load() {
   loading.value = true
@@ -72,6 +74,38 @@ async function remove(collection: Collection) {
 function openCollection(collection: Collection) {
   router.push(`/collections/${collection.id}`)
 }
+
+function pickImportFile() {
+  if (importing.value) return
+  importInput.value?.click()
+}
+
+async function onImportFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  importing.value = true
+  try {
+    let payload: any
+    try {
+      payload = JSON.parse(await file.text())
+    } catch {
+      ui.toast('无法解析片单文件，请选择由拾光导出的 JSON', 'error')
+      return
+    }
+    const res = await api<{ collection: Collection; matched: number; itemsTotal: number }>('/me/collections/import', {
+      method: 'POST',
+      body: { name: payload.name || file.name.replace(/\.json$/i, ''), description: payload.description || '', items: payload.items || [] },
+    })
+    items.value = [res.collection, ...items.value]
+    ui.toast(`已导入片单「${res.collection.name}」，匹配 ${res.matched}/${res.itemsTotal} 部作品`, 'success', 2600)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    importing.value = false
+  }
+}
 </script>
 
 <template>
@@ -82,11 +116,17 @@ function openCollection(collection: Collection) {
         <h1>把喜欢的作品，<span class="text-gradient">收进自己的片单</span></h1>
         <p class="page-head__desc">按主题、心情或片单场合整理电影、剧集、综艺、音乐与相册；在任意详情页点击「加入片单」即可收藏进来。</p>
       </div>
-      <button class="btn btn-primary" type="button" @click="creating = !creating">
-        <X v-if="creating" :size="17" />
-        <Plus v-else :size="17" />
-        {{ creating ? '取消' : '新建片单' }}
-      </button>
+      <div class="page-head__actions">
+        <input ref="importInput" type="file" accept="application/json,.json" class="import-input" aria-label="选择片单文件" @change="onImportFile" />
+        <button class="btn btn-ghost" type="button" :disabled="importing" @click="pickImportFile">
+          <Upload :size="16" /> {{ importing ? '导入中…' : '导入片单' }}
+        </button>
+        <button class="btn btn-primary" type="button" @click="creating = !creating">
+          <X v-if="creating" :size="17" />
+          <Plus v-else :size="17" />
+          {{ creating ? '取消' : '新建片单' }}
+        </button>
+      </div>
     </header>
 
     <transition name="fade">
@@ -131,6 +171,8 @@ function openCollection(collection: Collection) {
           <span v-else class="collection-card__glyph">{{ collection.name.slice(0, 2) }}</span>
           <span class="collection-card__shade"></span>
           <span class="collection-card__count">{{ collection.itemCount }} 部</span>
+          <span v-if="collection.role === 'editor'" class="collection-card__badge">协作</span>
+          <span v-else-if="collection.shared" class="collection-card__badge">已分享</span>
         </div>
         <div class="collection-card__body">
           <strong class="clamp-1">{{ collection.name }}</strong>
@@ -385,5 +427,25 @@ function openCollection(collection: Collection) {
   .collection-card__body strong {
     font-size: 14px;
   }
+}
+.page-head__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.import-input {
+  display: none;
+}
+.collection-card__badge {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1a1206;
+  background: rgba(246, 182, 75, 0.94);
 }
 </style>

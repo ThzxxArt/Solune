@@ -1,7 +1,8 @@
-"""片单 / 合集 (Collections): personal, ordered lists of media items."""
+"""片单 / 合集 (Collections): personal or collaborative lists, sharing and import/export."""
 
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -9,11 +10,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Collection, CollectionItem, MediaItem, utcnow
+from ..access import item_accessible
+from ..models import Collection, CollectionCollaborator, CollectionItem, MediaItem, User, utcnow
 from ..serializers import item_brief
 from .deps import CurrentUser, DbDep, api_error
 
 router = APIRouter(prefix="/me/collections", tags=["collections"])
+shared_router = APIRouter(prefix="/shared", tags=["collections"])
 
 
 class CollectionCreate(BaseModel):
@@ -32,15 +35,52 @@ class CollectionItemAdd(BaseModel):
     itemId: str
 
 
-async def _get_owned(db: AsyncSession, collection_id: str, user_id: str) -> Collection:
+class CollaboratorAdd(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+
+
+class ImportItem(BaseModel):
+    itemId: str | None = None
+    title: str = Field(min_length=1, max_length=512)
+    kind: str | None = None
+    year: int | None = None
+
+
+class CollectionImport(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=2000)
+    items: list[ImportItem] = Field(default_factory=list, max_length=500)
+
+
+async def _role(db: AsyncSession, collection: Collection, user: User) -> str | None:
+    if collection.user_id == user.id:
+        return "owner"
+    link = await db.get(CollectionCollaborator, (collection.id, user.id))
+    return "editor" if link is not None else None
+
+
+async def _get_accessible(
+    db: AsyncSession, collection_id: str, user: User, *, owner_only: bool = False
+) -> tuple[Collection, str]:
     collection = await db.get(Collection, collection_id)
-    if collection is None or collection.user_id != user_id:
+    if collection is None:
         raise api_error(404, "collection_not_found", "片单不存在")
-    return collection
+    role = await _role(db, collection, user)
+    if role is None or (owner_only and role != "owner"):
+        if role is not None and owner_only:
+            raise api_error(403, "forbidden", "只有片单创建者可以执行该操作")
+        raise api_error(404, "collection_not_found", "片单不存在")
+    return collection, role
 
 
 async def _payload(
-    db: AsyncSession, collection: Collection, *, contains_item: str | None = None
+    db: AsyncSession,
+    collection: Collection,
+    *,
+    contains_item: str | None = None,
+    viewer: User | None = None,
+    public_only: bool = False,
+    include_secret: bool = False,
 ) -> dict[str, Any]:
     rows = (
         await db.execute(
@@ -50,17 +90,40 @@ async def _payload(
             .order_by(CollectionItem.position, CollectionItem.added_at)
         )
     ).all()
-    items = [item for _link, item in rows]
+    items: list[MediaItem] = []
+    for _link, item in rows:
+        if await item_accessible(db, item, viewer, public_only=public_only):
+            items.append(item)
+    collaborators = (
+        await db.execute(
+            select(User.id, User.username, User.display_name)
+            .join(CollectionCollaborator, CollectionCollaborator.user_id == User.id)
+            .where(CollectionCollaborator.collection_id == collection.id)
+            .order_by(CollectionCollaborator.added_at)
+        )
+    ).all()
+    owner = await db.get(User, collection.user_id)
     payload: dict[str, Any] = {
         "id": collection.id,
         "name": collection.name,
         "description": collection.description or "",
         "isPublic": bool(collection.is_public),
+        "shared": bool(collection.share_token),
         "itemCount": len(items),
         "cover": next((item.poster or item.backdrop for item in items if item.poster or item.backdrop), None),
         "items": [item_brief(item) for item in items[:120]],
         "createdAt": collection.created_at.isoformat() if collection.created_at else None,
+        "owner": {
+            "id": collection.user_id,
+            "username": owner.username if owner else "",
+            "displayName": owner.display_name if owner else "",
+        },
+        "collaborators": [{"id": row[0], "username": row[1], "displayName": row[2]} for row in collaborators],
     }
+    if include_secret:
+        payload["shareToken"] = collection.share_token
+        if collection.share_token:
+            payload["sharePath"] = f"/shared/collections/{collection.share_token}"
     if contains_item is not None:
         payload["contains"] = any(item.id == contains_item for item in items)
     return payload
@@ -72,16 +135,31 @@ async def list_collections(
     db: DbDep,
     itemId: str | None = Query(default=None, description="同时标注每个片单是否包含该条目"),
 ) -> dict[str, Any]:
-    collections = (
+    owned = (await db.execute(select(Collection).where(Collection.user_id == user.id))).scalars().all()
+    shared_ids = (
         (
             await db.execute(
-                select(Collection).where(Collection.user_id == user.id).order_by(Collection.created_at.desc())
+                select(CollectionCollaborator.collection_id).where(CollectionCollaborator.user_id == user.id)
             )
         )
         .scalars()
         .all()
     )
-    items = [await _payload(db, collection, contains_item=itemId) for collection in collections]
+    shared = (
+        (await db.execute(select(Collection).where(Collection.id.in_(shared_ids)))).scalars().all()
+        if shared_ids
+        else []
+    )
+    by_id = {collection.id: collection for collection in [*owned, *shared]}
+    collections = sorted(by_id.values(), key=lambda c: c.created_at or utcnow(), reverse=True)
+    items: list[dict[str, Any]] = []
+    for collection in collections:
+        payload = await _payload(
+            db, collection, contains_item=itemId, viewer=user, include_secret=collection.user_id == user.id
+        )
+        role = "owner" if collection.user_id == user.id else "editor"
+        payload["role"] = role
+        items.append(payload)
     return {"items": items, "total": len(items)}
 
 
@@ -100,20 +178,83 @@ async def create_collection(body: CollectionCreate, user: CurrentUser, db: DbDep
     db.add(collection)
     await db.commit()
     await db.refresh(collection)
-    return {"collection": await _payload(db, collection)}
+    payload = await _payload(db, collection, viewer=user, include_secret=True)
+    payload["role"] = "owner"
+    return {"collection": payload}
+
+
+@router.post("/import")
+async def import_collection(body: CollectionImport, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    name = body.name.strip()
+    if not name:
+        raise api_error(422, "invalid_name", "片单名称不能为空")
+    collection = Collection(
+        user_id=user.id,
+        name=name[:120],
+        description=(body.description or "").strip()[:2000],
+        created_at=utcnow(),
+    )
+    db.add(collection)
+    await db.flush()
+    matched = 0
+    for position, entry in enumerate(body.items):
+        item: MediaItem | None = None
+        if entry.itemId:
+            candidate = await db.get(MediaItem, entry.itemId)
+            if candidate is not None and await item_accessible(db, candidate, user):
+                item = candidate
+        if item is None:
+            conditions = [
+                MediaItem.deleted_at.is_(None),
+                func.lower(MediaItem.title) == entry.title.strip().lower(),
+            ]
+            if entry.kind:
+                conditions.append(MediaItem.kind == entry.kind)
+            if entry.year:
+                conditions.append(MediaItem.year == entry.year)
+            candidates = (
+                (
+                    await db.execute(
+                        select(MediaItem).where(*conditions).order_by(MediaItem.created_at).limit(10)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for candidate in candidates:
+                if await item_accessible(db, candidate, user):
+                    item = candidate
+                    break
+        if item is None:
+            continue
+        existing = await db.get(CollectionItem, (collection.id, item.id))
+        if existing is None:
+            db.add(
+                CollectionItem(
+                    collection_id=collection.id, item_id=item.id, position=position, added_at=utcnow()
+                )
+            )
+            matched += 1
+    await db.commit()
+    await db.refresh(collection)
+    payload = await _payload(db, collection, viewer=user, include_secret=True)
+    payload["role"] = "owner"
+    return {"collection": payload, "matched": matched, "itemsTotal": len(body.items)}
 
 
 @router.get("/{collection_id}")
 async def get_collection(collection_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
-    collection = await _get_owned(db, collection_id, user.id)
-    return {"collection": await _payload(db, collection)}
+    collection, role = await _get_accessible(db, collection_id, user)
+    payload = await _payload(db, collection, viewer=user, include_secret=role == "owner")
+    payload["role"] = role
+    return {"collection": payload}
 
 
 @router.patch("/{collection_id}")
 async def update_collection(
     collection_id: str, body: CollectionUpdate, user: CurrentUser, db: DbDep
 ) -> dict[str, Any]:
-    collection = await _get_owned(db, collection_id, user.id)
+    collection, role = await _get_accessible(db, collection_id, user)
     if body.name is not None:
         name = body.name.strip()
         if not name:
@@ -125,13 +266,18 @@ async def update_collection(
         collection.is_public = bool(body.isPublic)
     await db.commit()
     await db.refresh(collection)
-    return {"collection": await _payload(db, collection)}
+    payload = await _payload(db, collection, viewer=user, include_secret=role == "owner")
+    payload["role"] = role
+    return {"collection": payload}
 
 
 @router.delete("/{collection_id}")
 async def delete_collection(collection_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
-    collection = await _get_owned(db, collection_id, user.id)
+    collection, _role_name = await _get_accessible(db, collection_id, user, owner_only=True)
     await db.execute(delete(CollectionItem).where(CollectionItem.collection_id == collection.id))
+    await db.execute(
+        delete(CollectionCollaborator).where(CollectionCollaborator.collection_id == collection.id)
+    )
     await db.delete(collection)
     await db.commit()
     return {"ok": True}
@@ -141,9 +287,9 @@ async def delete_collection(collection_id: str, user: CurrentUser, db: DbDep) ->
 async def add_collection_item(
     collection_id: str, body: CollectionItemAdd, user: CurrentUser, db: DbDep
 ) -> dict[str, Any]:
-    collection = await _get_owned(db, collection_id, user.id)
+    collection, role = await _get_accessible(db, collection_id, user)
     item = await db.get(MediaItem, body.itemId)
-    if item is None or item.deleted_at is not None:
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     existing = await db.get(CollectionItem, (collection.id, item.id))
     if existing is None:
@@ -163,18 +309,127 @@ async def add_collection_item(
             )
         )
         await db.commit()
-    return {"collection": await _payload(db, collection)}
+    payload = await _payload(db, collection, viewer=user, include_secret=role == "owner")
+    payload["role"] = role
+    return {"collection": payload}
 
 
 @router.delete("/{collection_id}/items/{item_id}")
 async def remove_collection_item(
     collection_id: str, item_id: str, user: CurrentUser, db: DbDep
 ) -> dict[str, Any]:
-    collection = await _get_owned(db, collection_id, user.id)
+    collection, role = await _get_accessible(db, collection_id, user)
     await db.execute(
         delete(CollectionItem).where(
             CollectionItem.collection_id == collection.id, CollectionItem.item_id == item_id
         )
     )
     await db.commit()
-    return {"collection": await _payload(db, collection)}
+    payload = await _payload(db, collection, viewer=user, include_secret=role == "owner")
+    payload["role"] = role
+    return {"collection": payload}
+
+
+@router.post("/{collection_id}/share")
+async def enable_share(collection_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    collection, _role_name = await _get_accessible(db, collection_id, user, owner_only=True)
+    if not collection.share_token:
+        collection.share_token = secrets.token_urlsafe(12)
+    collection.is_public = True
+    await db.commit()
+    await db.refresh(collection)
+    return {
+        "ok": True,
+        "shareToken": collection.share_token,
+        "sharePath": f"/shared/collections/{collection.share_token}",
+        "collection": await _payload(db, collection, viewer=user, include_secret=True),
+    }
+
+
+@router.delete("/{collection_id}/share")
+async def disable_share(collection_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    collection, _role_name = await _get_accessible(db, collection_id, user, owner_only=True)
+    collection.share_token = None
+    collection.is_public = False
+    await db.commit()
+    await db.refresh(collection)
+    return {"ok": True, "collection": await _payload(db, collection, viewer=user, include_secret=True)}
+
+
+@router.get("/{collection_id}/export")
+async def export_collection(collection_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    collection, _role = await _get_accessible(db, collection_id, user)
+    payload = await _payload(db, collection, viewer=user)
+    return {
+        "format": "solune.collection",
+        "version": 1,
+        "name": payload["name"],
+        "description": payload["description"],
+        "exportedAt": utcnow().isoformat(),
+        "items": [
+            {
+                "itemId": item["id"],
+                "title": item["title"],
+                "kind": item["kind"],
+                "year": item.get("year"),
+            }
+            for item in payload["items"]
+        ],
+    }
+
+
+@router.get("/{collection_id}/collaborators")
+async def list_collaborators(collection_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    collection, _role = await _get_accessible(db, collection_id, user)
+    payload = await _payload(db, collection, viewer=user)
+    return {"items": payload["collaborators"], "total": len(payload["collaborators"])}
+
+
+@router.post("/{collection_id}/collaborators")
+async def add_collaborator(
+    collection_id: str, body: CollaboratorAdd, user: CurrentUser, db: DbDep
+) -> dict[str, Any]:
+    collection, _role_name = await _get_accessible(db, collection_id, user, owner_only=True)
+    target = (
+        (await db.execute(select(User).where(func.lower(User.username) == body.username.strip().lower())))
+        .scalars()
+        .first()
+    )
+    if target is None:
+        raise api_error(404, "user_not_found", "用户不存在")
+    if target.id == collection.user_id:
+        raise api_error(422, "invalid_collaborator", "创建者已在片单中")
+    if await db.get(CollectionCollaborator, (collection.id, target.id)) is None:
+        db.add(CollectionCollaborator(collection_id=collection.id, user_id=target.id, added_at=utcnow()))
+        await db.commit()
+    payload = await _payload(db, collection, viewer=user)
+    return {"collection": payload, "collaborators": payload["collaborators"]}
+
+
+@router.delete("/{collection_id}/collaborators/{user_id}")
+async def remove_collaborator(
+    collection_id: str, user_id: str, user: CurrentUser, db: DbDep
+) -> dict[str, Any]:
+    collection, _role_name = await _get_accessible(db, collection_id, user, owner_only=True)
+    await db.execute(
+        delete(CollectionCollaborator).where(
+            CollectionCollaborator.collection_id == collection.id,
+            CollectionCollaborator.user_id == user_id,
+        )
+    )
+    await db.commit()
+    payload = await _payload(db, collection, viewer=user)
+    return {"collection": payload, "collaborators": payload["collaborators"]}
+
+
+@shared_router.get("/collections/{token}")
+async def view_shared_collection(token: str, db: DbDep) -> dict[str, Any]:
+    collection = (
+        (await db.execute(select(Collection).where(Collection.share_token == token))).scalars().first()
+    )
+    if collection is None or not collection.share_token:
+        raise api_error(404, "collection_not_found", "分享的片单不存在或已关闭分享")
+    payload = await _payload(db, collection, public_only=True)
+    payload.pop("shareToken", None)
+    payload.pop("collaborators", None)
+    return {"collection": payload}

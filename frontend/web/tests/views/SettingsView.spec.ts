@@ -61,6 +61,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  delete document.documentElement.dataset.tv
 })
 
 async function mountView(apiImpl = defaultApi(), user: User = admin) {
@@ -313,5 +314,54 @@ describe('SettingsView', () => {
     )
     expect(wrapper.find('.key-list').exists()).toBe(false)
     expect(wrapper.text()).toContain('还没有创建任何 API 密钥。')
+  })
+
+  it('toggles TV focus mode, persists the preference and reflects stored state', async () => {
+    const { wrapper, auth } = await mountView()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const updateSpy = vi.spyOn(auth, 'updateProfile').mockResolvedValue({ ...admin })
+    const tvSwitch = wrapper.find('[aria-label="TV 焦点模式"]')
+    expect(tvSwitch.exists()).toBe(true)
+    expect(tvSwitch.classes()).not.toContain('on')
+    expect(tvSwitch.attributes('aria-checked')).toBe('false')
+
+    await tvSwitch.trigger('click')
+    await flushPromises()
+    expect(localStorage.getItem('solune.tv')).toBe('1')
+    expect(document.documentElement.dataset.tv).toBe('on')
+    expect(updateSpy).toHaveBeenCalledWith({ preferences: { tvMode: true } })
+    expect(toastSpy).toHaveBeenCalledWith('已开启 TV 焦点模式', 'success', 1800)
+    expect(tvSwitch.classes()).toContain('on')
+    expect(tvSwitch.attributes('aria-checked')).toBe('true')
+
+    await tvSwitch.trigger('click')
+    await flushPromises()
+    expect(localStorage.getItem('solune.tv')).toBeNull()
+    expect(document.documentElement.dataset.tv).toBeUndefined()
+    expect(updateSpy).toHaveBeenCalledWith({ preferences: { tvMode: false } })
+    expect(toastSpy).toHaveBeenCalledWith('已关闭 TV 焦点模式', 'success', 1800)
+    expect(tvSwitch.classes()).not.toContain('on')
+    expect(tvSwitch.attributes('aria-checked')).toBe('false')
+
+    // Persistence failure shows an error toast.
+    updateSpy.mockRejectedValueOnce(new Error('保存失败'))
+    await tvSwitch.trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('保存失败', 'error')
+    expect(localStorage.getItem('solune.tv')).toBe('1')
+
+    // Stored local preference enables the switch on mount.
+    localStorage.clear()
+    delete document.documentElement.dataset.tv
+    pinia = freshPinia()
+    const preset = await mountView()
+    expect(preset.wrapper.find('[aria-label="TV 焦点模式"]').classes()).not.toContain('on')
+    localStorage.setItem('solune.tv', '1')
+    pinia = freshPinia()
+    const stored = await mountView()
+    const storedSwitch = stored.wrapper.find('[aria-label="TV 焦点模式"]')
+    expect(storedSwitch.classes()).toContain('on')
+    expect(storedSwitch.attributes('aria-checked')).toBe('true')
   })
 })

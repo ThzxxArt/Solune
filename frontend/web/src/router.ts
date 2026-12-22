@@ -28,6 +28,12 @@ const routes: RouteRecordRaw[] = [
   { path: '/collections', name: 'collections', component: () => import('@/views/CollectionsView.vue') },
   { path: '/collections/:id', name: 'collection', component: () => import('@/views/CollectionDetailView.vue') },
   { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
+  {
+    path: '/shared/collections/:token',
+    name: 'shared-collection',
+    component: () => import('@/views/SharedCollectionView.vue'),
+    meta: { bare: true, public: true },
+  },
   { path: '/me', name: 'me', component: () => import('@/views/MyView.vue') },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]

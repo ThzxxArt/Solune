@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .jobs import JobCancelled, JobContext
 from .kinds import KindSpec, episode_kind, image_kind, kind_for_library, season_kind, track_kind
-from .models import Library, LibraryPath, MediaFile, MediaItem, MediaStream, utcnow
+from .models import Library, LibraryPath, MediaFile, MediaItem, MediaStream, Subscription, utcnow
 from .naming import (
     NameParser,
     ParsedName,
@@ -163,6 +163,18 @@ class Scanner:
                 .all()
             )
             path_specs = [(row.storage_id, row.root_path, list(row.exclude or [])) for row in path_rows]
+            existing_episode_ids = set(
+                (
+                    await session.execute(
+                        select(MediaItem.id).where(
+                            MediaItem.library_id == library_id,
+                            MediaItem.kind.like("%.episode"),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
 
         await self._report(progress, 0.02, "正在枚举文件…")
         entries = await asyncio.to_thread(self._enumerate, spec, path_specs)
@@ -236,6 +248,54 @@ class Scanner:
 
         for top_id in top_targets:
             self.ctx.events.publish("item.imported", {"itemId": top_id, "libraryId": library_id})
+
+        # Follow / watchlist notifications for newly imported episodes (追更).
+        watch_events: list[dict[str, Any]] = []
+        async with self.ctx.sessionmaker() as session:
+            episode_rows = (
+                (
+                    await session.execute(
+                        select(MediaItem).where(
+                            MediaItem.library_id == library_id,
+                            MediaItem.kind.like("%.episode"),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for episode in episode_rows:
+                if episode.id in existing_episode_ids:
+                    continue
+                if not episode.series_id:
+                    continue
+                subscribers = (
+                    (
+                        await session.execute(
+                            select(Subscription.user_id).where(Subscription.series_id == episode.series_id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if not subscribers:
+                    continue
+                series = await session.get(MediaItem, episode.series_id)
+                watch_events.append(
+                    {
+                        "seriesId": episode.series_id,
+                        "episodeId": episode.id,
+                        "seriesTitle": series.title if series else "",
+                        "episodeTitle": episode.title,
+                        "seasonNumber": episode.season_number,
+                        "episodeNumber": episode.episode_number,
+                        "userIds": list(subscribers),
+                        "libraryId": library_id,
+                    }
+                )
+        for event in watch_events:
+            self.ctx.events.publish("episode.imported", event)
+            self.ctx.events.publish("watchlist.new_episode", event)
 
         stats.duration_s = time.monotonic() - started
         payload = stats.to_dict()

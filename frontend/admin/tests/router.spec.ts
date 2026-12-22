@@ -22,13 +22,18 @@ describe('router', () => {
     expect(resolved.meta.title).toBe('媒体库')
     expect(resolved.meta.subtitle).toContain('扫描目录')
 
+    const market = router.resolve('/market')
+    expect(market.name).toBe('market')
+    expect(market.meta.title).toBe('插件市场')
+    expect(market.meta.subtitle).toContain('签名索引')
+
     const login = router.resolve('/login')
     expect(login.name).toBe('login')
     expect(login.meta.public).toBe(true)
     expect(login.meta.bare).toBe(true)
 
     expect(router.getRoutes().map((r) => r.name)).toEqual(
-      expect.arrayContaining(['login', 'dashboard', 'libraries', 'items', 'review', 'users', 'plugins', 'jobs', 'system']),
+      expect.arrayContaining(['login', 'dashboard', 'libraries', 'items', 'market', 'review', 'users', 'plugins', 'jobs', 'system']),
     )
     expect(router.options.history.base).toBe('/admin')
   })

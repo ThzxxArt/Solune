@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import DetailView from '@/views/DetailView.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import { api } from '@/lib/api'
@@ -818,5 +819,143 @@ describe('DetailView', () => {
     )
     expect(nullCase.wrapper.find('.detail__error h2').text()).toBe('没有找到这部作品')
     expect(nullCase.wrapper.find('.detail__error p').text()).toBe('它可能已经从媒体库中移除。')
+  })
+
+  it('toggles subscriptions for series roots and handles busy/failure/load-error states', async () => {
+    const subscriptionKind = makeKind({
+      kind: 'series',
+      label: '剧集',
+      icon: 'tv',
+      episodeLabel: '集',
+      structure: 'series',
+    })
+    const seriesRoot: Item = {
+      id: 'sub-series',
+      kind: 'series',
+      title: '追更剧集',
+      overview: '',
+      children: [],
+      library: { id: 'lib-s', name: '剧集库', kind: 'series', kindInfo: subscriptionKind },
+    }
+    let subscribed = false
+    let resolvePost!: (v: any) => void
+    let deferPost = false
+    const calls: Array<[string, any]> = []
+    const apiImpl = async (path: string, options?: any) => {
+      calls.push([path, options])
+      if (path === '/items/sub-series' || path === '/items/sub-series-2') {
+        return { item: { ...seriesRoot, id: path.split('/')[2] } }
+      }
+      if (path.endsWith('/similar')) return { items: [] }
+      if (path === '/me/subscriptions/sub-series' && !options?.method) return { subscribed }
+      if (path === '/me/subscriptions/sub-series-2' && !options?.method) return { subscribed: true }
+      if (path === '/me/subscriptions' && options?.method === 'POST') {
+        if (deferPost) return new Promise((r) => (resolvePost = r))
+        subscribed = true
+        return {}
+      }
+      if (path === '/me/subscriptions/sub-series' && options?.method === 'DELETE') {
+        subscribed = false
+        return {}
+      }
+      return {}
+    }
+    const { wrapper } = await mountDetail(apiImpl, '/item/sub-series')
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    expect(mockedApi).toHaveBeenCalledWith('/me/subscriptions/sub-series')
+    expect(wrapper.find('[aria-label="追更"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="取消追更"]').exists()).toBe(false)
+
+    // Busy subscription request disables the button and ignores duplicate clicks.
+    deferPost = true
+    await wrapper.find('[aria-label="追更"]').trigger('click')
+    await nextTick()
+    const busyBtn = wrapper.find('[aria-label="追更"]')
+    expect(busyBtn.attributes('disabled')).toBeDefined()
+    await busyBtn.trigger('click')
+    expect(calls.filter(([p, o]) => p === '/me/subscriptions' && o?.method === 'POST')).toHaveLength(1)
+    resolvePost({})
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('已追更，新剧集入库时会通知你', 'success', 2200)
+    expect(wrapper.find('[aria-label="取消追更"]').classes()).toContain('is-active')
+    deferPost = false
+
+    // Unsubscribe
+    await wrapper.find('[aria-label="取消追更"]').trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/me/subscriptions/sub-series', { method: 'DELETE' })
+    expect(toastSpy).toHaveBeenCalledWith('已取消追更', 'info', 1600)
+    expect(wrapper.find('[aria-label="追更"]').exists()).toBe(true)
+
+    // Subscribe failure keeps unsubscribed state.
+    mockedApi.mockRejectedValueOnce(new Error('订阅失败'))
+    await wrapper.find('[aria-label="追更"]').trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('订阅失败', 'error')
+    expect(wrapper.find('[aria-label="追更"]').exists()).toBe(true)
+
+    // Already subscribed on load renders the cancel state.
+    pinia = freshPinia()
+    const already = await mountDetail(apiImpl, '/item/sub-series-2')
+    expect(already.wrapper.find('[aria-label="取消追更"]').exists()).toBe(true)
+    expect(already.wrapper.find('[aria-label="取消追更"]').classes()).toContain('is-active')
+
+    // Load failure silently falls back to unsubscribed.
+    pinia = freshPinia()
+    const loadFail = await mountDetail(async (path: string) => {
+      if (path === '/items/sub-series') return { item: seriesRoot }
+      if (path === '/me/subscriptions/sub-series') throw new Error('订阅加载失败')
+      return { items: [] }
+    }, '/item/sub-series')
+    expect(loadFail.wrapper.find('[aria-label="追更"]').exists()).toBe(true)
+
+    // Non-root series items (episodes/seasons) do not show subscription controls.
+    pinia = freshPinia()
+    mockedApi.mockClear()
+    const episodeItem: Item = { ...seriesRoot, id: 'ep1', kind: 'series.episode', title: '第一集' }
+    const nonRoot = await mountDetail(async (path: string) => {
+      if (path === '/items/ep1') return { item: episodeItem }
+      return { items: [] }
+    }, '/item/ep1')
+    expect(nonRoot.wrapper.find('[aria-label="追更"]').exists()).toBe(false)
+    expect(mockedApi.mock.calls.some(([p]) => String(p).startsWith('/me/subscriptions'))).toBe(false)
+  })
+
+  it('opens the share poster modal with an encoded token and download link, and closes it', async () => {
+    localStorage.setItem('solune.access', 'abc+def')
+    const { wrapper } = await mountDetail(movieApi(), '/item/it1')
+    const openBtn = wrapper.find('[aria-label="分享海报"]')
+    expect(openBtn.exists()).toBe(true)
+    expect(wrapper.find('.poster-modal').exists()).toBe(false)
+
+    await openBtn.trigger('click')
+    const modal = wrapper.find('.poster-modal')
+    expect(modal.exists()).toBe(true)
+    expect(modal.attributes('role')).toBe('dialog')
+    expect(modal.text()).toContain('分享海报')
+    const expectedUrl = '/api/v1/items/it1/share-poster?token=abc%2Bdef'
+    expect(wrapper.find('.poster-preview img').attributes('src')).toBe(expectedUrl)
+    expect(wrapper.find('.poster-preview img').attributes('alt')).toBe('电影标题 分享海报')
+    const download = wrapper.find('.poster-actions a')
+    expect(download.attributes('href')).toBe(expectedUrl)
+    expect(download.attributes('download')).toBe('solune-电影标题-poster.jpg')
+    expect(download.text()).toContain('下载海报')
+
+    // Inner modal click does not dismiss (mask self only)
+    await wrapper.find('.poster-modal').trigger('mousedown')
+    expect(wrapper.find('.poster-modal').exists()).toBe(true)
+
+    // Close via header X, footer close button, and mask.
+    await wrapper.find('.poster-modal .modal-card__close').trigger('click')
+    expect(wrapper.find('.poster-modal').exists()).toBe(false)
+
+    await openBtn.trigger('click')
+    await wrapper.find('.poster-actions .btn-ghost').trigger('click')
+    expect(wrapper.find('.poster-modal').exists()).toBe(false)
+
+    await openBtn.trigger('click')
+    await wrapper.find('.modal-mask').trigger('mousedown')
+    expect(wrapper.find('.poster-modal').exists()).toBe(false)
   })
 })

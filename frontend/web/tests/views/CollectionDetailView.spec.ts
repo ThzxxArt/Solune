@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import CollectionDetailView from '@/views/CollectionDetailView.vue'
 import { api } from '@/lib/api'
 import { useUiStore } from '@/stores/ui'
@@ -34,6 +35,10 @@ function makeCollection(overrides: Partial<Collection> = {}): Collection {
 beforeEach(() => {
   pinia = freshPinia()
   mockedApi.mockReset()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 async function mountView(apiImpl?: (path: string, options?: any) => Promise<any>) {
@@ -151,7 +156,7 @@ describe('CollectionDetailView', () => {
     const { wrapper, push } = await mountView()
     await flushPromises()
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(false)
-    const deleteBtn = wrapper.find('.collection-hero__actions .btn-ghost')
+    const deleteBtn = wrapper.findAll('.collection-hero__actions .btn-ghost').find((b) => b.text().includes('删除片单'))!
     await deleteBtn.trigger('click')
     expect(confirmSpy).toHaveBeenCalled()
     expect(push).not.toHaveBeenCalled()
@@ -171,5 +176,298 @@ describe('CollectionDetailView', () => {
     await flushPromises()
     expect(toastSpy).toHaveBeenCalledWith('删除失败', 'error')
     expect(push).not.toHaveBeenCalled()
+  })
+
+  it('toggles the public share link, shows the URL and handles failures/busy state', async () => {
+    const base = makeCollection({ shared: false, sharePath: '' })
+    const shared = makeCollection({ shared: true, sharePath: '/shared/collections/tok123' })
+    let resolvePost!: (v: any) => void
+    let pendingPost = false
+    const { wrapper } = await mountView(async (path, options) => {
+      if (path === '/me/collections/c1' && !options?.method) return { collection: base }
+      if (path === '/me/collections/c1/share' && options?.method === 'POST') {
+        if (pendingPost) return new Promise((r) => (resolvePost = r))
+        return { collection: shared }
+      }
+      if (path === '/me/collections/c1/share' && options?.method === 'DELETE') {
+        return { collection: base }
+      }
+      return {}
+    })
+    await flushPromises()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    expect(wrapper.find('.share-row').exists()).toBe(false)
+
+    const shareBtn = wrapper.findAll('.collection-hero__actions button').find((b) => b.text().includes('生成分享链接'))!
+    await shareBtn.trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/me/collections/c1/share', { method: 'POST' })
+    expect(toastSpy).toHaveBeenCalledWith('分享链接已开启，复制发给朋友吧', 'success', 2200)
+    expect(wrapper.find('.share-row__link').text()).toBe(`${window.location.origin}/shared/collections/tok123`)
+    const closeShareBtn = wrapper.findAll('.collection-hero__actions button').find((b) => b.text().includes('关闭分享'))!
+    expect(closeShareBtn.exists()).toBe(true)
+
+    await closeShareBtn.trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/me/collections/c1/share', { method: 'DELETE' })
+    expect(toastSpy).toHaveBeenCalledWith('已关闭分享链接', 'success', 2200)
+    expect(wrapper.find('.share-row').exists()).toBe(false)
+    expect(wrapper.findAll('.collection-hero__actions button').some((b) => b.text().includes('生成分享链接'))).toBe(true)
+
+    // failure path leaves the button idle and reports the error
+    mockedApi.mockRejectedValueOnce(new Error('分享失败'))
+    await wrapper.findAll('.collection-hero__actions button').find((b) => b.text().includes('生成分享链接'))!.trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('分享失败', 'error')
+
+    // busy state disables the button and ignores duplicate clicks
+    pinia = freshPinia()
+    pendingPost = true
+    mockedApi.mockReset()
+    const busy = await mountView(async (path, options) => {
+      if (path === '/me/collections/c1' && !options?.method) return { collection: base }
+      if (path === '/me/collections/c1/share' && options?.method === 'POST') {
+        return new Promise((r) => (resolvePost = r))
+      }
+      return {}
+    })
+    await flushPromises()
+    const busyBtn = busy.wrapper.findAll('.collection-hero__actions button').find((b) => b.text().includes('生成分享链接'))!
+    await busyBtn.trigger('click')
+    await nextTick()
+    expect(busyBtn.attributes('disabled')).toBeDefined()
+    await busyBtn.trigger('click')
+    expect(mockedApi.mock.calls.filter(([p, o]) => p === '/me/collections/c1/share' && o?.method === 'POST')).toHaveLength(1)
+    resolvePost({ collection: shared })
+    await flushPromises()
+    expect(busy.wrapper.find('.share-row__link').exists()).toBe(true)
+  })
+
+  it('copies the share link and handles clipboard failures', async () => {
+    const shared = makeCollection({ shared: true, sharePath: '/shared/collections/tok123' })
+    const { wrapper } = await mountView(async (path) => {
+      if (path === '/me/collections/c1') return { collection: shared }
+      return {}
+    })
+    await flushPromises()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    vi.useFakeTimers()
+
+    const copyBtn = wrapper.find('.share-row button')
+    await copyBtn.trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/shared/collections/tok123`)
+    expect(toastSpy).toHaveBeenCalledWith('分享链接已复制', 'success', 1600)
+    expect(copyBtn.text()).toContain('已复制')
+    vi.advanceTimersByTime(1800)
+    await flushPromises()
+    expect(copyBtn.text()).toContain('复制链接')
+
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    await copyBtn.trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('复制失败，请手动复制链接', 'error')
+    expect(copyBtn.text()).toContain('复制链接')
+  })
+
+  it('invites and removes collaborators for the owner, including validation and errors', async () => {
+    const bob = { id: 'u2', username: 'bob', displayName: '朋友' }
+    const alice = { id: 'u3', username: 'alice', displayName: '' }
+    const base = makeCollection({
+      shared: true,
+      sharePath: '/shared/collections/tok123',
+      collaborators: [bob],
+    })
+    let resolveAdd!: (v: any) => void
+    let deferAdd = false
+    const { wrapper } = await mountView(async (path, options) => {
+      if (path === '/me/collections/c1' && !options?.method) return { collection: base }
+      if (path === '/me/collections/c1/collaborators' && options?.method === 'POST') {
+        if (deferAdd) return new Promise((r) => (resolveAdd = r))
+        return { collection: { ...base, collaborators: [bob, alice] } }
+      }
+      if (path === '/me/collections/c1/collaborators/u2' && options?.method === 'DELETE') {
+        return { collection: { ...base, collaborators: [] } }
+      }
+      return {}
+    })
+    await flushPromises()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+
+    expect(wrapper.findAll('.collab-chip')).toHaveLength(1)
+    expect(wrapper.find('.collab-chip').text()).toContain('朋友')
+    expect(wrapper.find('[aria-label="移除协作者 bob"]').exists()).toBe(true)
+    expect(wrapper.find('.collab-form').exists()).toBe(true)
+
+    // blank submission is ignored
+    await wrapper.find('.collab-form').trigger('submit')
+    expect(mockedApi).not.toHaveBeenCalledWith('/me/collections/c1/collaborators', expect.anything())
+
+    const input = wrapper.find('[aria-label="协作者用户名"]')
+    await input.setValue('   ')
+    await wrapper.find('.collab-form').trigger('submit')
+    expect(mockedApi).not.toHaveBeenCalledWith('/me/collections/c1/collaborators', expect.anything())
+
+    await input.setValue('  alice  ')
+    await wrapper.find('.collab-form').trigger('submit')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/me/collections/c1/collaborators', {
+      method: 'POST',
+      body: { username: 'alice' },
+    })
+    expect(toastSpy).toHaveBeenCalledWith('已邀请 @alice 协作', 'success', 2000)
+    expect(wrapper.findAll('.collab-chip')).toHaveLength(2)
+    expect(wrapper.findAll('.collab-chip')[1].text()).toContain('alice')
+    expect((input.element as HTMLInputElement).value).toBe('')
+
+    // busy guard while request is in flight
+    deferAdd = true
+    await input.setValue('alice')
+    await wrapper.find('.collab-form').trigger('submit')
+    await nextTick()
+    await wrapper.find('.collab-form').trigger('submit')
+    expect(
+      mockedApi.mock.calls.filter(([p, o]) => p === '/me/collections/c1/collaborators' && o?.method === 'POST'),
+    ).toHaveLength(2)
+    resolveAdd({ collection: { ...base, collaborators: [bob, alice] } })
+    await flushPromises()
+    deferAdd = false
+
+    // invite failure
+    await input.setValue('bad')
+    mockedApi.mockRejectedValueOnce(new Error('邀请失败'))
+    await wrapper.find('.collab-form').trigger('submit')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('邀请失败', 'error')
+
+    // remove collaborator success and failure
+    await wrapper.find('[aria-label="移除协作者 bob"]').trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/me/collections/c1/collaborators/u2', { method: 'DELETE' })
+    expect(toastSpy).toHaveBeenCalledWith('已移除协作者', 'info', 1600)
+    expect(wrapper.find('[aria-label="移除协作者 bob"]').exists()).toBe(false)
+    expect(wrapper.find('.muted').text()).toContain('还没有协作者')
+
+    // restore a chip to test failure path
+    pinia = freshPinia()
+    mockedApi.mockReset()
+    const removeFail = await mountView(async (path, options) => {
+      if (path === '/me/collections/c1' && !options?.method) {
+        return { collection: makeCollection({ collaborators: [bob] }) }
+      }
+      if (path.includes('/collaborators/') && options?.method === 'DELETE') {
+        throw new Error('移除失败')
+      }
+      return {}
+    })
+    await flushPromises()
+    const ui2 = useUiStore(pinia)
+    const toastSpy2 = vi.spyOn(ui2, 'toast')
+    await removeFail.wrapper.find('[aria-label="移除协作者 bob"]').trigger('click')
+    await flushPromises()
+    expect(toastSpy2).toHaveBeenCalledWith('移除失败', 'error')
+    expect(removeFail.wrapper.findAll('.collab-chip')).toHaveLength(1)
+  })
+
+  it('hides owner-only sharing and collaborator controls from editors', async () => {
+    const bob = { id: 'u2', username: 'bob', displayName: '朋友' }
+    const editorCollection = makeCollection({
+      role: 'editor',
+      shared: true,
+      sharePath: '/shared/collections/tok123',
+      collaborators: [bob],
+    })
+    const { wrapper } = await mountView(async (path) => {
+      if (path === '/me/collections/c1') return { collection: editorCollection }
+      return {}
+    })
+    await flushPromises()
+    expect(wrapper.find('.share-row__link').text()).toContain('/shared/collections/tok123')
+    expect(wrapper.find('.collab-row').exists()).toBe(true)
+    expect(wrapper.findAll('.collab-chip')).toHaveLength(1)
+    expect(wrapper.find('.collab-form').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="移除协作者 bob"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('生成分享链接')
+    expect(wrapper.text()).not.toContain('关闭分享')
+    expect(wrapper.text()).not.toContain('删除片单')
+    expect(wrapper.text()).toContain('导出 JSON')
+
+    pinia = freshPinia()
+    mockedApi.mockReset()
+    const editorNoCollab = await mountView(async (path) => {
+      if (path === '/me/collections/c1') {
+        return { collection: makeCollection({ role: 'editor', shared: true, sharePath: '/shared/collections/x', collaborators: [] }) }
+      }
+      return {}
+    })
+    await flushPromises()
+    expect(editorNoCollab.wrapper.find('.collab-row').exists()).toBe(false)
+  })
+
+  it('exports the collection to a JSON blob download and handles errors', async () => {
+    const collection = makeCollection()
+    let resolveExport!: (v: any) => void
+    let deferExport = false
+    const { wrapper } = await mountView(async (path, options) => {
+      if (path === '/me/collections/c1' && !options?.method) return { collection }
+      if (path === '/me/collections/c1/export') {
+        if (deferExport) return new Promise((r) => (resolveExport = r))
+        return { name: collection.name, items: [{ id: 'm1' }] }
+      }
+      return {}
+    })
+    await flushPromises()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export-url')
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL')
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const anchors: HTMLAnchorElement[] = []
+    const originalCreate = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string, options?: any) => {
+      const element = originalCreate(tag, options)
+      if (String(tag).toLowerCase() === 'a') anchors.push(element as HTMLAnchorElement)
+      return element
+    }) as any)
+
+    const exportBtn = () => wrapper.findAll('.collection-hero__actions button').find((b) => b.text().includes('导出'))!
+    await exportBtn().trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/me/collections/c1/export')
+    expect(createUrl).toHaveBeenCalledTimes(1)
+    const blob = createUrl.mock.calls[0][0] as Blob
+    expect(blob).toBeInstanceOf(Blob)
+    expect(blob.type).toBe('application/json')
+    expect(anchors).toHaveLength(1)
+    expect(anchors[0].getAttribute('href')).toBe('blob:export-url')
+    expect(anchors[0].getAttribute('download')).toBe('我的片单.solune.json')
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(document.body.contains(anchors[0])).toBe(false)
+    expect(revokeUrl).toHaveBeenCalledWith('blob:export-url')
+    expect(toastSpy).toHaveBeenCalledWith('片单已导出为 JSON', 'success', 2000)
+    expect(exportBtn().text()).toContain('导出 JSON')
+    expect((exportBtn().element as HTMLButtonElement).disabled).toBe(false)
+
+    // pending state disables the export button
+    deferExport = true
+    await exportBtn().trigger('click')
+    await nextTick()
+    expect(exportBtn().text()).toContain('导出中')
+    expect((exportBtn().element as HTMLButtonElement).disabled).toBe(true)
+    resolveExport({ name: 'x' })
+    await flushPromises()
+    expect(exportBtn().text()).toContain('导出 JSON')
+
+    // failure path
+    deferExport = false
+    mockedApi.mockRejectedValueOnce(new Error('导出失败'))
+    await exportBtn().trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('导出失败', 'error')
+    expect((exportBtn().element as HTMLButtonElement).disabled).toBe(false)
   })
 })

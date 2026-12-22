@@ -1,0 +1,40 @@
+[plugin]
+id = "subtitle.assrt"
+name = "字幕搜索 · 伪射手 Assrt"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+description = "通过 伪射手（assrt.net）开放 API 搜索并下载中文字幕，适合国产剧与动画。默认关闭，需要填写你的 API Token。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🎞️"
+homepage = "https://assrt.net"
+
+[permissions]
+"net.outbound" = ["api.assrt.net"]
+
+[[capabilities]]
+point = "subtitle.provider"
+name = "assrt"
+priority = 55
+
+[capabilities.meta]
+label = "伪射手"
+description = "搜索并下载 Assrt 中文字幕"
+
+[config]
+enabled = false
+token = ""
+base_url = "https://api.assrt.net/v1"
+
+[config_schema.enabled]
+label = "启用伪射手"
+type = "boolean"
+
+[config_schema.token]
+label = "API Token"
+type = "password"
+
+[config_schema.base_url]
+label = "API 地址"
+type = "text"

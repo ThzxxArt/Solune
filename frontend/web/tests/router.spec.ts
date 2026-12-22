@@ -24,6 +24,11 @@ beforeEach(() => {
 describe('router', () => {
   it('redirects unauthenticated users to login and preserves the redirect target', async () => {
     mockedRefresh.mockResolvedValue(null)
+    await router.push('/shared/collections/tok123')
+    expect(router.currentRoute.value.name).toBe('shared-collection')
+    expect(router.currentRoute.value.path).toBe('/shared/collections/tok123')
+    expect(mockedRefresh).toHaveBeenCalled()
+
     await router.push('/login')
     expect(router.currentRoute.value.name).toBe('login')
     expect(mockedRefresh).toHaveBeenCalled()
@@ -60,6 +65,7 @@ describe('router', () => {
       ['/shorts', 'shorts'],
       ['/collections', 'collections'],
       ['/collections/c1', 'collection'],
+      ['/shared/collections/tok123', 'shared-collection'],
       ['/settings', 'settings'],
       ['/me', 'me'],
       ['/play/it1', 'play'],

@@ -60,6 +60,8 @@ class LibraryCreateRequest(BaseModel):
     icon: str | None = Field(default=None, max_length=64)
     paths: list[LibraryPathInput] = Field(min_length=1)
     options: dict[str, Any] = Field(default_factory=dict)
+    visibility: str = "public"
+    allowedUserIds: list[str] = Field(default_factory=list)
 
 
 class LibraryUpdateRequest(BaseModel):
@@ -68,6 +70,8 @@ class LibraryUpdateRequest(BaseModel):
     sortOrder: int | None = None
     options: dict[str, Any] | None = None
     paths: list[LibraryPathInput] | None = None
+    visibility: str | None = None
+    allowedUserIds: list[str] | None = None
 
 
 class ScanRequest(BaseModel):
@@ -86,6 +90,7 @@ class ItemUpdateRequest(BaseModel):
     genres: list[str] | None = None
     tags: list[str] | None = None
     locked: list[str] | None = None
+    ageRating: int | None = Field(default=None, ge=0, le=21)
 
 
 class UserCreateRequest(BaseModel):
@@ -375,6 +380,8 @@ async def _admin_library_payload(ctx: CtxDep, db: AsyncSession, library: Library
             ],
             "fileCount": file_count,
             "scanJob": job_public(scan_job) if scan_job is not None else None,
+            "visibility": library.visibility or "public",
+            "allowedUserIds": list(library.allowed_user_ids or []),
         }
     )
     return payload
@@ -405,6 +412,10 @@ async def admin_create_library(
     spec = kind_for_library(ctx.registry, body.kind)
     if spec is None:
         raise api_error(422, "unknown_kind", f"没有插件提供媒体类型 {body.kind!r}")
+    if body.kind not in all_kinds(ctx.registry):
+        raise api_error(422, "unknown_kind", f"没有插件提供媒体类型 {body.kind!r}")
+    if body.visibility not in {"public", "restricted"}:
+        raise api_error(422, "invalid_visibility", "可见性只能是 public 或 restricted")
     validated = _validate_paths(body.paths)
     storage = await _get_local_storage(db)
     max_order = (await db.execute(select(func.coalesce(func.max(Library.sort_order), 0)))).scalar_one()
@@ -414,6 +425,8 @@ async def admin_create_library(
         icon=body.icon or spec.icon,
         sort_order=int(max_order or 0) + 1,
         options=body.options or {},
+        visibility=body.visibility,
+        allowed_user_ids=[str(uid) for uid in body.allowedUserIds],
     )
     db.add(library)
     await db.flush()
@@ -449,6 +462,14 @@ async def admin_update_library(
         library.sort_order = body.sortOrder
     if body.options is not None:
         library.options = body.options
+    if body.visibility is not None:
+        if body.visibility not in {"public", "restricted"}:
+            raise api_error(422, "invalid_visibility", "可见性只能是 public 或 restricted")
+        library.visibility = body.visibility
+        changed["visibility"] = body.visibility
+    if body.allowedUserIds is not None:
+        library.allowed_user_ids = [str(uid) for uid in body.allowedUserIds]
+        changed["allowedUserIds"] = library.allowed_user_ids
     if body.paths is not None:
         validated = _validate_paths(body.paths)
         storage = await _get_local_storage(db)
@@ -687,6 +708,9 @@ async def admin_update_item(
     if body.locked is not None:
         item.locked = [field.strip() for field in body.locked if field.strip()]
         changes["locked"] = item.locked
+    if body.ageRating is not None:
+        item.age_rating = body.ageRating
+        changes["ageRating"] = item.age_rating
     item.updated_at = utcnow()
     await db.flush()
     await ctx.search.index_item(db, item)

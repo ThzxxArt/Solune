@@ -1,0 +1,46 @@
+[plugin]
+id = "subtitle.opensubtitles"
+name = "字幕搜索 · OpenSubtitles"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+description = "通过 OpenSubtitles.com REST API 搜索并下载多语言字幕，下载后直接挂载为外挂字幕轨道。默认关闭，需要填写你自己的 API Key。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "💬"
+homepage = "https://www.opensubtitles.com"
+
+[permissions]
+"net.outbound" = ["api.opensubtitles.com"]
+
+[[capabilities]]
+point = "subtitle.provider"
+name = "opensubtitles"
+priority = 60
+
+[capabilities.meta]
+label = "OpenSubtitles"
+description = "搜索并下载 OpenSubtitles 字幕"
+
+[config]
+enabled = false
+api_key = ""
+base_url = "https://api.opensubtitles.com/api/v1"
+languages = "zh-cn,zh-tw,en"
+
+[config_schema.enabled]
+label = "启用 OpenSubtitles"
+type = "boolean"
+
+[config_schema.api_key]
+label = "API Key"
+type = "password"
+placeholder = "在 opensubtitles.com/consumers 申请"
+
+[config_schema.base_url]
+label = "API 地址"
+type = "text"
+
+[config_schema.languages]
+label = "默认语言（逗号分隔）"
+type = "text"

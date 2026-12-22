@@ -31,6 +31,7 @@ export async function makeTestRouter(path = '/'): Promise<Router> {
       { path: '/shorts', name: 'shorts', component: Dummy },
       { path: '/collections', name: 'collections', component: Dummy },
       { path: '/collections/:id', name: 'collection', component: Dummy },
+      { path: '/shared/collections/:token', name: 'shared-collection', component: Dummy },
       { path: '/settings', name: 'settings', component: Dummy },
       { path: '/me', name: 'me', component: Dummy },
       { path: '/:pathMatch(.*)*', name: 'notfound', component: Dummy },

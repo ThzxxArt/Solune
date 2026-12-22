@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
 import {
   GUEST,
+  apiCall,
   apiLogin,
   findCollection,
   findItemByTitle,
@@ -102,7 +103,7 @@ test.beforeEach(async ({ request }) => {
   await resetSeededProgress(request, session.accessToken)
 })
 
-test('生成文档截图 · 用户侧桌面端', async ({ page, request }) => {
+test('生成文档截图 · 用户侧桌面端', async ({ page, request, browser, baseURL }) => {
   const session = await apiLogin(request)
   const movieLibrary = await findLibraryByKind(request, session.accessToken, 'movie')
   const bullet = await findItemByTitle(request, session.accessToken, 'movie', '让子弹飞')
@@ -138,6 +139,17 @@ test('生成文档截图 · 用户侧桌面端', async ({ page, request }) => {
   await snap(page, '23-add-to-collection.jpg')
   await page.getByRole('button', { name: '关闭' }).click()
   await expect(page.locator('.modal-card')).toBeHidden()
+
+  await page.getByRole('button', { name: '分享海报' }).click()
+  const posterModal = page.locator('.poster-modal')
+  await expect(posterModal).toBeVisible()
+  await expect
+    .poll(() => posterModal.locator('.poster-preview img').evaluate((el) => (el as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0)
+  await settle(page, 400)
+  await snap(page, '26-share-poster.jpg')
+  await posterModal.locator('.poster-actions button').click()
+  await expect(posterModal).toBeHidden()
 
   const { episode } = await firstEpisode(request, session.accessToken, '漫长的季节', 1)
   await page.goto(`/play/${episode.id}`)
@@ -206,6 +218,15 @@ test('生成文档截图 · 用户侧桌面端', async ({ page, request }) => {
   await prepareFull(page)
   await snap(page, '13-search.jpg')
 
+  await page.locator('.ai-chip').click()
+  const searchInput = page.getByLabel('搜索关键词')
+  await searchInput.fill('想找 2019 年之后的科幻电视剧')
+  await searchInput.press('Enter')
+  await expect(page.locator('.search-ai-result')).toBeVisible()
+  await expect(page.locator('.search-grid .pcard').first()).toBeVisible()
+  await settle(page, 500)
+  await snap(page, '27-search-ai.jpg')
+
   await page.goto('/me')
   await expect(page.locator('.h-card').first()).toBeVisible()
   await prepareFull(page)
@@ -220,6 +241,29 @@ test('生成文档截图 · 用户侧桌面端', async ({ page, request }) => {
   await expect(page.locator('.collection-item')).toHaveCount(3)
   await prepareFull(page)
   await snap(page, '16-collection-detail.jpg')
+
+  // Public shared collection page (anonymous context).
+  const shared = await apiCall<{ sharePath: string }>(
+    request,
+    'POST',
+    `/me/collections/${collection.id}/share`,
+    session.accessToken,
+  )
+  const anonContext = await browser.newContext({
+    baseURL: baseURL || 'http://127.0.0.1:8123',
+    viewport: { width: 1440, height: 900 },
+    locale: 'zh-CN',
+    reducedMotion: 'reduce',
+  })
+  const anonPage = await anonContext.newPage()
+  await freezeClock(anonPage)
+  await anonPage.goto(shared.sharePath)
+  await expect(anonPage.locator('.shared-hero h1')).toHaveText('周末重温')
+  await expect(anonPage.locator('.shared-grid .pcard')).toHaveCount(3)
+  await prepareFull(anonPage)
+  await snap(anonPage, '28-shared-collection.jpg')
+  await anonContext.close()
+  await apiCall(request, 'DELETE', `/me/collections/${collection.id}/share`, session.accessToken)
 
   await page.goto('/settings')
   await expect(page.locator('.theme-option')).toHaveCount(2)
@@ -329,7 +373,7 @@ test('生成文档截图 · 管理后台', async ({ page, request }) => {
   await snap(page, '31-admin-libraries.jpg')
 
   await page.goto('/admin/plugins')
-  await expect(page.locator('.plugin-card')).toHaveCount(11)
+  await expect(page.locator('.plugin-card')).toHaveCount(18)
   await prepareFull(page)
   await snap(page, '32-admin-plugins.jpg')
 

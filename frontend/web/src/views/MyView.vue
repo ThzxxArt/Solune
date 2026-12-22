@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  Bell,
+  BellRing,
   ChevronRight,
   Clock3,
   Heart,
@@ -18,7 +20,7 @@ import {
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
 import { formatDuration, formatDurationLong, gradientFor, itemSubtitle, topKind } from '@/lib/media'
-import type { Item, Paged, Progress } from '@/lib/types'
+import type { Item, Paged, Progress, SubscriptionEntry } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
 import { usePlayerStore } from '@/stores/player'
@@ -36,11 +38,14 @@ const player = usePlayerStore()
 const ui = useUiStore()
 const router = useRouter()
 
-const tab = ref<'history' | 'favorites'>('history')
+const tab = ref<'history' | 'favorites' | 'subscriptions'>('history')
 const history = ref<HistoryEntry[]>([])
 const historyTotal = ref(0)
 const favorites = ref<Item[]>([])
 const favoritesTotal = ref(0)
+const subscriptions = ref<SubscriptionEntry[]>([])
+const subscriptionsTotal = ref(0)
+const subscriptionBusy = ref('')
 const loading = ref(true)
 const error = ref('')
 
@@ -55,14 +60,17 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [h, f] = await Promise.all([
+    const [h, f, s] = await Promise.all([
       api<Paged<HistoryEntry>>('/me/history', { query: { page_size: 50 } }),
       api<Paged<Item>>('/me/favorites', { query: { page_size: 60 } }),
+      api<{ items: SubscriptionEntry[]; total: number }>('/me/subscriptions'),
     ])
     history.value = h.items
     historyTotal.value = h.total
     favorites.value = f.items
     favoritesTotal.value = f.total
+    subscriptions.value = s.items || []
+    subscriptionsTotal.value = s.total ?? subscriptions.value.length
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
@@ -71,10 +79,6 @@ async function load() {
 }
 
 onMounted(load)
-
-function libraryKindFor(item: Item): string {
-  return item.libraryId ? libraryStore.libraries.find((lib) => lib.id === item.libraryId)?.kind || '' : ''
-}
 
 function historyTitle(entry: HistoryEntry): string {
   return entry.series?.title || entry.item.title
@@ -107,6 +111,21 @@ async function saveName() {
     ui.toast(errorMessage(e), 'error')
   } finally {
     saving.value = false
+  }
+}
+
+async function unsubscribe(seriesId: string) {
+  if (subscriptionBusy.value) return
+  subscriptionBusy.value = seriesId
+  try {
+    await api(`/me/subscriptions/${seriesId}`, { method: 'DELETE' })
+    subscriptions.value = subscriptions.value.filter((entry) => entry.seriesId !== seriesId)
+    subscriptionsTotal.value = Math.max(0, subscriptionsTotal.value - 1)
+    ui.toast('已取消追更', 'info', 1600)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    subscriptionBusy.value = ''
   }
 }
 
@@ -169,6 +188,11 @@ async function logout() {
         我的收藏
         <small>{{ favoritesTotal }}</small>
       </button>
+      <button class="tab-btn" :class="{ active: tab === 'subscriptions' }" type="button" @click="tab = 'subscriptions'">
+        <Bell :size="17" />
+        我的追更
+        <small>{{ subscriptionsTotal }}</small>
+      </button>
     </div>
 
     <div v-if="loading" class="me__loading">
@@ -212,7 +236,7 @@ async function logout() {
     </template>
 
     <!-- Favorites -->
-    <template v-else>
+    <template v-else-if="tab === 'favorites'">
       <div v-if="!favorites.length" class="me__empty glass">
         <span class="me__empty-icon"><Heart :size="26" /></span>
         <h3>收藏夹还是空的</h3>
@@ -227,6 +251,30 @@ async function logout() {
           :library-kind="topKind(item.kind)"
           :aspect="topKind(item.kind) === 'music' ? 'square' : 'poster'"
         />
+      </div>
+    </template>
+
+    <!-- Subscriptions (追更) -->
+    <template v-else>
+      <div v-if="!subscriptions.length" class="me__empty glass">
+        <span class="me__empty-icon"><BellRing :size="26" /></span>
+        <h3>还没有追更任何剧集</h3>
+        <p>在剧集详情页点击铃铛按钮追更，新剧集入库时会通过通知渠道提醒你。</p>
+        <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> 去发现剧集</router-link>
+      </div>
+      <div v-else class="sub-list">
+        <article v-for="entry in subscriptions" :key="entry.seriesId" class="sub-card glass">
+          <router-link :to="`/item/${entry.seriesId}`" class="sub-card__main">
+            <span class="sub-card__thumb" :style="{ background: gradientFor(entry.series.title) }">{{ entry.series.title.slice(0, 2) }}</span>
+            <div class="sub-card__text">
+              <strong class="clamp-1">{{ entry.series.title }}</strong>
+              <small>{{ entry.series.year || '年份未知' }} · {{ entry.series.genres?.slice(0, 3).join(' / ') || '剧集' }}</small>
+            </div>
+          </router-link>
+          <button class="btn btn-ghost btn-sm" type="button" :disabled="subscriptionBusy === entry.seriesId" @click="unsubscribe(entry.seriesId)">
+            <Bell :size="14" /> 取消追更
+          </button>
+        </article>
       </div>
     </template>
   </div>
@@ -627,5 +675,49 @@ async function logout() {
     grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
     gap: 20px 12px;
   }
+}
+.sub-list {
+  display: grid;
+  gap: 10px;
+}
+.sub-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 16px;
+}
+.sub-card__main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+.sub-card__thumb {
+  width: 46px;
+  height: 60px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 13px;
+  color: #fff;
+  flex-shrink: 0;
+}
+.sub-card__text {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.sub-card__text strong {
+  font-size: 14px;
+}
+.sub-card__text small {
+  font-size: 12px;
+  color: var(--sol-text-3);
 }
 </style>

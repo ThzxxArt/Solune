@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Solune · 拾光</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #070810;
+        color: #f4f5f8;
+        font-family: 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+      }
+      a {
+        color: #f6b64b;
+        font-weight: 700;
+      }
+      .card {
+        padding: 32px 36px;
+        border-radius: 22px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Solune · 拾光</h1>
+      <p>正在打开你的 Solune 服务…</p>
+      <p>如果窗口没有自动跳转，请点击 <a id="go" href="http://127.0.0.1:8000">进入 Solune</a>。</p>
+    </div>
+    <script>
+      // Replace this URL with your own Solune server (e.g. https://media.example.com).
+      const SOLUNE_URL = 'http://127.0.0.1:8000'
+      document.getElementById('go').href = SOLUNE_URL
+      window.location.replace(SOLUNE_URL)
+    </script>
+  </body>
+</html>

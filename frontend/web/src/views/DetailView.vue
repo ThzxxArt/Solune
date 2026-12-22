@@ -2,10 +2,13 @@
 import { computed, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  Bell,
+  BellRing,
   Check,
   ChevronDown,
   ChevronLeft,
   Clapperboard,
+  Download,
   Film,
   Heart,
   Image as ImageIcon,
@@ -16,6 +19,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Share2,
   Star,
   Tv,
   X,
@@ -25,7 +29,7 @@ import MediaImage from '@/components/MediaImage.vue'
 import PhotoLightbox, { type LightboxImage } from '@/components/PhotoLightbox.vue'
 import PosterCard from '@/components/PosterCard.vue'
 import Row from '@/components/Row.vue'
-import { api, errorMessage } from '@/lib/api'
+import { api, errorMessage, tokenStore } from '@/lib/api'
 import {
   KIND_LABEL_FALLBACK,
   formatDuration,
@@ -53,6 +57,18 @@ const error = ref('')
 const similar = ref<Item[]>([])
 const overviewOpen = ref(false)
 const lightbox = ref<number | null>(null)
+const subscription = ref(false)
+const subscriptionBusy = ref(false)
+const posterOpen = ref(false)
+const canSubscribe = computed(() => {
+  const current = item.value
+  if (!current) return false
+  const info = current.library?.kindInfo
+  return !!info && info.structure === 'series' && current.kind === current.library?.kind
+})
+const posterUrl = computed(() =>
+  item.value ? `/api/v1/items/${item.value.id}/share-poster?token=${encodeURIComponent(tokenStore.get())}` : '',
+)
 
 // Collections ("加入片单")
 const collectionsOpen = ref(false)
@@ -183,6 +199,7 @@ async function load(id: string) {
       return
     }
     item.value = res.item
+    void loadSubscription(res.item)
     const kids: Item[] = res.item.children || []
     if (kids.length && kids.every((kid) => kid.kind.endsWith('.season'))) {
       const preferred =
@@ -199,6 +216,44 @@ async function load(id: string) {
   } finally {
     loading.value = false
   }
+}
+
+async function loadSubscription(current: Item) {
+  subscription.value = false
+  const info = current.library?.kindInfo
+  if (!info || info.structure !== 'series' || current.kind !== current.library?.kind) return
+  try {
+    const res = await api<{ subscribed: boolean }>(`/me/subscriptions/${current.id}`)
+    subscription.value = !!res.subscribed
+  } catch {
+    subscription.value = false
+  }
+}
+
+async function toggleSubscription() {
+  const current = item.value
+  if (!current || subscriptionBusy.value) return
+  subscriptionBusy.value = true
+  try {
+    if (subscription.value) {
+      await api(`/me/subscriptions/${current.id}`, { method: 'DELETE' })
+      subscription.value = false
+      ui.toast('已取消追更', 'info', 1600)
+    } else {
+      await api('/me/subscriptions', { method: 'POST', body: { seriesId: current.id } })
+      subscription.value = true
+      ui.toast('已追更，新剧集入库时会通知你', 'success', 2200)
+    }
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    subscriptionBusy.value = false
+  }
+}
+
+function openPoster() {
+  if (!item.value) return
+  posterOpen.value = true
 }
 
 async function loadSeason(id: string) {
@@ -464,6 +519,22 @@ function goBack() {
               <button class="btn-icon detail__fav" type="button" title="加入片单" aria-label="加入片单" @click="openCollections">
                 <ListPlus :size="19" />
               </button>
+              <button
+                v-if="canSubscribe"
+                class="btn-icon detail__fav"
+                :class="{ 'is-active': subscription }"
+                type="button"
+                :title="subscription ? '取消追更' : '追更'"
+                :aria-label="subscription ? '取消追更' : '追更'"
+                :disabled="subscriptionBusy"
+                @click="toggleSubscription"
+              >
+                <BellRing v-if="subscription" :size="19" />
+                <Bell v-else :size="19" />
+              </button>
+              <button class="btn-icon detail__fav" type="button" title="分享海报" aria-label="分享海报" @click="openPoster">
+                <Share2 :size="19" />
+              </button>
             </div>
             <p v-if="continueInfo()" class="detail__resume">{{ continueInfo() }}</p>
           </div>
@@ -647,6 +718,28 @@ function goBack() {
                   <Plus :size="15" /> 新建并加入
                 </button>
               </form>
+            </div>
+          </div>
+        </transition>
+        <transition name="fade">
+          <div v-if="posterOpen && item" class="modal-mask" @mousedown.self="posterOpen = false">
+            <div class="modal-card poster-modal glass" role="dialog" aria-modal="true" aria-label="分享海报">
+              <header class="modal-card__head">
+                <h3><Share2 :size="18" /> 分享海报</h3>
+                <button class="btn-icon modal-card__close" type="button" aria-label="关闭" @click="posterOpen = false">
+                  <X :size="16" />
+                </button>
+              </header>
+              <p class="modal-card__sub clamp-1">{{ item.title }} · 1080 × 1440</p>
+              <div class="poster-preview">
+                <img :src="posterUrl" :alt="`${item.title} 分享海报`" loading="eager" />
+              </div>
+              <div class="poster-actions">
+                <a class="btn btn-primary btn-sm" :href="posterUrl" :download="`solune-${item.title}-poster.jpg`">
+                  <Download :size="15" /> 下载海报
+                </a>
+                <button class="btn btn-ghost btn-sm" type="button" @click="posterOpen = false">关闭</button>
+              </div>
             </div>
           </div>
         </transition>
@@ -1487,5 +1580,28 @@ function goBack() {
     height: 54px;
     font-size: 19px;
   }
+}
+.poster-modal {
+  width: min(560px, 94vw);
+}
+.poster-preview {
+  margin: 8px 0 14px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.04);
+  max-height: 58vh;
+  display: flex;
+  justify-content: center;
+}
+.poster-preview img {
+  max-height: 58vh;
+  max-width: 100%;
+  object-fit: contain;
+  display: block;
+}
+.poster-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 </style>

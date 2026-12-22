@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronLeft, ListVideo, Play, Trash2, X } from 'lucide-vue-next'
+import { Check, ChevronLeft, Copy, Download, Link2, ListVideo, Play, Share2, Trash2, UserPlus, X } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
 import { topKind } from '@/lib/media'
@@ -16,7 +16,16 @@ const collection = ref<Collection | null>(null)
 const loading = ref(true)
 const error = ref('')
 const busy = ref('')
+const shareBusy = ref(false)
+const exportBusy = ref(false)
+const collabName = ref('')
+const collabBusy = ref(false)
+const copyState = ref(false)
 
+const isOwner = computed(() => (collection.value?.role || 'owner') === 'owner')
+const shareLink = computed(() =>
+  collection.value?.sharePath && typeof window !== 'undefined' ? `${window.location.origin}${collection.value.sharePath}` : '',
+)
 const playableFirst = computed(() => collection.value?.items.find((item) => item.kind !== 'photo' && item.kind !== 'photo.image'))
 
 async function load() {
@@ -64,6 +73,94 @@ async function removeCollection() {
 function playAll() {
   if (playableFirst.value) router.push(`/play/${playableFirst.value.id}`)
 }
+
+function mergeCollection(incoming: Collection) {
+  collection.value = { ...(collection.value || {}), ...incoming, role: collection.value?.role || incoming.role }
+}
+
+async function toggleShare() {
+  const current = collection.value
+  if (!current || shareBusy.value || !isOwner.value) return
+  shareBusy.value = true
+  try {
+    const res = current.shared
+      ? await api(`/me/collections/${current.id}/share`, { method: 'DELETE' })
+      : await api(`/me/collections/${current.id}/share`, { method: 'POST' })
+    mergeCollection(res.collection)
+    ui.toast(current.shared ? '已关闭分享链接' : '分享链接已开启，复制发给朋友吧', 'success', 2200)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    shareBusy.value = false
+  }
+}
+
+async function copyShareLink() {
+  if (!shareLink.value) return
+  try {
+    await navigator.clipboard.writeText(shareLink.value)
+    copyState.value = true
+    window.setTimeout(() => (copyState.value = false), 1800)
+    ui.toast('分享链接已复制', 'success', 1600)
+  } catch {
+    ui.toast('复制失败，请手动复制链接', 'error')
+  }
+}
+
+async function addCollaborator() {
+  const current = collection.value
+  const username = collabName.value.trim()
+  if (!current || !username || collabBusy.value) return
+  collabBusy.value = true
+  try {
+    const res = await api(`/me/collections/${current.id}/collaborators`, {
+      method: 'POST',
+      body: { username },
+    })
+    mergeCollection(res.collection)
+    collabName.value = ''
+    ui.toast(`已邀请 @${username} 协作`, 'success', 2000)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    collabBusy.value = false
+  }
+}
+
+async function removeCollaborator(userId: string) {
+  const current = collection.value
+  if (!current) return
+  try {
+    const res = await api(`/me/collections/${current.id}/collaborators/${userId}`, { method: 'DELETE' })
+    mergeCollection(res.collection)
+    ui.toast('已移除协作者', 'info', 1600)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  }
+}
+
+async function exportCollection() {
+  const current = collection.value
+  if (!current || exportBusy.value) return
+  exportBusy.value = true
+  try {
+    const data = await api(`/me/collections/${current.id}/export`)
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `${current.name}.solune.json`
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    URL.revokeObjectURL(url)
+    ui.toast('片单已导出为 JSON', 'success', 2000)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    exportBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -95,11 +192,44 @@ function playAll() {
           <button v-if="playableFirst" class="btn btn-primary" type="button" @click="playAll">
             <Play :size="17" fill="currentColor" stroke-width="0" /> 播放全部
           </button>
-          <button class="btn btn-ghost" type="button" @click="removeCollection">
+          <button v-if="isOwner" class="btn btn-ghost" type="button" :disabled="shareBusy" @click="toggleShare">
+            <Link2 :size="16" /> {{ collection.shared ? '关闭分享' : '生成分享链接' }}
+          </button>
+          <button class="btn btn-ghost" type="button" :disabled="exportBusy" @click="exportCollection">
+            <Download :size="16" /> {{ exportBusy ? '导出中…' : '导出 JSON' }}
+          </button>
+          <button v-if="isOwner" class="btn btn-ghost" type="button" @click="removeCollection">
             <Trash2 :size="16" /> 删除片单
           </button>
         </div>
       </header>
+
+      <section class="share-panel glass">
+        <div v-if="collection.shared && shareLink" class="share-row">
+          <span class="share-row__label"><Share2 :size="15" /> 公开分享链接（无需登录即可查看）</span>
+          <code class="share-row__link">{{ shareLink }}</code>
+          <button class="btn btn-ghost btn-sm" type="button" @click="copyShareLink">
+            <Check v-if="copyState" :size="14" /><Copy v-else :size="14" />
+            {{ copyState ? '已复制' : '复制链接' }}
+          </button>
+        </div>
+        <div v-if="collection.collaborators?.length || isOwner" class="collab-row">
+          <span class="share-row__label"><UserPlus :size="15" /> 协作者</span>
+          <div class="collab-chips">
+            <span v-for="member in collection.collaborators || []" :key="member.id" class="collab-chip">
+              {{ member.displayName || member.username }}
+              <button v-if="isOwner" type="button" :aria-label="`移除协作者 ${member.username}`" @click="removeCollaborator(member.id)">
+                <X :size="12" />
+              </button>
+            </span>
+            <span v-if="!collection.collaborators?.length" class="muted">还没有协作者，邀请朋友一起维护片单</span>
+          </div>
+          <form v-if="isOwner" class="collab-form" @submit.prevent="addCollaborator">
+            <input v-model="collabName" type="text" placeholder="输入对方用户名" aria-label="协作者用户名" maxlength="64" />
+            <button class="btn btn-ghost btn-sm" type="submit" :disabled="!collabName.trim() || collabBusy">邀请协作</button>
+          </form>
+        </div>
+      </section>
 
       <div v-if="!collection.items.length" class="collection-empty glass">
         <span class="collection-empty__icon"><ListVideo :size="26" /></span>
@@ -285,5 +415,85 @@ function playAll() {
     grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
     gap: 22px 12px;
   }
+}
+.share-panel {
+  margin-top: 14px;
+  padding: 14px 18px;
+  border-radius: 18px;
+  display: grid;
+  gap: 12px;
+}
+.share-row,
+.collab-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.share-row__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--sol-text-2);
+}
+.share-row__link {
+  flex: 1;
+  min-width: 180px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  color: var(--sol-gold-soft, #ffd98f);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.collab-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+}
+.collab-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: rgba(139, 108, 255, 0.18);
+  border: 1px solid rgba(139, 108, 255, 0.35);
+}
+.collab-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  opacity: 0.75;
+}
+.collab-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.collab-form input {
+  width: 150px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font-size: 12px;
+}
+.muted {
+  font-size: 12px;
+  color: var(--sol-text-3);
 }
 </style>

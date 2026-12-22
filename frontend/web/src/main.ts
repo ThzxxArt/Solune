@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
+import { initTvMode } from './lib/tv'
 import { useUiStore } from './stores/ui'
 import './style.css'
 
@@ -20,6 +21,7 @@ const pinia = createPinia()
 const app = createApp(App)
 app.use(pinia)
 useUiStore(pinia).initTheme()
+initTvMode()
 app.use(router)
 app.use(VueQueryPlugin, { queryClient })
 app.mount('#app')

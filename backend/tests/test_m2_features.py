@@ -109,7 +109,12 @@ def test_skip_marks_movie_flow(admin_client, movie_library):
     item = movie_library["item"]
 
     initial = tc.get(f"/api/v1/items/{item['id']}/skip-marks").json()
-    assert initial == {"targetId": item["id"], "intro": None, "outro": None}
+    assert initial == {
+        "targetId": item["id"],
+        "intro": None,
+        "outro": None,
+        "suggested": {"intro": None, "outro": None},
+    }
 
     saved = tc.put(f"/api/v1/items/{item['id']}/skip-marks/intro", json={"startMs": 1000, "endMs": 5000})
     assert saved.status_code == 200
@@ -136,9 +141,24 @@ def test_skip_marks_movie_flow(admin_client, movie_library):
     assert tc.delete("/api/v1/items/nope/skip-marks/intro").status_code == 404
     assert tc.delete(f"/api/v1/items/{item['id']}/skip-marks/bogus").status_code == 422
 
-    # marks are per user
+    # marks are per user; another user sees them as community suggestions instead
     guest = create_user_and_login(tc)
-    assert tc.get(f"/api/v1/items/{item['id']}/skip-marks", headers=guest["headers"]).json()["intro"] is None
+    guest_view = tc.get(f"/api/v1/items/{item['id']}/skip-marks", headers=guest["headers"]).json()
+    assert guest_view["intro"] is None and guest_view["outro"] is None
+    assert guest_view["suggested"]["intro"] == {
+        "startMs": 1200,
+        "endMs": 6000,
+        "count": 1,
+        "source": "community",
+    }
+    assert (
+        guest_view["suggested"]["outro"]["startMs"] == 7000 and guest_view["suggested"]["outro"]["count"] == 1
+    )
+    # the owner still gets the raw community view for other users in the future
+    assert tc.get(f"/api/v1/items/{item['id']}/skip-marks").json()["suggested"] == {
+        "intro": None,
+        "outro": None,
+    }
 
     # delete one kind, keep the other
     after_delete = tc.delete(f"/api/v1/items/{item['id']}/skip-marks/intro").json()

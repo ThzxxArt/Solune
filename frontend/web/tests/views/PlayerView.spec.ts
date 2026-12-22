@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import PlayerView from '@/views/PlayerView.vue'
 import { api } from '@/lib/api'
+import { DanmakuRenderer } from '@/lib/danmaku'
 import { useAuthStore } from '@/stores/auth'
 import { usePartyStore } from '@/stores/party'
 import { useUiStore } from '@/stores/ui'
@@ -153,6 +154,18 @@ interface ApiOptions {
   decideError?: any
   itemError?: any
   marksError?: any
+  skipSave?: (kind: string, options: any) => any
+  danmaku?: { comments: any[]; count: number } | ((itemId: string) => any)
+  danmakuError?: any
+  castDevices?: any[] | ((options: any) => any)
+  castPlay?: (options: any) => any
+  castPlayError?: any
+  onlineSubs?: any[] | ((options: any) => any)
+  onlineSearchError?: any
+  onlineDownload?: (options: any) => any
+  onlineDownloadError?: any
+  translateResult?: any | ((options: any) => any)
+  translateError?: any
   onProgress?: (options: any) => any
 }
 
@@ -169,7 +182,47 @@ function makeApi(opts: ApiOptions = {}) {
     }
     if (path.startsWith('/items/') && path.includes('/skip-marks/')) {
       if (opts.marksError) throw opts.marksError
+      if (opts.skipSave && options?.method === 'PUT') {
+        return opts.skipSave(path.split('/').pop() || '', options)
+      }
       return opts.marks ?? emptyMarks
+    }
+    if (path.startsWith('/items/') && path.endsWith('/danmaku') && !options?.method) {
+      if (opts.danmakuError) throw opts.danmakuError
+      if (typeof opts.danmaku === 'function') return opts.danmaku(path.split('/')[2])
+      return opts.danmaku ?? { comments: [], count: 0 }
+    }
+    if (path === '/cast/devices' && !options?.method) {
+      if (typeof opts.castDevices === 'function') return opts.castDevices(options)
+      return { items: opts.castDevices ?? [] }
+    }
+    if (path === '/cast/play' && options?.method === 'POST') {
+      if (opts.castPlayError) throw opts.castPlayError
+      return opts.castPlay ? opts.castPlay(options) : {}
+    }
+    if (path.startsWith('/items/') && path.endsWith('/subtitles/search') && !options?.method) {
+      if (opts.onlineSearchError) throw opts.onlineSearchError
+      if (typeof opts.onlineSubs === 'function') return opts.onlineSubs(options)
+      return { items: opts.onlineSubs ?? [] }
+    }
+    if (path.startsWith('/items/') && path.endsWith('/subtitles/download') && options?.method === 'POST') {
+      if (opts.onlineDownloadError) throw opts.onlineDownloadError
+      if (opts.onlineDownload) return opts.onlineDownload(options)
+      return {
+        subtitle: {
+          streamId: 'stream-dl',
+          language: 'zh-CN',
+          format: 'vtt',
+          title: '下载字幕',
+          url: 'https://media.test/dl.vtt',
+        },
+      }
+    }
+    if (path.startsWith('/media/subtitles/') && path.endsWith('/translate') && options?.method === 'POST') {
+      if (opts.translateError) throw opts.translateError
+      if (typeof opts.translateResult === 'function') return opts.translateResult(options)
+      if (opts.translateResult) return opts.translateResult
+      return { vtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nhi', provider: 'mock' }
     }
     if (path.startsWith('/items/')) {
       if (opts.itemError) throw opts.itemError
@@ -284,6 +337,7 @@ describe('PlayerView', () => {
     mockedApi.mockImplementation((path: string, options?: any) => {
       if (path === '/playback/decide') return new Promise((r) => (resolveDecide = r))
       if (path === '/items/it1/skip-marks') return Promise.resolve(emptyMarks)
+      if (path === '/items/it1/danmaku') return Promise.resolve({ comments: [], count: 0 })
       if (path.startsWith('/items/')) return Promise.resolve({ item: baseItem })
       return Promise.resolve({})
     })
@@ -1382,5 +1436,500 @@ describe('PlayerView', () => {
     expect(artState.FakeArt.instances).toHaveLength(2)
     expect(lastArt().options.url).toBe('https://media.test/it2.mp4')
     expect(push).toBeNull()
+  })
+
+  it('loads danmaku, toggles popover settings and persists them', async () => {
+    localStorage.setItem(
+      'solune.danmaku',
+      JSON.stringify({ enabled: true, opacity: 0.85, speed: 1, fontSize: 24, blockWords: '剧透' }),
+    )
+    const setSettingsSpy = vi.spyOn(DanmakuRenderer.prototype, 'setSettings')
+    const { wrapper } = await mountPlayer({
+      api: {
+        danmaku: {
+          comments: [
+            { time: 0, mode: 1, color: 0xffffff, text: 'hello' },
+            { time: 1, mode: 4, color: 0xff0000, text: 'top' },
+          ],
+          count: 2,
+        },
+      },
+    })
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/danmaku')
+    const btn = wrapper.find('[aria-label="弹幕"]')
+    expect(btn.classes()).toContain('on')
+
+    await btn.trigger('click')
+    const menu = wrapper.find('.danmaku-menu')
+    expect(menu.exists()).toBe(true)
+    expect(menu.find('.player-menu__label').text()).toContain('弹幕 · 2 条')
+    const checkbox = menu.find('input[type="checkbox"]')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
+    expect(menu.findAll('input[type="range"]')).toHaveLength(3)
+    expect((menu.find('[aria-label="弹幕屏蔽词"]').element as HTMLInputElement).value).toBe('剧透')
+
+    await checkbox.setValue(false)
+    await flushPromises()
+    expect(btn.classes()).not.toContain('on')
+    expect(JSON.parse(localStorage.getItem('solune.danmaku') || '{}').enabled).toBe(false)
+
+    const ranges = menu.findAll('input[type="range"]')
+    await ranges[0].setValue('0.5')
+    await flushPromises()
+    expect(menu.text()).toContain('不透明度 50%')
+    await ranges[1].setValue('1.5')
+    await flushPromises()
+    expect(menu.text()).toContain('速度 1.5×')
+    await ranges[2].setValue('30')
+    await flushPromises()
+    expect(menu.text()).toContain('字号 30px')
+
+    const blockInput = menu.find('[aria-label="弹幕屏蔽词"]')
+    await blockInput.setValue('剧透,广告')
+    await blockInput.trigger('change')
+    await flushPromises()
+    const saved = JSON.parse(localStorage.getItem('solune.danmaku') || '{}')
+    expect(saved).toMatchObject({
+      enabled: false,
+      opacity: 0.5,
+      speed: 1.5,
+      fontSize: 30,
+      blockWords: '剧透,广告',
+    })
+    expect(setSettingsSpy).toHaveBeenCalledWith(expect.objectContaining({ opacity: 0.5, speed: 1.5, fontSize: 30 }))
+
+    // Mutually exclusive menus: opening subtitles closes danmaku settings.
+    const subsBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await btn.trigger('click')
+    expect(wrapper.find('.danmaku-menu').exists()).toBe(false)
+    await subsBtn.trigger('click')
+    expect(wrapper.find('.sub-online').exists()).toBe(true)
+    await btn.trigger('click')
+    expect(wrapper.find('.danmaku-menu').exists()).toBe(true)
+    expect(wrapper.find('.sub-online').exists()).toBe(false)
+  })
+
+  it('shows danmaku loading, empty and error states', async () => {
+    let resolveDanmaku!: (v: any) => void
+    const loading = await mountPlayer({
+      api: {
+        danmaku: () => new Promise((r) => (resolveDanmaku = r)),
+      },
+    })
+    const btn = loading.wrapper.find('[aria-label="弹幕"]')
+    await btn.trigger('click')
+    expect(loading.wrapper.find('.danmaku-menu .player-menu__label').text()).toContain('加载中')
+    expect(loading.wrapper.find('.danmaku-menu .player-menu__empty').exists()).toBe(false)
+    resolveDanmaku({ comments: [], count: 0 })
+    await flushPromises()
+    await nextTick()
+    expect(loading.wrapper.find('.danmaku-menu .player-menu__label').text()).toContain('弹幕 · 0 条')
+    expect(loading.wrapper.find('.danmaku-menu .player-menu__empty').text()).toBe(
+      '暂无弹幕，可在插件中心启用弹幕提供方',
+    )
+    expect(btn.classes()).not.toContain('on')
+    loading.wrapper.unmount()
+
+    pinia = freshPinia()
+    const errored = await mountPlayer({ api: { danmakuError: new Error('弹幕加载失败') } })
+    const errorBtn = errored.wrapper.find('[aria-label="弹幕"]')
+    await errorBtn.trigger('click')
+    expect(errored.wrapper.find('.danmaku-menu .player-menu__label').text()).toContain('弹幕 · 0 条')
+    expect(errored.wrapper.find('.danmaku-menu .player-menu__empty').text()).toContain('暂无弹幕')
+  })
+
+  it('shows suggested skip marks, skips via suggestions and adopts recommendations', async () => {
+    const suggested = {
+      intro: { startMs: 10_000, endMs: 20_000, count: 3, source: 'community' },
+      outro: { startMs: 550_000, endMs: 600_000, count: 2, source: 'community' },
+    }
+    const baseMarks: SkipMarks = { targetId: 'it1', intro: null, outro: null, suggested }
+    const { wrapper } = await mountPlayer({
+      api: {
+        marks: baseMarks,
+        skipSave: (kind, options) => {
+          const mark = { startMs: options.body.startMs, endMs: options.body.endMs }
+          return {
+            targetId: 'it1',
+            intro: kind === 'intro' ? mark : null,
+            outro: kind === 'outro' ? mark : null,
+            suggested,
+          }
+        },
+      },
+    })
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+
+    // Suggestion alone makes the skip button appear when playback crosses the window.
+    art.currentTime = 12
+    art.emit('video:timeupdate')
+    await nextTick()
+    const skipActive = wrapper.find('.player-skip')
+    expect(skipActive.text()).toContain('跳过片头')
+    await skipActive.trigger('click')
+    expect(art.currentTime).toBe(20)
+    expect(toastSpy).toHaveBeenCalledWith('已跳过片头', 'info', 1600)
+
+    const skipBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('跳过'))!
+    await skipBtn.trigger('click')
+    const menu = wrapper.find('.player-menu--wide')
+    expect(menu.exists()).toBe(true)
+    const blocks = menu.findAll('.skip-block')
+    expect(blocks[0].text()).toContain('同好推荐 0:10 – 0:20 · 3 人')
+    expect(blocks[1].text()).toContain('同好推荐 9:10 – 10:00 · 2 人')
+
+    const adoptIntro = blocks[0].findAll('button').find((b) => b.text().includes('采纳推荐'))!
+    await adoptIntro.trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/skip-marks/intro', {
+      method: 'PUT',
+      body: { startMs: 10_000, endMs: 20_000 },
+    })
+    expect(toastSpy).toHaveBeenCalledWith('片头标记已保存，对该剧所有剧集生效', 'success', 2400)
+    expect(wrapper.find('.player-menu--wide').exists()).toBe(false)
+
+    await skipBtn.trigger('click')
+    const menu2 = wrapper.find('.player-menu--wide')
+    expect(menu2.text()).toContain('已保存 0:10 – 0:20')
+    expect(menu2.findAll('.skip-block')[1].text()).toContain('同好推荐')
+    const adoptOutro = menu2.findAll('.skip-block')[1].findAll('button').find((b) => b.text().includes('采纳推荐'))!
+    await adoptOutro.trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/skip-marks/outro', {
+      method: 'PUT',
+      body: { startMs: 550_000, endMs: 600_000 },
+    })
+    expect(toastSpy).toHaveBeenCalledWith('片尾标记已保存，对该剧所有剧集生效', 'success', 2400)
+  })
+
+  it('discovers cast devices, refreshes, casts with busy handling and reports errors', async () => {
+    const devices = [
+      { id: 'd1', name: '客厅电视' },
+      { id: 'd2', name: '卧室盒子' },
+    ]
+    let deviceCalls = 0
+    let resolveDevices!: (v: any) => void
+    let resolveCast!: (v: any) => void
+    let failCast = false
+    const { wrapper } = await mountPlayer({
+      api: {
+        castDevices: () => {
+          deviceCalls++
+          if (deviceCalls === 1) return new Promise((r) => (resolveDevices = r))
+          if (deviceCalls === 2) return { items: [devices[0]] }
+          return { items: devices }
+        },
+        castPlay: () => (failCast ? Promise.reject(new Error('投屏失败')) : new Promise((r) => (resolveCast = r))),
+      },
+    })
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const castBtn = wrapper.find('[aria-label="投屏"]')
+    await castBtn.trigger('click')
+    expect(wrapper.find('.cast-menu').exists()).toBe(true)
+    expect(wrapper.find('.cast-menu').text()).toContain('正在搜索局域网设备')
+    expect(wrapper.find('.cast-refresh').attributes('disabled')).toBeDefined()
+    expect(mockedApi).toHaveBeenCalledWith('/cast/devices', { query: undefined })
+
+    resolveDevices({ items: devices })
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.findAll('.cast-list li')).toHaveLength(2)
+    expect(wrapper.find('.cast-list').text()).toContain('客厅电视')
+
+    await wrapper.find('.cast-refresh').trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(mockedApi).toHaveBeenCalledWith('/cast/devices', { query: { refresh: 'true' } })
+    expect(wrapper.findAll('.cast-list li')).toHaveLength(1)
+
+    const playBtn = wrapper.find('.cast-list li button')
+    await playBtn.trigger('click')
+    await nextTick()
+    expect(playBtn.attributes('disabled')).toBeDefined()
+    expect(playBtn.text()).toContain('连接中')
+    await playBtn.trigger('click')
+    expect(mockedApi.mock.calls.filter(([p, o]) => p === '/cast/play' && o?.method === 'POST')).toHaveLength(1)
+    resolveCast({})
+    await flushPromises()
+    await nextTick()
+    expect(mockedApi).toHaveBeenCalledWith('/cast/play', {
+      method: 'POST',
+      body: {
+        itemId: 'it1',
+        deviceId: 'd1',
+        url: `${window.location.origin}https://media.test/movie.mp4`,
+        title: '电影标题',
+        mime: 'video/mp4',
+      },
+    })
+    expect(toastSpy).toHaveBeenCalledWith('已投屏到「客厅电视」', 'success', 2200)
+    expect(wrapper.find('.cast-menu').exists()).toBe(false)
+
+    // Reopen and fail another cast; menu stays open and busy clears.
+    await castBtn.trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.findAll('.cast-list li')).toHaveLength(2)
+    failCast = true
+    await wrapper.findAll('.cast-list li button')[1].trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(toastSpy).toHaveBeenCalledWith('投屏失败', 'error')
+    expect(wrapper.find('.cast-menu').exists()).toBe(true)
+    expect((wrapper.findAll('.cast-list li button')[1].element as HTMLButtonElement).disabled).toBe(false)
+
+    // HLS decisions use the HLS mime type.
+    pinia = freshPinia()
+    const remux = await mountPlayer({
+      api: {
+        decision: makeDecision({ mode: 'remux', url: 'https://media.test/hls/movie.m3u8', next: null }),
+        castDevices: [{ id: 'd9', name: '盒子' }],
+      },
+    })
+    await remux.wrapper.find('[aria-label="投屏"]').trigger('click')
+    await flushPromises()
+    await remux.wrapper.find('.cast-list li button').trigger('click')
+    await flushPromises()
+    const remuxCall = mockedApi.mock.calls.find(([p, o]) => p === '/cast/play' && o?.body?.deviceId === 'd9')!
+    expect(remuxCall[1].body.mime).toBe('application/vnd.apple.mpegurl')
+
+    // Empty/error device discovery state.
+    pinia = freshPinia()
+    const empty = await mountPlayer({
+      api: {
+        castDevices: () => {
+          throw new Error('搜索失败')
+        },
+      },
+    })
+    const toastSpy2 = vi.spyOn(useUiStore(pinia), 'toast')
+    await empty.wrapper.find('[aria-label="投屏"]').trigger('click')
+    await flushPromises()
+    expect(toastSpy2).toHaveBeenCalledWith('搜索失败', 'error')
+    expect(empty.wrapper.find('.cast-menu').text()).toContain('未发现支持 DLNA 的播放设备')
+  })
+
+  it('searches online subtitles, downloads tracks and handles empty/error responses', async () => {
+    let resolveSearch!: (v: any) => void
+    let resolveDownload!: (v: any) => void
+    let downloadMode: 'pending' | 'fail' | 'ok' = 'pending'
+    const searchResults = [
+      { id: 'r1', provider: 'assrt', title: '中英字幕', language: 'zh-CN', downloads: 120, payload: { foo: 'bar' } },
+      { id: 'r2', provider: 'opensub', title: 'English Sub', language: '', downloads: 5 },
+    ]
+    const { wrapper } = await mountPlayer({
+      api: {
+        onlineSubs: () => new Promise((r) => (resolveSearch = r)),
+        onlineDownload: () => {
+          if (downloadMode === 'fail') return Promise.reject(new Error('字幕下载失败'))
+          if (downloadMode === 'ok') {
+            return Promise.resolve({
+              subtitle: {
+                streamId: 'dl-sub2',
+                language: 'zh',
+                format: 'srt',
+                title: '第二字幕',
+                url: 'https://media.test/dl2.srt',
+              },
+            })
+          }
+          return new Promise((r) => (resolveDownload = r))
+        },
+      },
+    })
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const subsBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await subsBtn.trigger('click')
+    const queryInput = wrapper.find('[aria-label="字幕关键词"]')
+    await queryInput.setValue('  关键词  ')
+    await wrapper.find('.sub-online__search').trigger('submit')
+    await nextTick()
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/subtitles/search', { query: { query: '关键词' } })
+    expect(wrapper.find('.sub-online__search button').text()).toBe('搜索中…')
+    expect((wrapper.find('.sub-online__search button').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.find('.sub-online__search').trigger('submit')
+    expect(mockedApi.mock.calls.filter(([p]) => String(p).endsWith('/subtitles/search'))).toHaveLength(1)
+    resolveSearch({ items: searchResults })
+    await flushPromises()
+    await nextTick()
+    const listItems = wrapper.findAll('.sub-online__list li')
+    expect(listItems).toHaveLength(2)
+    expect(listItems[0].text()).toContain('中英字幕')
+    expect(listItems[0].text()).toContain('assrt')
+    expect(listItems[0].text()).toContain('zh-CN')
+    expect(listItems[0].text()).toContain('↓120')
+    expect(listItems[1].text()).toContain('未知语言')
+    expect(listItems[1].text()).toContain('↓5')
+
+    const dlBtn = wrapper.find('.sub-online__list li button')
+    await dlBtn.trigger('click')
+    await nextTick()
+    expect(dlBtn.attributes('disabled')).toBeDefined()
+    expect(dlBtn.text()).toBe('下载中…')
+    resolveDownload({ subtitle: { streamId: 'dl-sub1', url: 'https://media.test/dl1.vtt' } })
+    await flushPromises()
+    await nextTick()
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/subtitles/download', {
+      method: 'POST',
+      body: { provider: 'assrt', resultId: 'r1', payload: { foo: 'bar' } },
+    })
+    expect(toastSpy).toHaveBeenCalledWith('字幕已下载并启用', 'success', 2000)
+    expect(wrapper.find('.player-menu').exists()).toBe(false)
+    let track = art.video.querySelector('track[data-solune]') as HTMLTrackElement
+    expect(track).not.toBeNull()
+    expect(track.getAttribute('src')).toBe('https://media.test/dl1.vtt')
+    expect(track.label).toBe('在线字幕')
+    expect(track.srclang).toBe('zh')
+
+    // Reopen menu: failure keeps list usable, then second result downloads with empty payload.
+    await subsBtn.trigger('click')
+    await nextTick()
+    downloadMode = 'fail'
+    await wrapper.findAll('.sub-online__list li button')[0].trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(toastSpy).toHaveBeenCalledWith('字幕下载失败', 'error')
+    expect((wrapper.findAll('.sub-online__list li button')[0].element as HTMLButtonElement).disabled).toBe(false)
+
+    downloadMode = 'ok'
+    await wrapper.findAll('.sub-online__list li button')[1].trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/subtitles/download', {
+      method: 'POST',
+      body: { provider: 'opensub', resultId: 'r2', payload: {} },
+    })
+    expect(wrapper.find('.player-menu').exists()).toBe(false)
+    const tracks = art.video.querySelectorAll('track[data-solune]')
+    expect(tracks).toHaveLength(1)
+    expect(tracks[0].getAttribute('src')).toBe('https://media.test/dl2.srt')
+    expect(tracks[0].label).toBe('第二字幕')
+
+    // Empty result and search failure states.
+    pinia = freshPinia()
+    const empty = await mountPlayer({ api: { onlineSubs: [] } })
+    const emptySubsBtn = empty.wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await emptySubsBtn.trigger('click')
+    await empty.wrapper.find('.sub-online__search').trigger('submit')
+    await flushPromises()
+    await nextTick()
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/subtitles/search', { query: { query: undefined } })
+    expect(empty.wrapper.find('.sub-online__list').exists()).toBe(false)
+    expect(empty.wrapper.text()).toContain('没有找到字幕，试试更短的关键词')
+
+    pinia = freshPinia()
+    const failing = await mountPlayer({ api: { onlineSearchError: new Error('搜索失败') } })
+    const toastSpy2 = vi.spyOn(useUiStore(pinia), 'toast')
+    const failSubsBtn = failing.wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await failSubsBtn.trigger('click')
+    await failing.wrapper.find('.sub-online__search').trigger('submit')
+    await flushPromises()
+    await nextTick()
+    expect(toastSpy2).toHaveBeenCalledWith('搜索失败', 'error')
+    expect(failing.wrapper.text()).toContain('没有找到字幕，试试更短的关键词')
+  })
+
+  it('translates active subtitles, updates existing AI tracks and handles validation/errors', async () => {
+    let mode: 'pending' | 'ok' | 'fail' = 'pending'
+    let resolveTranslate!: (v: any) => void
+    const createUrl = vi.spyOn(URL, 'createObjectURL')
+    createUrl
+      .mockReturnValueOnce('blob:ai-1')
+      .mockReturnValueOnce('blob:ai-2')
+      .mockReturnValueOnce('blob:ai-3')
+    const { wrapper } = await mountPlayer({
+      api: {
+        decision: makeDecision({ subtitles: subs.map((s) => ({ ...s, default: false })) }),
+        translateResult: () => {
+          if (mode === 'fail') return Promise.reject(new Error('翻译失败'))
+          if (mode === 'ok') return Promise.resolve({ vtt: 'WEBVTT second', provider: 'mock2' })
+          return new Promise((r) => (resolveTranslate = r))
+        },
+      },
+    })
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const subsBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await subsBtn.trigger('click')
+    expect(wrapper.find('.sub-ai').exists()).toBe(true)
+    const translateBtn = () => wrapper.find('.sub-ai button')
+
+    // No active subtitle selected → validation info toast and no API call.
+    await translateBtn().trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('请先选择一条字幕轨道', 'info')
+    expect(mockedApi.mock.calls.some(([p]) => String(p).includes('/translate'))).toBe(false)
+
+    await wrapper.findAll('.player-menu__item')[1].trigger('click')
+    await flushPromises()
+    expect(art.video.querySelector('track[data-solune]')?.getAttribute('src')).toBe('https://media.test/sub1.vtt')
+
+    await subsBtn.trigger('click')
+    await wrapper.find('[aria-label="翻译目标语言"]').setValue('en')
+    await translateBtn().trigger('click')
+    await nextTick()
+    expect(translateBtn().attributes('disabled')).toBeDefined()
+    expect(translateBtn().text()).toContain('翻译中')
+    expect(mockedApi).toHaveBeenCalledWith('/media/subtitles/sub1/translate', {
+      method: 'POST',
+      body: { targetLanguage: 'en' },
+    })
+    await translateBtn().trigger('click')
+    expect(mockedApi.mock.calls.filter(([p]) => String(p).includes('/translate'))).toHaveLength(1)
+    resolveTranslate({ vtt: 'WEBVTT first', provider: 'openai' })
+    await flushPromises()
+    await nextTick()
+    expect(createUrl).toHaveBeenCalledTimes(1)
+    expect((createUrl.mock.calls[0][0] as Blob).type).toBe('text/vtt')
+    expect(toastSpy).toHaveBeenCalledWith('AI 翻译完成（openai）', 'success', 2200)
+    let track = art.video.querySelector('track[data-solune]') as HTMLTrackElement
+    expect(track.getAttribute('src')).toBe('blob:ai-1')
+    expect(track.label).toBe('AI 翻译 · en')
+    expect(track.srclang).toBe('en')
+    expect(wrapper.findAll('.player-menu__item').some((i) => i.text().includes('AI 翻译 · en'))).toBe(true)
+
+    // Selecting the original track again and translating reuses/updates the existing AI track.
+    const originalItem = wrapper.findAll('.player-menu__item').find((i) => i.text().includes('简体中文'))!
+    await originalItem.trigger('click')
+    await flushPromises()
+    expect(art.video.querySelector('track[data-solune]')?.getAttribute('src')).toBe('https://media.test/sub1.vtt')
+    mode = 'ok'
+    await subsBtn.trigger('click')
+    await translateBtn().trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(createUrl).toHaveBeenCalledTimes(2)
+    expect(createUrl.mock.calls[1][0]).toBeInstanceOf(Blob)
+    expect(wrapper.findAll('.player-menu__item').filter((i) => i.text().includes('AI 翻译 · en'))).toHaveLength(1)
+    track = art.video.querySelector('track[data-solune]') as HTMLTrackElement
+    expect(track.getAttribute('src')).toBe('blob:ai-2')
+    expect(toastSpy).toHaveBeenCalledWith('AI 翻译完成（mock2）', 'success', 2200)
+
+    // Failure path keeps the previous track and resets busy state.
+    const originalItem2 = wrapper.findAll('.player-menu__item').find((i) => i.text().includes('简体中文'))!
+    await originalItem2.trigger('click')
+    await flushPromises()
+    await subsBtn.trigger('click')
+    mode = 'fail'
+    await translateBtn().trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(toastSpy).toHaveBeenCalledWith('翻译失败', 'error')
+    expect(translateBtn().text()).toContain('AI 翻译当前字幕')
+    expect(translateBtn().attributes('disabled')).toBeUndefined()
+    expect(createUrl).toHaveBeenCalledTimes(2)
+    expect(art.video.querySelector('track[data-solune]')?.getAttribute('src')).toBe('https://media.test/sub1.vtt')
   })
 })

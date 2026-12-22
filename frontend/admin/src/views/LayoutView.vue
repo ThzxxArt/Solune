@@ -13,6 +13,7 @@ import {
   Puzzle,
   Settings2,
   Sparkles,
+  Store,
   Users,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
@@ -34,6 +35,7 @@ const NAV: { to: string; label: string; icon: Component; name: string; badge?: '
   { to: '/review', label: '待确认', icon: ListChecks, name: 'review', badge: 'review' },
   { to: '/users', label: '用户', icon: Users, name: 'users' },
   { to: '/plugins', label: '插件中心', icon: Puzzle, name: 'plugins' },
+  { to: '/market', label: '插件市场', icon: Store, name: 'market' },
   { to: '/jobs', label: '任务中心', icon: ListTodo, name: 'jobs', badge: 'jobs' },
   { to: '/system', label: '系统', icon: Settings2, name: 'system' },
 ]

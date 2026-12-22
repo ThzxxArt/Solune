@@ -1,0 +1,62 @@
+[plugin]
+id = "ai.openai"
+name = "AI 助手 · OpenAI 兼容接口"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+description = "通过任何 OpenAI 兼容的 /chat/completions 接口提供 AI 能力：自然语言搜索（把「想看的科幻片」变成检索条件）与字幕翻译。未填写 API Key 时自动退回本地关键词理解。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🤖"
+homepage = "https://platform.openai.com"
+
+[permissions]
+"net.outbound" = ["api.openai.com"]
+
+[[capabilities]]
+point = "search.assistant"
+name = "openai"
+priority = 60
+
+[capabilities.meta]
+label = "OpenAI 兼容 AI"
+description = "自然语言搜索理解"
+
+[[capabilities]]
+point = "subtitle.processor"
+name = "openai"
+priority = 60
+
+[capabilities.meta]
+label = "AI 字幕翻译"
+description = "调用大模型翻译字幕"
+
+[config]
+enabled = true
+base_url = "https://api.openai.com/v1"
+api_key = ""
+model = "gpt-4o-mini"
+timeout_seconds = 40
+
+[config_schema.enabled]
+label = "启用 AI 插件"
+type = "boolean"
+
+[config_schema.base_url]
+label = "API Base URL（兼容 OpenAI 格式）"
+type = "text"
+placeholder = "https://api.openai.com/v1"
+
+[config_schema.api_key]
+label = "API Key"
+type = "password"
+
+[config_schema.model]
+label = "模型名称"
+type = "text"
+placeholder = "gpt-4o-mini"
+
+[config_schema.timeout_seconds]
+label = "请求超时（秒）"
+type = "number"
+default = 40

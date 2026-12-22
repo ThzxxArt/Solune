@@ -18,6 +18,8 @@ vi.mock('@/router', () => ({
 afterEach(() => {
   document.body.innerHTML = ''
   delete (navigator as any).serviceWorker
+  delete document.documentElement.dataset.tv
+  localStorage.clear()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
   vi.resetModules()
@@ -27,6 +29,7 @@ describe('main entry', () => {
   it('creates the app, installs pinia/router/vue-query, initializes theme and mounts', async () => {
     document.body.innerHTML = '<div id="app"></div>'
     localStorage.setItem('solune.theme', 'light')
+    localStorage.setItem('solune.tv', '1')
     document.documentElement.dataset.theme = ''
     await import('@/main')
     const mounted = document.querySelector('#app .mock-app')
@@ -34,6 +37,7 @@ describe('main entry', () => {
     expect(mounted?.textContent).toBe('mounted')
     expect((router as any).install).toHaveBeenCalled()
     expect(document.documentElement.dataset.theme).toBe('light')
+    expect(document.documentElement.dataset.tv).toBe('on')
   })
 
   it('registers the service worker on load in production when supported', async () => {

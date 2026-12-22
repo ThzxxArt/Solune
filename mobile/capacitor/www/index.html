@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Solune · 拾光</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #070810;
+        color: #f4f5f8;
+        font-family: 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif;
+        text-align: center;
+      }
+      a {
+        color: #f6b64b;
+        font-weight: 700;
+      }
+    </style>
+  </head>
+  <body>
+    <div>
+      <h1>Solune · 拾光</h1>
+      <p>正在连接你的 Solune 服务…</p>
+      <p><a id="go" href="http://10.0.2.2:8000">手动进入</a></p>
+    </div>
+    <script>
+      const SOLUNE_URL = 'http://10.0.2.2:8000'
+      document.getElementById('go').href = SOLUNE_URL
+      window.location.replace(SOLUNE_URL)
+    </script>
+  </body>
+</html>

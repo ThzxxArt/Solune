@@ -48,6 +48,11 @@ class ExtensionPoints:
     AUTH_PROVIDER = "auth.provider"
     NOTIFICATION_CHANNEL = "notification.channel"
     STORAGE_BACKEND = "storage.backend"
+    DANMAKU_PROVIDER = "danmaku.provider"
+    SUBTITLE_PROVIDER = "subtitle.provider"
+    SEARCH_ASSISTANT = "search.assistant"
+    SUBTITLE_PROCESSOR = "subtitle.processor"
+    CAST_TARGET = "cast.target"
 
 
 # --------------------------------------------------------------------------- #

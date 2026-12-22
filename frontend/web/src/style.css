@@ -651,3 +651,28 @@ ol {
     scroll-behavior: auto !important;
   }
 }
+
+/* TV / remote focus mode: spatial arrow-key navigation affordances */
+html[data-tv='on'] {
+  font-size: 18px;
+}
+html[data-tv='on'] a:focus,
+html[data-tv='on'] button:focus,
+html[data-tv='on'] input:focus,
+html[data-tv='on'] select:focus,
+html[data-tv='on'] [tabindex]:focus {
+  outline: 3px solid var(--sol-gold, #f6b64b) !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(246, 182, 75, 0.22) !important;
+  border-radius: 12px;
+}
+html[data-tv='on'] .side-link,
+html[data-tv='on'] .btn,
+html[data-tv='on'] .tab-btn,
+html[data-tv='on'] .player-pill {
+  min-height: 46px;
+}
+html[data-tv='on'] .pcard:focus {
+  transform: translateY(-6px) scale(1.04);
+  z-index: 3;
+}

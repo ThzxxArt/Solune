@@ -71,11 +71,34 @@ const favData = {
   pageSize: 60,
 }
 
+const subscriptionsData = {
+  items: [
+    {
+      id: 'sub1',
+      seriesId: 's1',
+      series: {
+        id: 's1',
+        kind: 'series',
+        title: '追更剧集',
+        year: 2024,
+        genres: ['悬疑', '剧情', '科幻', '额外'],
+      },
+    },
+    {
+      id: 'sub2',
+      seriesId: 's2',
+      series: { id: 's2', kind: 'series', title: '无年份剧集', genres: [] },
+    },
+  ],
+  total: 2,
+}
+
 function defaultApi(overrides: Record<string, () => any> = {}) {
   return async (path: string) => {
     if (overrides[path]) return overrides[path]()
     if (path === '/me/history') return historyData
     if (path === '/me/favorites') return favData
+    if (path === '/me/subscriptions') return subscriptionsData
     return {}
   }
 }
@@ -259,5 +282,74 @@ describe('MyView', () => {
     expect(wrapper.find('.profile__avatar').text()).toBe('拾')
     expect(wrapper.find('.profile__since').text()).toContain('—')
     expect(wrapper.find('a[href="/admin/"]').exists()).toBe(false)
+  })
+
+  it('lists subscriptions in the third tab, unsubscribes and handles busy/failure state', async () => {
+    const { wrapper } = await mountView()
+    await flushPromises()
+    const tabs = wrapper.findAll('.tab-btn')
+    expect(tabs).toHaveLength(3)
+    expect(tabs[2].text()).toContain('我的追更')
+    expect(tabs[2].text()).toContain('2')
+
+    await tabs[2].trigger('click')
+    const cards = wrapper.findAll('.sub-card')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].find('.sub-card__main').attributes('href')).toBe('/item/s1')
+    expect(cards[0].find('strong').text()).toBe('追更剧集')
+    expect(cards[0].find('small').text()).toBe('2024 · 悬疑 / 剧情 / 科幻')
+    expect(cards[0].find('.sub-card__thumb').text()).toBe('追更')
+    expect(cards[1].find('small').text()).toBe('年份未知 · 剧集')
+
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    let resolveDelete!: (v: any) => void
+    mockedApi.mockImplementationOnce(() => new Promise((r) => (resolveDelete = r)))
+    const unsubBtn = cards[0].find('button')
+    await unsubBtn.trigger('click')
+    expect(unsubBtn.attributes('disabled')).toBeDefined()
+    // busy guard ignores duplicate unsubscribe clicks
+    await unsubBtn.trigger('click')
+    expect(mockedApi.mock.calls.filter(([p, o]) => p === '/me/subscriptions/s1' && o?.method === 'DELETE')).toHaveLength(1)
+    resolveDelete({})
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/me/subscriptions/s1', { method: 'DELETE' })
+    expect(toastSpy).toHaveBeenCalledWith('已取消追更', 'info', 1600)
+    expect(wrapper.findAll('.sub-card')).toHaveLength(1)
+    expect(wrapper.findAll('.tab-btn')[2].text()).toContain('1')
+
+    // failure keeps the remaining subscription and clears busy state
+    mockedApi.mockRejectedValueOnce(new Error('取消失败'))
+    await wrapper.findAll('.sub-card button')[0].trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('取消失败', 'error')
+    expect(wrapper.findAll('.sub-card')).toHaveLength(1)
+    expect((wrapper.findAll('.sub-card button')[0].element as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('shows subscription empty state and falls back when total/items are omitted', async () => {
+    const { wrapper } = await mountView(
+      defaultApi({
+        '/me/subscriptions': () => ({ items: [] }),
+      }),
+    )
+    await flushPromises()
+    const tabs = wrapper.findAll('.tab-btn')
+    expect(tabs[2].text()).toContain('0')
+    await tabs[2].trigger('click')
+    expect(wrapper.find('.me__empty h3').text()).toBe('还没有追更任何剧集')
+    expect(wrapper.find('.me__empty a').attributes('href')).toBe('/')
+    expect(wrapper.findAll('.sub-card')).toHaveLength(0)
+
+    pinia = freshPinia()
+    const fallback = await mountView(
+      defaultApi({
+        '/me/subscriptions': () => ({ items: subscriptionsData.items }),
+      }),
+    )
+    await flushPromises()
+    expect(fallback.wrapper.findAll('.tab-btn')[2].text()).toContain('2')
+    await fallback.wrapper.findAll('.tab-btn')[2].trigger('click')
+    expect(fallback.wrapper.findAll('.sub-card')).toHaveLength(2)
   })
 })

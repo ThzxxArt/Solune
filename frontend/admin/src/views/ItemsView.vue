@@ -65,6 +65,7 @@ const form = reactive({
   genres: '',
   tags: '',
   locked: [] as string[],
+  ageRating: 0,
 })
 
 const statusOptions = [
@@ -118,6 +119,7 @@ function openEdit(item: any) {
   form.genres = (item.genres || []).join('，')
   form.tags = (item.tags || []).join('，')
   form.locked = Array.isArray(item.locked) ? [...item.locked] : []
+  form.ageRating = Number(item.ageRating || 0)
   editOpen.value = true
 }
 
@@ -147,6 +149,7 @@ async function saveEdit() {
         genres: splitList(form.genres),
         tags: splitList(form.tags),
         locked: form.locked,
+        ageRating: Number(form.ageRating || 0),
       },
     })
     message.success('条目信息已更新，搜索索引已同步')
@@ -278,6 +281,9 @@ const columns: DataTableColumns<any> = [
         </n-form-item>
         <n-form-item label="标签（逗号分隔）">
           <n-input v-model:value="form.tags" placeholder="治愈，公路，经典" />
+        </n-form-item>
+        <n-form-item label="年龄分级（0 = 未分级，6 / 12 / 16 / 18 用于家长控制）">
+          <n-input-number v-model:value="form.ageRating" :min="0" :max="21" style="width: 160px" />
         </n-form-item>
         <n-form-item label="字段锁（勾选后，自动刮削不会覆盖这些字段）">
           <n-checkbox-group v-model:value="form.locked">

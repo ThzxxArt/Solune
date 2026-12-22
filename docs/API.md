@@ -59,8 +59,10 @@
 | GET | `/items/{id}/similar` | 相似推荐；由 `recommend.similar` 扩展点打分 |
 | POST / DELETE | `/items/{id}/favorite` | 收藏 / 取消收藏 |
 | GET | `/me/home` | 首页聚合：`{ hero, continueWatching, recentlyAdded, libraries, favorites }` |
-| GET | `/me/history` | 播放历史（分页） |
+| GET | `/me/history` | 播放历史（分页；按媒体库可见性与家长分级过滤） |
 | GET | `/me/favorites` | 我的收藏（分页） |
+| GET | `/items/{id}/share-poster` | 生成 1080×1440 分享海报（JPEG，支持 `?token=` 以便 `<img>` / `<a download>`） |
+| GET | `/items/{id}/danmaku?refresh=` | 聚合弹幕提供方返回 `{ itemId, comments: [{ time, mode, color, text }], count, providers, cached }`（按条目缓存 10 分钟） |
 
 `Item` 关键字段：`id, kind, title, originalTitle, year, poster, backdrop, rating, ratings, genres, tags, overview, durationMs, libraryId, seriesId, parentId, seasonNumber, episodeNumber, airDate, extra, status, progress, favorite, playable, files, cast, children, childrenTotal, library, series, season`。
 
@@ -77,16 +79,42 @@
 | DELETE | `/me/collections/{id}` | 删除片单（不会删除作品本身） |
 | POST | `/me/collections/{id}/items` | 加入条目 `{ itemId }`（重复加入幂等，按位置排序） |
 | DELETE | `/me/collections/{id}/items/{itemId}` | 从片单移除条目 |
+| POST | `/me/collections/{id}/share` | 开启公开分享（返回 `shareToken` 与 `sharePath: /shared/collections/{token}`；重复调用会轮换 token） |
+| DELETE | `/me/collections/{id}/share` | 关闭分享（旧链接立即失效） |
+| GET | `/me/collections/{id}/export` | 导出 JSON：`{ format: "solune.collection", version: 1, name, description, items: [{ itemId, title, kind, year }] }` |
+| POST | `/me/collections/import` | 导入 JSON 创建新片单：`{ name, description?, items: [{ itemId?, title, kind?, year? }] }`；优先按 `itemId` 匹配，否则按标题/类型/年份匹配；返回 `{ collection, matched, itemsTotal }` |
+| GET / POST | `/me/collections/{id}/collaborators` | 列出 / 邀请协作者（`{ username }`；仅创建者） |
+| DELETE | `/me/collections/{id}/collaborators/{userId}` | 移除协作者（仅创建者） |
+
+协作与权限：协作者（`role: "editor"`）可在「我的片单」看到该片单、修改名称/描述、加入或移除条目；只有创建者（`role: "owner"`）可以删除片单、管理协作者与分享链接。公开分享页面通过无鉴权接口 `GET /shared/collections/{token}` 读取，仅返回公开媒体库中且年龄分级不高于 6 或未分级（`ageRating <= 6`）的条目。
 
 ### 3.2 跳过片头片尾（`/items/{id}/skip-marks`，按用户存储）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/items/{id}/skip-marks` | `{ targetId, intro: { startMs, endMs } \| null, outro: … \| null }` |
+| GET | `/items/{id}/skip-marks` | `{ targetId, intro: { startMs, endMs } \| null, outro: …, suggested: { intro, outro } }` |
 | PUT | `/items/{id}/skip-marks/{intro\|outro}` | `{ startMs, endMs }`（`endMs > startMs`；upsert） |
 | DELETE | `/items/{id}/skip-marks/{intro\|outro}` | 清除该标记 |
 
-剧集（`*.episode`）的标记统一归属到所属剧集（`targetId` 为剧集 ID），因此同剧所有剧集自动继承；电影、短视频、综艺等条目按自身存储。
+- 剧集（`*.episode`）的标记统一归属到所属剧集（`targetId` 为剧集 ID），因此同剧所有剧集自动继承；电影、短视频、综艺等条目按自身存储。
+- `suggested` 为**同好推荐**：当自己没有某类标记时，聚合其他用户在同一剧集/条目上保存的标记（取中位数并附带 `count` 人数 `source: "community"`），播放器会直接据此显示跳过按钮并允许「采纳推荐」。
+
+### 3.3 追更订阅（`/me/subscriptions`，登录用户）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/me/subscriptions` | 我追更的剧集列表：`{ items: [{ id, seriesId, series, createdAt }], total }` |
+| GET | `/me/subscriptions/{seriesId}` | 查询是否已追更：`{ seriesId, subscribed }` |
+| POST | `/me/subscriptions` | 追更 `{ seriesId }`（幂等；条目需可见） |
+| DELETE | `/me/subscriptions/{seriesId}` | 取消追更 |
+
+扫描入库时若发现已追更剧集的新剧集（`*.episode`），内核会发布 `episode.imported` 与 `watchlist.new_episode` 事件（payload 含 `seriesId / episodeId / seriesTitle / episodeTitle / seasonNumber / episodeNumber / userIds / libraryId`），`notify.webhook`、`notify.bark`、`notify.wecom` 等通知渠道可订阅。
+
+### 3.4 访问控制与家长分级
+
+- 媒体库 `visibility`: `public`（默认）或 `restricted`；`restricted` 媒体库仅管理员与 `allowedUserIds` 中的用户可见（在 `/libraries`、浏览、条目详情、搜索、播放决策、一起看、片单条目、首页与历史中统一过滤）。
+- 条目 `ageRating`: `0`（未分级）或 6 / 12 / 16 / 18 等；用户在 `PATCH /auth/me` 的 `preferences.parentalMaxAge` 设置家长分级上限（`0` 表示不限制，管理员不受限制）。超过上限的条目在列表、详情、搜索、首页、播放、收藏、片单与历史中不可见。
+- 管理侧通过 `PATCH /admin/libraries/{id}` 设置 `visibility` / `allowedUserIds`，通过 `PATCH /admin/items/{id}` 设置 `ageRating`。
 
 ## 4. 搜索
 
@@ -94,6 +122,7 @@
 |---|---|---|
 | GET | `/search?q=&kind=&limit=&offset=` | 统一搜索（标题、别名、简介、类型、标签、演员/导演；支持拼音全拼/首字母与繁体） |
 | GET | `/search/suggest?q=&limit=` | 搜索联想（仅顶层条目） |
+| POST | `/search/assistant` | 自然语言搜索 `{ q, limit? }` → `{ query, interpretation: { provider, keywords, kinds, genres, yearFrom, yearTo, explanation }, items, total }`；已启用 AI 插件（`search.assistant`）时由模型解析，否则使用内置本地关键词/类型/年份启发式 |
 
 检索实现：SQLite FTS5（`media_fts` 存 jieba 搜索模式分词，`media_fts_py` 以 trigram 存全拼与首字母）+ `LIKE` 子串兜底 + OpenCC `t2s` 繁简归一。
 
@@ -174,6 +203,9 @@
 | GET | `/media/hls/{sessionId}/{token}/index.m3u8` | HLS 主清单（`application/vnd.apple.mpegurl`） |
 | GET | `/media/hls/{sessionId}/{token}/{init.mp4\|seg_00001.m4s…}` | fMP4 初始化段与媒体分片（只允许白名单文件名） |
 | GET | `/media/subtitles/{streamId}?token=` | 字幕转 WebVTT（外挂 SRT/ASS/VTT 直接转换；内封字幕通过 ffmpeg 提取并缓存） |
+| GET | `/items/{id}/subtitles/search?query=&language=` | 通过 `subtitle.provider` 插件（OpenSubtitles / 伪射手）搜索在线字幕：`{ itemId, items: [{ provider, id, title, language, release, format, downloads, payload }], providers, query }` |
+| POST | `/items/{id}/subtitles/download` | 下载并挂载字幕：`{ provider, resultId, payload? }` → `{ subtitle: { streamId, title, language, format, provider, url } }`；字幕文件写入缓存并创建外挂 `MediaStream` |
+| POST | `/media/subtitles/{streamId}/translate` | 通过 AI 插件翻译字幕：`{ targetLanguage, force? }` → `{ vtt, language, provider, cached }`；无可用模型返回 422 `translate_unavailable` |
 | GET | `/media/images/{hash}?size=sm\|md\|lg\|orig&token=` | 内容寻址图片（不可变缓存） |
 | GET | `/media/photos/{fileId}?size=sm\|md\|lg\|orig&token=` | 图片库原图 / 按需生成的缩略图 |
 
@@ -210,6 +242,14 @@ WebSocket 消息（JSON 文本帧）：
 
 房主断开或离开后放映厅结束；前端在 `?party=<roomId>` 参数下自动调用 `sync_request` 并跟随房主同步播放、暂停与进度。
 
+### 7.2 DLNA 投屏
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/cast/devices?refresh=` | SSDP 发现局域网 MediaRenderer 设备：`{ items: [{ id, name, location, controlUrl, type }], total }`（结果缓存 15 秒；可通过 `SOLUNE_CAST_ENABLED=false` 关闭） |
+| POST | `/cast/play` | `{ itemId, deviceId, url, title?, mime? }` → 向设备发送 `SetAVTransportURI` + `Play`；`url` 必须是完整 http(s) 地址（由前端拼接 `location.origin + decision.url`） |
+| POST | `/cast/control` | `{ deviceId, action: "play"\|"pause"\|"stop" }` → 向已发现设备发送 AVTransport 控制指令 |
+
 ## 8. 插件与前端扩展
 
 | 方法 | 路径 | 权限 | 说明 |
@@ -243,6 +283,10 @@ WebSocket 消息（JSON 文本帧）：
 | GET | `/admin/jobs/{id}` | 单个任务 |
 | POST | `/admin/jobs/{id}/cancel` / `retry` | 取消 / 重新排队（`failed`、`cancelled` 可重试） |
 | GET | `/admin/system` | 版本、Python、ffmpeg 可用性、硬件编码器 `hardware`、数据目录、缓存大小、扩展点列表、任务类型 |
+| GET | `/admin/market?refresh=` | 插件市场索引（签名校验状态、已安装版本、可更新状态）；未配置索引返回 502 `market_unavailable` |
+| POST | `/admin/market/install` | 校验 Ed25519 签名与 sha256 后安装并启用落盘插件：`{ pluginId, version? }` → `{ ok, pluginId, version, status, error }` |
+| POST | `/admin/market/update` | 更新已安装的数据目录插件到最新版本 `{ pluginId }`（内置插件不可更新/覆盖） |
+| POST | `/admin/market/uninstall` | 停用并卸载数据目录插件（内置插件受保护）`{ pluginId }` |
 | GET | `/admin/audit-logs` | 审计日志（分页） |
 
 管理写操作会记录到 `audit_logs`（`auth.login`、`library.create/update/delete/scan`、`item.match/ignore/enrich/update`、`user.*`、`plugin.*`、`job.cancel/retry`）。

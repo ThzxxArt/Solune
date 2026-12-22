@@ -1,0 +1,404 @@
+"""Signed plugin marketplace: index aggregation, mirrors, verified install/update/uninstall."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import shutil
+import tarfile
+import tempfile
+import time
+import zipfile
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
+
+import httpx
+import structlog
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from solune_plugin_sdk import load_manifest, parse_semver, validate_manifest
+
+if TYPE_CHECKING:
+    from .context import AppContext
+
+logger = structlog.get_logger("solune.market")
+
+MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 60 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 400
+
+
+class MarketError(ValueError):
+    """Raised for marketplace validation, signature or install failures."""
+
+
+def _decode_b64_or_hex(value: str) -> bytes:
+    raw = value.strip()
+    try:
+        return base64.b64decode(raw, validate=True)
+    except Exception:
+        try:
+            return bytes.fromhex(raw)
+        except ValueError as exc:
+            raise MarketError("无法解析公钥或签名格式") from exc
+
+
+def verify_signature(entry: dict[str, Any], public_key: str) -> None:
+    """Verify the Ed25519 signature over ``"{id}:{version}:{sha256}"``."""
+
+    plugin_id = str(entry.get("id") or "")
+    version = str(entry.get("version") or "")
+    sha = str(entry.get("sha256") or "").lower()
+    signature = str(entry.get("signature") or "")
+    if len(sha) != 64:
+        raise MarketError("市场条目缺少有效的 sha256")
+    if not signature:
+        raise MarketError("市场条目缺少签名")
+    try:
+        key_bytes = _decode_b64_or_hex(public_key)
+        key = Ed25519PublicKey.from_public_bytes(key_bytes)
+    except (MarketError, ValueError) as exc:
+        raise MarketError("市场公钥无效（需要 32 字节 Ed25519 公钥）") from exc
+    message = f"{plugin_id}:{version}:{sha}".encode()
+    try:
+        key.verify(_decode_b64_or_hex(signature), message)
+    except InvalidSignature as exc:
+        raise MarketError("插件签名校验失败") from exc
+    except MarketError:
+        raise
+    except Exception as exc:
+        raise MarketError("插件签名校验失败") from exc
+
+
+def _safe_member_path(name: str) -> PurePosixPath:
+    cleaned = name.replace("\\", "/")
+    path = PurePosixPath(cleaned)
+    if path.is_absolute() or any(part in {"..", ""} for part in path.parts) or ":" in cleaned:
+        raise MarketError(f"安装包包含非法路径：{name!r}")
+    return path
+
+
+def extract_plugin_archive(data: bytes, filename: str, target_dir: Path) -> Path:
+    """Safely extract a zip / tar.gz plugin package into ``target_dir`` and return its root."""
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    entries = 0
+    total = 0
+
+    def write_member(rel: PurePosixPath, reader: Any) -> None:
+        nonlocal entries, total
+        entries += 1
+        if entries > MAX_ARCHIVE_ENTRIES:
+            raise MarketError("安装包文件数量过多")
+        destination = (target_dir / Path(*rel.parts)).resolve()
+        if target_dir.resolve() not in destination.parents and destination != target_dir.resolve():
+            raise MarketError("安装包包含路径穿越")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        size = 0
+        with destination.open("wb") as output:
+            while chunk := reader(65536):
+                size += len(chunk)
+                total += len(chunk)
+                if size > MAX_ARCHIVE_BYTES or total > MAX_EXTRACTED_BYTES:
+                    raise MarketError("安装包解压后体积超出限制")
+                output.write(chunk)
+
+    lower = filename.lower()
+    try:
+        if lower.endswith(".zip") or data[:4] == b"PK\x03\x04":
+            try:
+                archive = zipfile.ZipFile(io.BytesIO(data))
+            except zipfile.BadZipFile as exc:
+                raise MarketError("无效的 zip 插件包") from exc
+            with archive:
+                for info in archive.infolist():
+                    if info.is_dir():
+                        continue
+                    rel = _safe_member_path(info.filename)
+                    with archive.open(info) as handle:
+                        write_member(rel, handle.read)
+        else:
+            try:
+                archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:*")  # noqa: SIM115
+            except tarfile.TarError as exc:
+                raise MarketError("无效的 tar 插件包") from exc
+            with archive:
+                for member in archive.getmembers():
+                    if member.isdir():
+                        continue
+                    if not member.isfile() or member.issym() or member.islnk():
+                        raise MarketError("插件包不允许符号链接或特殊文件")
+                    rel = _safe_member_path(member.name)
+                    extracted = archive.extractfile(member)
+                    if extracted is None:
+                        continue
+                    with extracted:
+                        write_member(rel, extracted.read)
+    except MarketError:
+        raise
+    except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError, ValueError) as exc:
+        raise MarketError("插件包损坏或无法解压") from exc
+
+    roots = [target_dir]
+    children = [entry for entry in target_dir.iterdir() if entry.is_dir() and not entry.name.startswith(".")]
+    if not (target_dir / "solune-plugin.toml").is_file() and len(children) == 1:
+        roots.insert(0, children[0])
+    manifest_root = next((root for root in roots if (root / "solune-plugin.toml").is_file()), None)
+    if manifest_root is None:
+        raise MarketError("插件包内没有 solune-plugin.toml")
+    return manifest_root
+
+
+class MarketplaceService:
+    """Fetches signed plugin indexes and manages drop-in plugin installs."""
+
+    def __init__(self, ctx: AppContext) -> None:
+        self.ctx = ctx
+        self._index: dict[str, Any] | None = None
+        self._index_source = ""
+        self._fetched_at = 0.0
+
+    def _index_sources(self) -> list[str]:
+        return [*self.ctx.settings.market_urls, *self.ctx.settings.market_mirrors]
+
+    async def fetch_index(self, force: bool = False) -> dict[str, Any]:
+        if not force and self._index is not None and time.monotonic() - self._fetched_at < 30.0:
+            return self._index
+        sources = self._index_sources()
+        if not sources:
+            raise MarketError("未配置插件市场索引（设置 SOLUNE_MARKET_URLS 后重试）")
+        errors: list[str] = []
+        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0), follow_redirects=True) as client:
+            for url in sources:
+                try:
+                    response = await client.get(url)
+                    if response.status_code != 200:
+                        errors.append(f"{url} → HTTP {response.status_code}")
+                        continue
+                    data = response.json()
+                    if not isinstance(data, dict) or not isinstance(data.get("plugins"), list):
+                        errors.append(f"{url} → 索引格式无效")
+                        continue
+                except Exception as exc:
+                    errors.append(f"{url} → {type(exc).__name__}: {exc}")
+                    continue
+                self._index = data
+                self._index_source = url
+                self._fetched_at = time.monotonic()
+                return data
+        raise MarketError("无法获取插件市场索引：" + "; ".join(errors[:3]))
+
+    def _check_signature(self, entry: dict[str, Any]) -> None:
+        key = self.ctx.settings.market_public_key.strip()
+        if key:
+            verify_signature(entry, key)
+        elif not self.ctx.settings.market_allow_unsigned:
+            raise MarketError("未配置市场公钥（SOLUNE_MARKET_PUBLIC_KEY），已拒绝未签名插件")
+
+    async def list_plugins(self, *, force: bool = False) -> dict[str, Any]:
+        index = await self.fetch_index(force=force)
+        states = self.ctx.runtime.states
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for entry in index.get("plugins", []):
+            if not isinstance(entry, dict) or not entry.get("id") or not entry.get("version"):
+                continue
+            grouped.setdefault(str(entry["id"]), []).append(entry)
+        plugins: list[dict[str, Any]] = []
+        for plugin_id, entries in grouped.items():
+            try:
+                entries.sort(key=lambda entry: parse_semver(str(entry["version"])), reverse=True)
+            except ValueError:
+                continue
+            entry = entries[0]
+            state = states.get(plugin_id)
+            installed_version = state.record.version if state is not None else None
+            update_available = False
+            if installed_version:
+                try:
+                    update_available = parse_semver(str(entry.get("version"))) > parse_semver(
+                        installed_version
+                    )
+                except ValueError:
+                    update_available = False
+            signature_ok = True
+            signature_error = ""
+            try:
+                self._check_signature(entry)
+            except MarketError as exc:
+                signature_ok = False
+                signature_error = str(exc)
+            plugins.append(
+                {
+                    **entry,
+                    "installed": state is not None,
+                    "installedVersion": installed_version,
+                    "installedSource": state.source if state is not None else None,
+                    "updateAvailable": update_available,
+                    "signatureValid": signature_ok,
+                    "signatureError": signature_error,
+                    "availableVersions": [str(item.get("version")) for item in entries],
+                }
+            )
+        return {
+            "name": index.get("name") or "Solune 插件市场",
+            "version": index.get("version", 1),
+            "generatedAt": index.get("generatedAt"),
+            "source": self._index_source,
+            "sources": self._index_sources(),
+            "plugins": plugins,
+        }
+
+    @staticmethod
+    def _pick_entry(entries: list[dict[str, Any]], plugin_id: str, version: str | None) -> dict[str, Any]:
+        candidates = [
+            entry
+            for entry in entries
+            if str(entry.get("id")) == plugin_id
+            and (version is None or str(entry.get("version")) == str(version))
+            and entry.get("version")
+        ]
+        if not candidates:
+            raise MarketError("市场中找不到该插件或指定版本")
+        candidates.sort(key=lambda entry: parse_semver(str(entry["version"])), reverse=True)
+        return candidates[0]
+
+    async def _download_package(self, entry: dict[str, Any]) -> bytes:
+        urls: list[str] = []
+        direct = entry.get("download_url") or entry.get("url")
+        if direct:
+            urls.append(str(direct))
+        path = str(entry.get("path") or "").lstrip("/")
+        for mirror in self.ctx.settings.market_mirrors:
+            if path:
+                urls.append(mirror.rstrip("/") + "/" + path)
+        for extra in entry.get("mirrors") or []:
+            urls.append(str(extra))
+        if not urls:
+            raise MarketError("市场条目缺少下载地址")
+        errors: list[str] = []
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=True) as client:
+            for url in urls:
+                try:
+                    chunks: list[bytes] = []
+                    size = 0
+                    async with client.stream("GET", url) as response:
+                        if response.status_code != 200:
+                            errors.append(f"{url} → HTTP {response.status_code}")
+                            continue
+                        async for chunk in response.aiter_bytes():
+                            size += len(chunk)
+                            if size > MAX_ARCHIVE_BYTES:
+                                raise MarketError("插件包超过 20MB 大小限制")
+                            chunks.append(chunk)
+                    return b"".join(chunks)
+                except MarketError:
+                    raise
+                except Exception as exc:
+                    errors.append(f"{url} → {type(exc).__name__}: {exc}")
+        raise MarketError("插件包下载失败：" + "; ".join(errors[:3]))
+
+    async def _install_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
+        plugin_id = str(entry["id"])
+        data = await self._download_package(entry)
+        expected = str(entry.get("sha256") or "").lower()
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != expected:
+            raise MarketError("插件包 sha256 校验失败")
+
+        plugins_dir = self.ctx.settings.plugins_dir
+        plugins_dir.mkdir(parents=True, exist_ok=True)
+        temp_dir = Path(tempfile.mkdtemp(prefix=".market-", dir=str(plugins_dir)))
+        try:
+            root = extract_plugin_archive(
+                data, str(entry.get("filename") or entry.get("download_url") or "plugin.zip"), temp_dir
+            )
+            manifest = load_manifest(root / "solune-plugin.toml")
+            validate_manifest(manifest)
+            if str(manifest["plugin"]["id"]) != plugin_id:
+                raise MarketError("插件清单中的 id 与市场条目不一致")
+            if str(manifest["plugin"].get("version")) != str(entry.get("version")):
+                raise MarketError("插件清单中的版本与市场条目不一致")
+            target = plugins_dir / plugin_id.replace(".", "-")
+            existing_state = self.ctx.runtime.states.get(plugin_id)
+            if existing_state is not None:
+                if existing_state.source != "data-dir":
+                    raise MarketError("内置插件不可被市场包覆盖")
+                old_path = Path(existing_state.record.path) if existing_state.record.path else None
+                await self.ctx.runtime.uninstall(plugin_id)
+                if old_path is not None and old_path.parent == plugins_dir and old_path.exists():
+                    shutil.rmtree(old_path, ignore_errors=True)
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
+            shutil.move(str(root), str(target))
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+        await self.ctx.runtime.reload()
+        state = self.ctx.runtime.states.get(plugin_id)
+        if state is None:
+            raise MarketError("插件安装后未被运行时发现")
+        try:
+            state = await self.ctx.runtime.enable(plugin_id)
+        except Exception as exc:  # enable records the error state itself
+            logger.warning("installed plugin failed to start", plugin=plugin_id, error=str(exc))
+        return {
+            "ok": state.status == "running",
+            "pluginId": plugin_id,
+            "version": str(entry.get("version")),
+            "status": state.status,
+            "error": state.error,
+        }
+
+    async def install(self, plugin_id: str, version: str | None = None) -> dict[str, Any]:
+        index = await self.fetch_index()
+        entry = self._pick_entry(index.get("plugins", []), plugin_id, version)
+        self._check_signature(entry)
+        state = self.ctx.runtime.states.get(plugin_id)
+        if state is not None and state.source != "data-dir":
+            raise MarketError("内置插件不可被市场包覆盖")
+        return await self._install_entry(entry)
+
+    async def update(self, plugin_id: str) -> dict[str, Any]:
+        state = self.ctx.runtime.states.get(plugin_id)
+        if state is None:
+            raise MarketError("插件尚未安装")
+        if state.source != "data-dir":
+            raise MarketError("内置插件通过 Solune 版本更新，不支持市场更新")
+        index = await self.fetch_index()
+        entry = self._pick_entry(index.get("plugins", []), plugin_id, None)
+        if parse_semver(str(entry.get("version"))) <= parse_semver(state.record.version):
+            raise MarketError("已是最新版本")
+        self._check_signature(entry)
+        return await self._install_entry(entry)
+
+    async def uninstall(self, plugin_id: str) -> dict[str, Any]:
+        state = self.ctx.runtime.states.get(plugin_id)
+        if state is None:
+            raise MarketError("插件尚未安装")
+        if state.source != "data-dir":
+            raise MarketError("内置插件不可卸载")
+        path = Path(state.record.path) if state.record.path else None
+        await self.ctx.runtime.uninstall(plugin_id)
+        plugins_dir = self.ctx.settings.plugins_dir.resolve()
+        if path is not None:
+            resolved = path.resolve()
+            if resolved.parent == plugins_dir and resolved.exists():
+                shutil.rmtree(resolved, ignore_errors=True)
+        return {"ok": True, "pluginId": plugin_id}
+
+    @staticmethod
+    def sign_entry(entry: dict[str, Any], private_key: Any) -> dict[str, Any]:
+        """Helper used by tests / publishing tools to sign an index entry."""
+
+        payload = dict(entry)
+        sha = str(payload.get("sha256") or "").lower()
+        message = f"{payload['id']}:{payload['version']}:{sha}".encode()
+        payload["signature"] = base64.b64encode(private_key.sign(message)).decode("ascii")
+        return payload
+
+
+def index_json_bytes(index: dict[str, Any]) -> bytes:
+    return json.dumps(index, ensure_ascii=False, indent=2).encode("utf-8")

@@ -1,0 +1,136 @@
+"""Danmaku (弹幕) aggregation service backed by ``danmaku.provider`` plugins."""
+
+from __future__ import annotations
+
+import time
+from typing import TYPE_CHECKING, Any
+
+import structlog
+
+from .models import MediaItem
+
+if TYPE_CHECKING:
+    from .context import AppContext
+
+logger = structlog.get_logger("solune.danmaku")
+
+MAX_COMMENTS = 8000
+CACHE_TTL = 600.0
+
+
+def normalize_comment(raw: Any) -> dict[str, Any] | None:
+    """Normalize provider comments to ``{time, mode, color, text}``."""
+
+    if not isinstance(raw, dict):
+        return None
+    text = str(raw.get("text") or raw.get("content") or "").strip()
+    if not text or len(text) > 300:
+        return None
+    try:
+        when = float(raw.get("time") if raw.get("time") is not None else raw.get("t", 0))
+    except (TypeError, ValueError):
+        return None
+    if when < 0 or when > 24 * 3600:
+        return None
+    try:
+        mode = int(raw.get("mode") or raw.get("m") or 1)
+    except (TypeError, ValueError):
+        mode = 1
+    if mode < 1 or mode > 6:
+        mode = 1
+    color_raw = raw.get("color", raw.get("c", 0xFFFFFF))
+    if isinstance(color_raw, str):
+        try:
+            color = int(color_raw.lstrip("#"), 16)
+        except ValueError:
+            color = 0xFFFFFF
+    else:
+        try:
+            color = int(color_raw)
+        except (TypeError, ValueError):
+            color = 0xFFFFFF
+    color = max(0, min(0xFFFFFF, color))
+    return {"time": round(when, 3), "mode": mode, "color": color, "text": text}
+
+
+class DanmakuService:
+    """Fetches comments from all enabled providers and merges/deduplicates them."""
+
+    def __init__(self, ctx: AppContext) -> None:
+        self.ctx = ctx
+        self._cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+    async def context_for(self, db: Any, item: MediaItem) -> dict[str, Any]:
+        context: dict[str, Any] = {
+            "itemId": item.id,
+            "kind": item.kind,
+            "title": item.title,
+            "originalTitle": item.original_title or "",
+            "year": item.year,
+            "episodeTitle": "",
+            "seasonNumber": None,
+            "episodeNumber": None,
+            "airDate": item.air_date,
+        }
+        if (item.kind or "").endswith(".episode") and item.series_id:
+            series = await db.get(MediaItem, item.series_id)
+            if series is not None:
+                context["title"] = series.title
+                context["originalTitle"] = series.original_title or ""
+                context["year"] = series.year or item.year
+            context["episodeTitle"] = item.title
+            context["seasonNumber"] = item.season_number
+            context["episodeNumber"] = item.episode_number
+        return context
+
+    def providers(self) -> list[tuple[str, Any]]:
+        out: list[tuple[str, Any]] = []
+        for record in self.ctx.registry.list("danmaku.provider"):
+            if hasattr(record.impl, "fetch_comments"):
+                out.append((record.name, record.impl))
+        return out
+
+    async def fetch(self, db: Any, item: MediaItem, *, refresh: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        cached = self._cache.get(item.id)
+        if not refresh and cached is not None and now - cached[0] < CACHE_TTL:
+            return {
+                "itemId": item.id,
+                "comments": cached[1],
+                "count": len(cached[1]),
+                "providers": ["cache"],
+                "cached": True,
+            }
+        context = await self.context_for(db, item)
+        providers = self.providers()
+        merged: list[dict[str, Any]] = []
+        used: list[str] = []
+        seen: set[tuple[float, str]] = set()
+        for name, impl in providers:
+            try:
+                raw_list = await impl.fetch_comments(context)
+            except Exception as exc:  # providers must never break playback
+                logger.warning("danmaku provider failed", provider=name, error=str(exc))
+                continue
+            if not raw_list:
+                continue
+            used.append(name)
+            for raw in raw_list:
+                comment = normalize_comment(raw)
+                if comment is None:
+                    continue
+                key = (comment["time"], comment["text"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged.append(comment)
+        merged.sort(key=lambda c: c["time"])
+        comments = merged[:MAX_COMMENTS]
+        self._cache[item.id] = (now, comments)
+        return {
+            "itemId": item.id,
+            "comments": comments,
+            "count": len(comments),
+            "providers": used,
+            "cached": False,
+        }

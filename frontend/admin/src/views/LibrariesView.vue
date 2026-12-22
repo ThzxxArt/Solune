@@ -15,6 +15,8 @@ interface LibraryItem {
   paths?: { id: string; rootPath: string; exclude: string[] }[]
   scanJob?: any
   updatedAt?: string
+  visibility?: string
+  allowedUserIds?: string[]
 }
 
 const items = ref<LibraryItem[]>([])
@@ -24,14 +26,20 @@ const error = ref('')
 const modalOpen = ref(false)
 const editingId = ref<string | null>(null)
 const saving = ref(false)
-const form = reactive<{ name: string; kind: string; paths: { rootPath: string }[] }>({
+const form = reactive<{ name: string; kind: string; paths: { rootPath: string }[]; visibility: string; allowedUserIds: string }>({
   name: '',
   kind: 'movie',
   paths: [{ rootPath: '' }],
+  visibility: 'public',
+  allowedUserIds: '',
 })
 let timer: number | undefined
 
 const kindOptions = computed(() => kinds.value.map((k) => ({ label: `${k.label} · ${k.description || k.kind}`, value: k.kind })))
+const visibilityOptions = [
+  { label: '公开 · 所有用户可见', value: 'public' },
+  { label: '受限 · 仅管理员与白名单用户可见', value: 'restricted' },
+]
 const modalTitle = computed(() => (editingId.value ? '编辑媒体库' : '新建媒体库'))
 
 async function load(silent = false) {
@@ -63,6 +71,8 @@ function openCreate() {
   form.name = ''
   form.kind = kinds.value[0]?.kind || 'movie'
   form.paths = [{ rootPath: '' }]
+  form.visibility = 'public'
+  form.allowedUserIds = ''
   modalOpen.value = true
 }
 
@@ -70,6 +80,8 @@ function openEdit(lib: LibraryItem) {
   editingId.value = lib.id
   form.name = lib.name
   form.kind = lib.kind
+  form.visibility = lib.visibility || 'public'
+  form.allowedUserIds = (lib.allowedUserIds || []).join(', ')
   form.paths = (lib.paths || []).map((p) => ({ rootPath: p.rootPath }))
   if (!form.paths.length) form.paths = [{ rootPath: '' }]
   modalOpen.value = true
@@ -94,14 +106,24 @@ async function save() {
     return
   }
   saving.value = true
+  const allowedUserIds = form.allowedUserIds
+    .split(/[,，\s]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
   try {
     if (editingId.value) {
-      await api(`/admin/libraries/${editingId.value}`, { method: 'PATCH', body: { name, paths } })
+      await api(`/admin/libraries/${editingId.value}`, {
+        method: 'PATCH',
+        body: { name, paths, visibility: form.visibility, allowedUserIds },
+      })
       message.success('媒体库已更新')
       modalOpen.value = false
       await load(true)
     } else {
-      const res = await api('/admin/libraries', { method: 'POST', body: { name, kind: form.kind, paths } })
+      const res = await api('/admin/libraries', {
+        method: 'POST',
+        body: { name, kind: form.kind, paths, visibility: form.visibility, allowedUserIds },
+      })
       message.success('媒体库已创建，正在开始首次扫描')
       modalOpen.value = false
       await load(true)
@@ -216,6 +238,12 @@ function scanPercent(job: any): number {
         </n-form-item>
         <n-form-item label="媒体类型（由「媒体类型插件」提供）">
           <n-select v-model:value="form.kind" :options="kindOptions" :disabled="!!editingId" />
+        </n-form-item>
+        <n-form-item label="可见性（受控媒体库只会出现在管理员与白名单用户的列表中）">
+          <n-select v-model:value="form.visibility" :options="visibilityOptions" />
+        </n-form-item>
+        <n-form-item v-if="form.visibility === 'restricted'" label="允许访问的用户 ID（逗号分隔，可在用户管理页查看）">
+          <n-input v-model:value="form.allowedUserIds" placeholder="用户 ID，例如 01a29...，留空则仅管理员可见" />
         </n-form-item>
         <n-form-item label="媒体目录（服务器上的绝对路径）">
           <div class="path-editor">

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..access import item_accessible
 from ..kinds import kind_for_library, season_kind
 from ..models import (
     Library,
@@ -285,9 +286,15 @@ async def decide(
         if file is None:
             raise api_error(404, "file_not_found", "媒体文件不存在")
         item = await db.get(MediaItem, file.item_id)
+        if not await item_accessible(db, item, user):
+            raise api_error(404, "not_found", "条目不存在")
     elif body.itemId:
         requested = await db.get(MediaItem, body.itemId)
-        if requested is None or requested.deleted_at is not None:
+        if (
+            requested is None
+            or requested.deleted_at is not None
+            or not await item_accessible(db, requested, user)
+        ):
             raise api_error(404, "not_found", "条目不存在")
         target = await resolve_play_target(ctx, db, requested, user.id)
         if target is None:
@@ -296,7 +303,7 @@ async def decide(
     else:
         raise api_error(422, "invalid_request", "需要提供 itemId 或 fileId")
 
-    if item is None or file is None:
+    if item is None or file is None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     if file.missing_at is not None:
         raise api_error(422, "file_missing", "媒体文件缺失")
@@ -387,7 +394,7 @@ async def decide(
 @router.post("/progress")
 async def report_progress(body: ProgressRequest, ctx: CtxDep, db: DbDep, user: CurrentUser) -> dict[str, Any]:
     item = await db.get(MediaItem, body.itemId)
-    if item is None or item.deleted_at is not None:
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
 
     file_id = body.fileId

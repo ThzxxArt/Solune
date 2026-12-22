@@ -154,7 +154,7 @@ test.describe('管理后台', () => {
     await navTo(page, '插件中心')
     await expect(page.locator('.page-head h1')).toHaveText('插件中心')
     const cards = page.locator('.plugin-card')
-    await expect(cards).toHaveCount(11)
+    await expect(cards).toHaveCount(18)
 
     // Toggle the example UI plugin off and on again.
     const helloCard = cards.filter({ hasText: '每日拾光' }).first()
@@ -214,13 +214,19 @@ test.describe('管理后台', () => {
     await modal.getByRole('button', { name: '取消' }).click()
     await expect(modal).toBeHidden()
 
-    // Jobs center lists the seven scan jobs.
+    // Jobs center lists the scan jobs.
     await navTo(page, '任务中心')
     await expect(page.locator('.page-head h1')).toHaveText('任务中心')
     await expect(page.locator('.filters')).toContainText(/共 \d+ 个任务/)
     const jobRows = page.locator('.n-data-table-tr')
     await expect(jobRows.filter({ hasText: 'scan.library' }).first()).toBeVisible()
     await expect(jobRows.filter({ hasText: '已完成' }).first()).toBeVisible()
+
+    // Plugin marketplace page renders (no index configured in E2E → friendly error + retry).
+    await navTo(page, '插件市场')
+    await expect(page.locator('.page-head h1')).toHaveText('插件市场')
+    await expect(page.locator('.market-state')).toBeVisible({ timeout: 15_000 })
+    await expect(page.locator('.market-state')).toContainText(/无法访问插件市场|市场里还没有插件/)
 
     // System page: environment, hardware encoder, extension points & audit log.
     await navTo(page, '系统')

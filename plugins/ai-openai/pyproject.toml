@@ -1,0 +1,17 @@
+[project]
+name = "solune-plugin-ai-openai"
+version = "0.1.0"
+description = "OpenAI-compatible AI plugin for Solune: natural language search and subtitle translation"
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = ["solune-plugin-sdk"]
+
+[project.entry-points."solune.plugins"]
+ai-openai = "solune_ai_openai:plugin"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solune_ai_openai"]

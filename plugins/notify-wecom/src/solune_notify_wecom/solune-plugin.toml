@@ -1,0 +1,38 @@
+[plugin]
+id = "notify.wecom"
+name = "通知渠道 · 企业微信群机器人"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+description = "通过企业微信群机器人 Webhook 推送 Markdown 通知（追更更新、新作品入库、扫描完成等）。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🏢"
+homepage = "https://developer.work.weixin.qq.com/document/path/91770"
+
+[permissions]
+"net.outbound" = ["qyapi.weixin.qq.com"]
+"event.subscribe" = ["watchlist.new_episode", "item.imported", "library.scanned", "item.metadata.updated"]
+
+[[capabilities]]
+point = "notification.channel"
+name = "wecom"
+priority = 50
+
+[capabilities.meta]
+label = "企业微信机器人"
+description = "向企业微信群推送 Markdown 消息"
+
+[config]
+webhook_url = ""
+events = "watchlist.new_episode,library.scanned"
+
+[config_schema.webhook_url]
+label = "群机器人 Webhook 地址"
+type = "password"
+placeholder = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
+
+[config_schema.events]
+label = "订阅事件（逗号分隔）"
+type = "text"
+default = "watchlist.new_episode,library.scanned"

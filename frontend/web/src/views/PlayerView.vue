@@ -5,11 +5,14 @@ import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import {
   ArrowLeft,
+  Cast,
   Check,
   Copy,
   Crown,
   Info,
+  Languages,
   Loader2,
+  MessageSquare,
   RotateCcw,
   Scissors,
   Send,
@@ -23,6 +26,13 @@ import {
 } from 'lucide-vue-next'
 import { api, errorMessage } from '@/lib/api'
 import { detectCapabilities } from '@/lib/capabilities'
+import {
+  DanmakuRenderer,
+  loadDanmakuSettings,
+  saveDanmakuSettings,
+  type DanmakuComment,
+  type DanmakuSettings,
+} from '@/lib/danmaku'
 import { formatDuration, topKind } from '@/lib/media'
 import type { Item, PartySync, PlaybackDecision, SkipMark, SkipMarks } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
@@ -63,6 +73,38 @@ const activeSkip = ref<'intro' | 'outro' | null>(null)
 const skipDismissed = ref({ intro: false, outro: false })
 const pendingIntroStart = ref<number | null>(null)
 const pendingOutroStart = ref<number | null>(null)
+const effectiveMarks = computed(() => {
+  const current = marks.value
+  return {
+    intro: current?.intro ?? current?.suggested?.intro ?? null,
+    outro: current?.outro ?? current?.suggested?.outro ?? null,
+  }
+})
+
+// Danmaku (弹幕)
+const danmakuCanvas = ref<HTMLCanvasElement | null>(null)
+const danmakuSettings = ref<DanmakuSettings>(loadDanmakuSettings())
+const danmakuComments = ref<DanmakuComment[]>([])
+const danmakuCount = ref(0)
+const showDanmaku = ref(false)
+const danmakuLoading = ref(false)
+let danmakuRenderer: DanmakuRenderer | null = null
+let danmakuLoadedId = ''
+
+// Casting (DLNA)
+const showCast = ref(false)
+const castDevices = ref<any[]>([])
+const castLoading = ref(false)
+const castBusy = ref('')
+
+// Online subtitles + AI translation
+const onlineSubQuery = ref('')
+const onlineSubs = ref<any[]>([])
+const onlineSubSearching = ref(false)
+const onlineSubSearched = ref(false)
+const onlineSubBusy = ref('')
+const translateLang = ref('zh-Hans')
+const translatingSub = ref(false)
 
 // Touch gestures
 const HUD_INITIAL = { visible: false, kind: 'bright' as 'bright' | 'volume' | 'seek' | 'speed', label: '' }
@@ -172,6 +214,7 @@ function destroyPlayer() {
     window.clearInterval(progressTimer)
     progressTimer = undefined
   }
+  danmakuRenderer?.stop()
   if (readyHandler && art) {
     try {
       art.off('ready', readyHandler)
@@ -371,6 +414,7 @@ async function loadMarks(itemId: string) {
     const res = await api<SkipMarks>(`/items/${itemId}/skip-marks`)
     marks.value = res
     marksTargetId.value = res.targetId
+    updateSkipWindow()
   } catch {
     marks.value = null
     marksTargetId.value = ''
@@ -379,8 +423,8 @@ async function loadMarks(itemId: string) {
 
 function updateSkipWindow() {
   const ms = playbackTime.value * 1000
-  const current = marks.value
-  if (!current) {
+  const current = effectiveMarks.value
+  if (!current.intro && !current.outro) {
     activeSkip.value = null
     return
   }
@@ -398,7 +442,7 @@ function updateSkipWindow() {
 
 function skipActive() {
   const target = activeSkip.value
-  const mark = target ? marks.value?.[target] : null
+  const mark = target ? effectiveMarks.value[target] : null
   if (!target || !mark || !art) return
   skipDismissed.value[target] = true
   activeSkip.value = null
@@ -408,6 +452,198 @@ function skipActive() {
     art.video.currentTime = mark.endMs / 1000
   }
   ui.toast(target === 'intro' ? '已跳过片头' : '已跳过片尾', 'info', 1600)
+}
+
+function adoptSuggestion(kindName: 'intro' | 'outro') {
+  const suggestion = marks.value?.suggested?.[kindName]
+  if (!suggestion) return
+  void saveMark(kindName, suggestion.startMs, suggestion.endMs)
+}
+
+/* ------------------------------------------------------------------------- */
+/* 弹幕                                                                       */
+/* ------------------------------------------------------------------------- */
+
+function applyDanmakuSettings() {
+  saveDanmakuSettings(danmakuSettings.value)
+  danmakuRenderer?.setSettings({ ...danmakuSettings.value })
+}
+
+function toggleDanmakuSettings() {
+  showDanmaku.value = !showDanmaku.value
+  if (showDanmaku.value) {
+    showSubs.value = false
+    showSkip.value = false
+    showInfo.value = false
+    showCast.value = false
+  }
+}
+
+async function loadDanmakuFor(itemId: string) {
+  if (!itemId || danmakuLoadedId === itemId) return
+  danmakuLoadedId = itemId
+  danmakuLoading.value = true
+  try {
+    const res = await api<{ comments: DanmakuComment[]; count: number }>(`/items/${itemId}/danmaku`)
+    danmakuComments.value = res.comments || []
+    danmakuCount.value = res.count ?? danmakuComments.value.length
+    danmakuRenderer?.setComments(danmakuComments.value)
+  } catch {
+    danmakuComments.value = []
+    danmakuCount.value = 0
+  } finally {
+    danmakuLoading.value = false
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* 投屏（DLNA）                                                              */
+/* ------------------------------------------------------------------------- */
+
+async function toggleCast() {
+  showCast.value = !showCast.value
+  if (showCast.value) {
+    showSubs.value = false
+    showSkip.value = false
+    showInfo.value = false
+    showDanmaku.value = false
+    await loadCastDevices()
+  }
+}
+
+async function loadCastDevices(refresh = false) {
+  castLoading.value = true
+  try {
+    const res = await api<{ items: any[] }>('/cast/devices', { query: refresh ? { refresh: 'true' } : undefined })
+    castDevices.value = res.items || []
+  } catch (e) {
+    castDevices.value = []
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    castLoading.value = false
+  }
+}
+
+async function castTo(device: any) {
+  const current = decision.value
+  if (!current || castBusy.value) return
+  castBusy.value = device.id
+  try {
+    const url = `${window.location.origin}${current.url}`
+    await api('/cast/play', {
+      method: 'POST',
+      body: {
+        itemId: current.itemId,
+        deviceId: device.id,
+        url,
+        title: titleText.value,
+        mime: current.mode === 'direct' ? 'video/mp4' : 'application/vnd.apple.mpegurl',
+      },
+    })
+    ui.toast(`已投屏到「${device.name}」`, 'success', 2200)
+    showCast.value = false
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    castBusy.value = ''
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* 在线字幕与 AI 翻译                                                        */
+/* ------------------------------------------------------------------------- */
+
+async function searchOnlineSubtitles() {
+  const current = decision.value
+  if (!current || onlineSubSearching.value) return
+  onlineSubSearching.value = true
+  onlineSubSearched.value = false
+  try {
+    const res = await api<{ items: any[] }>(`/items/${current.itemId}/subtitles/search`, {
+      query: { query: onlineSubQuery.value.trim() || undefined },
+    })
+    onlineSubs.value = res.items || []
+    onlineSubSearched.value = true
+  } catch (e) {
+    onlineSubs.value = []
+    onlineSubSearched.value = true
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    onlineSubSearching.value = false
+  }
+}
+
+async function downloadOnlineSub(result: any) {
+  const current = decision.value
+  if (!current) return
+  const busyKey = `${result.provider}:${result.id}`
+  onlineSubBusy.value = busyKey
+  try {
+    const res = await api<{ subtitle: any }>(`/items/${current.itemId}/subtitles/download`, {
+      method: 'POST',
+      body: { provider: result.provider, resultId: result.id, payload: result.payload || {} },
+    })
+    const sub = res.subtitle
+    const track = {
+      id: sub.streamId,
+      index: current.subtitles.length,
+      external: true,
+      language: sub.language || '',
+      codec: sub.format || '',
+      title: sub.title || '在线字幕',
+      format: sub.format || 'vtt',
+      default: false,
+      url: sub.url,
+    }
+    current.subtitles.push(track)
+    applySubtitle(track.id)
+    showSubs.value = false
+    ui.toast('字幕已下载并启用', 'success', 2000)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    onlineSubBusy.value = ''
+  }
+}
+
+async function translateActiveSubtitle() {
+  if (!activeSub.value || activeSub.value === 'off') {
+    ui.toast('请先选择一条字幕轨道', 'info')
+    return
+  }
+  const current = decision.value
+  if (!current || translatingSub.value) return
+  translatingSub.value = true
+  try {
+    const res = await api<{ vtt: string; provider: string }>(`/media/subtitles/${activeSub.value}/translate`, {
+      method: 'POST',
+      body: { targetLanguage: translateLang.value },
+    })
+    const url = URL.createObjectURL(new Blob([res.vtt], { type: 'text/vtt' }))
+    const id = `ai-${activeSub.value}-${translateLang.value}`
+    const existing = current.subtitles.find((entry) => entry.id === id)
+    if (existing) {
+      existing.url = url
+    } else {
+      current.subtitles.push({
+        id,
+        index: current.subtitles.length,
+        external: true,
+        language: translateLang.value,
+        codec: 'vtt',
+        title: `AI 翻译 · ${translateLang.value}`,
+        format: 'vtt',
+        default: false,
+        url,
+      })
+    }
+    applySubtitle(id)
+    ui.toast(`AI 翻译完成（${res.provider}）`, 'success', 2200)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    translatingSub.value = false
+  }
 }
 
 async function saveMark(kindName: 'intro' | 'outro', startMs: number, endMs: number) {
@@ -646,6 +882,10 @@ function mountPlayer(d: PlaybackDecision) {
     attachedVideo.addEventListener('play', onVideoPlay)
     attachedVideo.addEventListener('pause', onVideoPause)
     attachedVideo.addEventListener('seeked', onVideoSeeked)
+    danmakuRenderer?.attach(danmakuCanvas.value)
+    danmakuRenderer?.setComments(danmakuComments.value)
+    danmakuRenderer?.setSettings({ ...danmakuSettings.value })
+    danmakuRenderer?.start()
     wake()
   }
   player.on('ready', readyHandler)
@@ -653,6 +893,7 @@ function mountPlayer(d: PlaybackDecision) {
   player.on('video:timeupdate', () => {
     playbackTime.value = Number(player.currentTime) || 0
     if (Number.isFinite(player.duration) && player.duration > 0) playbackDuration.value = player.duration
+    danmakuRenderer?.setTime(playbackTime.value)
     updateSkipWindow()
   })
 
@@ -691,6 +932,14 @@ async function load(rawId: string, keepParty = false) {
   showInfo.value = false
   showSubs.value = false
   showSkip.value = false
+  showCast.value = false
+  showDanmaku.value = false
+  danmakuLoadedId = ''
+  danmakuComments.value = []
+  danmakuCount.value = 0
+  onlineSubs.value = []
+  onlineSubSearched.value = false
+  onlineSubQuery.value = ''
   activeSub.value = 'off'
   playbackTime.value = 0
   playbackDuration.value = 0
@@ -705,6 +954,7 @@ async function load(rawId: string, keepParty = false) {
     const detail = await api(`/items/${d.itemId}`)
     item.value = detail.item
     void loadMarks(d.itemId)
+    void loadDanmakuFor(d.itemId)
     loading.value = false
     await nextTick()
     mountPlayer(d)
@@ -718,6 +968,7 @@ async function load(rawId: string, keepParty = false) {
 async function leave() {
   await report(false)
   destroyPlayer()
+  danmakuRenderer?.stop()
   await stopSession()
   leaveParty()
   if (hideTimer) window.clearTimeout(hideTimer)
@@ -733,6 +984,8 @@ onMounted(() => {
   } catch {
     /* ignore */
   }
+  danmakuRenderer = new DanmakuRenderer(danmakuCanvas.value, [], { ...danmakuSettings.value })
+  applyDanmakuSettings()
   void load(String(route.params.itemId || ''), !!route.query.party)
 })
 onBeforeUnmount(() => void leave())
@@ -748,16 +1001,22 @@ function toggleSubs() {
   showSubs.value = !showSubs.value
   showInfo.value = false
   showSkip.value = false
+  showDanmaku.value = false
+  showCast.value = false
 }
 function toggleInfo() {
   showInfo.value = !showInfo.value
   showSubs.value = false
   showSkip.value = false
+  showDanmaku.value = false
+  showCast.value = false
 }
 function toggleSkip() {
   showSkip.value = !showSkip.value
   showSubs.value = false
   showInfo.value = false
+  showDanmaku.value = false
+  showCast.value = false
 }
 function pickSubtitle(id: string) {
   applySubtitle(id)
@@ -782,6 +1041,7 @@ function playNext() {
     @touchcancel.passive="onTouchEnd"
   >
     <div class="player-brightness" :style="brightnessStyle" aria-hidden="true"></div>
+    <canvas ref="danmakuCanvas" class="danmaku-canvas" aria-hidden="true"></canvas>
 
     <!-- Loading -->
     <div v-if="loading" class="player-state">
@@ -857,12 +1117,16 @@ function playNext() {
                 <div class="skip-block__status">
                   <strong>片头</strong>
                   <small v-if="marks?.intro">已保存 {{ formatDuration(marks.intro.startMs) }} – {{ formatDuration(marks.intro.endMs) }}</small>
+                  <small v-else-if="marks?.suggested?.intro" class="suggested">
+                    同好推荐 {{ formatDuration(marks.suggested.intro.startMs) }} – {{ formatDuration(marks.suggested.intro.endMs) }} · {{ marks.suggested.intro.count }} 人
+                  </small>
                   <small v-else>尚未标记</small>
                 </div>
                 <p v-if="pendingIntroStart !== null" class="skip-block__pending">起点 {{ formatDuration(pendingIntroStart) }} → 等待终点</p>
                 <div class="skip-block__actions">
                   <button class="skip-action" type="button" @click="recordMarkStart('intro')">记录起点</button>
                   <button class="skip-action primary" type="button" :disabled="marksBusy" @click="recordMarkEnd('intro')">记录终点并保存</button>
+                  <button v-if="!marks?.intro && marks?.suggested?.intro" class="skip-action primary" type="button" :disabled="marksBusy" @click="adoptSuggestion('intro')">采纳推荐</button>
                   <button v-if="marks?.intro" class="skip-action" type="button" :disabled="marksBusy" @click="clearMark('intro')">清除</button>
                 </div>
               </div>
@@ -870,15 +1134,53 @@ function playNext() {
                 <div class="skip-block__status">
                   <strong>片尾</strong>
                   <small v-if="marks?.outro">已保存 {{ formatDuration(marks.outro.startMs) }} – {{ formatDuration(marks.outro.endMs) }}</small>
+                  <small v-else-if="marks?.suggested?.outro" class="suggested">
+                    同好推荐 {{ formatDuration(marks.suggested.outro.startMs) }} – {{ formatDuration(marks.suggested.outro.endMs) }} · {{ marks.suggested.outro.count }} 人
+                  </small>
                   <small v-else>尚未标记</small>
                 </div>
                 <p v-if="pendingOutroStart !== null" class="skip-block__pending">起点 {{ formatDuration(pendingOutroStart) }} → 等待终点</p>
                 <div class="skip-block__actions">
                   <button class="skip-action" type="button" @click="recordMarkStart('outro')">记录起点</button>
                   <button class="skip-action primary" type="button" :disabled="marksBusy" @click="recordMarkEnd('outro')">记录终点并保存</button>
+                  <button v-if="!marks?.outro && marks?.suggested?.outro" class="skip-action primary" type="button" :disabled="marksBusy" @click="adoptSuggestion('outro')">采纳推荐</button>
                   <button v-if="marks?.outro" class="skip-action" type="button" :disabled="marksBusy" @click="clearMark('outro')">清除</button>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <!-- 弹幕 -->
+          <div class="player-pop">
+            <button class="player-pill" :class="{ on: danmakuSettings.enabled && danmakuCount > 0 }" type="button" aria-label="弹幕" @click="toggleDanmakuSettings">
+              <MessageSquare :size="16" />
+              <span class="hide-xs">弹幕</span>
+            </button>
+            <div v-if="showDanmaku" class="player-menu danmaku-menu">
+              <p class="player-menu__label">
+                弹幕{{ danmakuLoading ? ' · 加载中…' : ` · ${danmakuCount} 条` }}
+              </p>
+              <label class="danmaku-toggle">
+                <input v-model="danmakuSettings.enabled" type="checkbox" @change="applyDanmakuSettings" />
+                <span>显示弹幕</span>
+              </label>
+              <label class="danmaku-slider">
+                <span>不透明度 {{ Math.round(danmakuSettings.opacity * 100) }}%</span>
+                <input v-model.number="danmakuSettings.opacity" type="range" min="0.2" max="1" step="0.05" @input="applyDanmakuSettings" />
+              </label>
+              <label class="danmaku-slider">
+                <span>速度 {{ danmakuSettings.speed }}×</span>
+                <input v-model.number="danmakuSettings.speed" type="range" min="0.5" max="2" step="0.25" @input="applyDanmakuSettings" />
+              </label>
+              <label class="danmaku-slider">
+                <span>字号 {{ danmakuSettings.fontSize }}px</span>
+                <input v-model.number="danmakuSettings.fontSize" type="range" min="14" max="40" step="2" @input="applyDanmakuSettings" />
+              </label>
+              <label class="danmaku-words">
+                <span>屏蔽词（逗号或换行分隔）</span>
+                <input v-model="danmakuSettings.blockWords" type="text" placeholder="剧透, 广告" aria-label="弹幕屏蔽词" @change="applyDanmakuSettings" />
+              </label>
+              <p v-if="!danmakuCount && !danmakuLoading" class="player-menu__empty">暂无弹幕，可在插件中心启用弹幕提供方</p>
             </div>
           </div>
 
@@ -906,6 +1208,64 @@ function playNext() {
                 <Check v-if="activeSub === sub.id" :size="14" />
               </button>
               <p v-if="!decision?.subtitles?.length" class="player-menu__empty">没有检测到字幕轨道</p>
+
+              <div class="sub-online">
+                <p class="player-menu__label">在线字幕搜索</p>
+                <form class="sub-online__search" @submit.prevent="searchOnlineSubtitles">
+                  <input v-model="onlineSubQuery" type="search" placeholder="关键词（默认片名）" aria-label="字幕关键词" />
+                  <button type="submit" :disabled="onlineSubSearching">{{ onlineSubSearching ? '搜索中…' : '搜索' }}</button>
+                </form>
+                <ul v-if="onlineSubs.length" class="sub-online__list">
+                  <li v-for="sub in onlineSubs" :key="`${sub.provider}:${sub.id}`">
+                    <div>
+                      <strong class="clamp-1">{{ sub.title }}</strong>
+                      <small>{{ sub.provider }} · {{ sub.language || '未知语言' }} · ↓{{ sub.downloads }}</small>
+                    </div>
+                    <button
+                      type="button"
+                      :disabled="onlineSubBusy === `${sub.provider}:${sub.id}`"
+                      @click="downloadOnlineSub(sub)"
+                    >
+                      {{ onlineSubBusy === `${sub.provider}:${sub.id}` ? '下载中…' : '下载' }}
+                    </button>
+                  </li>
+                </ul>
+                <p v-else-if="onlineSubSearched && !onlineSubSearching" class="player-menu__empty">没有找到字幕，试试更短的关键词</p>
+                <div v-if="decision?.subtitles?.length" class="sub-ai">
+                  <select v-model="translateLang" aria-label="翻译目标语言">
+                    <option value="zh-Hans">简体中文</option>
+                    <option value="zh-Hant">繁體中文</option>
+                    <option value="en">English</option>
+                    <option value="ja">日本語</option>
+                  </select>
+                  <button type="button" :disabled="translatingSub" @click="translateActiveSubtitle">
+                    <Languages :size="14" />
+                    {{ translatingSub ? '翻译中…' : 'AI 翻译当前字幕' }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 投屏 -->
+          <div class="player-pop">
+            <button class="player-pill" :class="{ on: showCast }" type="button" aria-label="投屏" @click="toggleCast">
+              <Cast :size="16" />
+              <span class="hide-xs">投屏</span>
+            </button>
+            <div v-if="showCast" class="player-menu cast-menu">
+              <p class="player-menu__label">投屏到 DLNA 设备</p>
+              <p v-if="castLoading" class="player-menu__empty">正在搜索局域网设备…</p>
+              <ul v-else-if="castDevices.length" class="cast-list">
+                <li v-for="device in castDevices" :key="device.id">
+                  <span class="cast-list__name">{{ device.name }}</span>
+                  <button type="button" :disabled="castBusy === device.id" @click="castTo(device)">
+                    {{ castBusy === device.id ? '连接中…' : '播放' }}
+                  </button>
+                </li>
+              </ul>
+              <p v-else class="player-menu__empty">未发现支持 DLNA 的播放设备</p>
+              <button class="cast-refresh" type="button" :disabled="castLoading" @click="loadCastDevices(true)">重新搜索</button>
             </div>
           </div>
 
@@ -1811,5 +2171,147 @@ function playNext() {
     bottom: 86px;
     right: 14px;
   }
+}
+
+/* Danmaku, online subtitles & casting */
+.danmaku-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+.danmaku-menu {
+  width: 260px;
+  gap: 10px;
+  padding: 12px;
+}
+.danmaku-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.danmaku-slider,
+.danmaku-words {
+  display: grid;
+  gap: 4px;
+  font-size: 11.5px;
+  color: rgba(244, 245, 248, 0.68);
+}
+.danmaku-slider input[type='range'] {
+  width: 100%;
+  accent-color: var(--sol-gold, #f6b64b);
+}
+.danmaku-words input,
+.sub-online__search input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font-size: 12px;
+}
+.sub-online {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: grid;
+  gap: 8px;
+}
+.sub-online__search {
+  display: flex;
+  gap: 6px;
+}
+.sub-online__search button,
+.sub-online__list button,
+.sub-ai button,
+.cast-list button,
+.cast-refresh {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.sub-online__search button:hover:not(:disabled),
+.sub-online__list button:hover:not(:disabled),
+.sub-ai button:hover:not(:disabled),
+.cast-list button:hover:not(:disabled),
+.cast-refresh:hover:not(:disabled) {
+  background: rgba(246, 182, 75, 0.2);
+  border-color: rgba(246, 182, 75, 0.5);
+}
+.sub-online__list,
+.cast-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  max-height: 160px;
+  overflow: auto;
+}
+.sub-online__list li,
+.cast-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sub-online__list li > div {
+  min-width: 0;
+}
+.sub-online__list strong {
+  display: block;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 190px;
+}
+.sub-online__list small {
+  font-size: 10.5px;
+  color: rgba(244, 245, 248, 0.5);
+}
+.sub-ai {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.sub-ai select {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font-size: 11.5px;
+}
+.sub-ai button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.cast-list__name {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cast-refresh {
+  width: 100%;
+  margin-top: 4px;
+}
+.skip-block__status small.suggested {
+  color: var(--sol-gold, #f6b64b);
 }
 </style>

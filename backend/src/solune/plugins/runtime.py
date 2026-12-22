@@ -30,6 +30,7 @@ from solune_plugin_sdk import (
 from ..events import EventBus
 from ..jobs import TaskRegistry
 from ..models import KvCache, PluginConfig, PluginRecord, as_utc, utcnow
+from .process import ProcessPlugin
 
 if TYPE_CHECKING:
     from ..context import AppContext
@@ -345,12 +346,16 @@ class PluginRuntime:
                 if pid in found:
                     logger.warning("drop-in plugin shadows existing id; skipping", plugin_id=pid)
                     continue
+                if str((manifest.get("plugin") or {}).get("runtime") or "").lower() == "process":
+                    obj: Any = ProcessPlugin(manifest_path, manifest)
+                else:
+                    obj = DeclarativePlugin(manifest_path)
                 found[pid] = DiscoveredPlugin(
                     manifest=manifest,
                     source="data-dir",
                     entry=None,
                     path=str(manifest_path.parent),
-                    obj=DeclarativePlugin(manifest_path),
+                    obj=obj,
                 )
 
         self._discovered = found
@@ -472,6 +477,32 @@ class PluginRuntime:
         state.status = "disabled"
         state.error = None
         return state
+
+    async def uninstall(self, plugin_id: str) -> bool:
+        """Remove a data-dir plugin from the runtime and database (built-ins are protected)."""
+
+        state = self._states.get(plugin_id)
+        if state is None:
+            raise KeyError(plugin_id)
+        if state.source != "data-dir":
+            raise ValueError("内置插件不可卸载")
+        if state.status == "running" and state.plugin is not None:
+            try:
+                await state.plugin.on_disable()
+            except Exception:
+                logger.exception("plugin on_disable failed", plugin=plugin_id)
+        self._teardown(state)
+        self._states.pop(plugin_id, None)
+        self._discovered.pop(plugin_id, None)
+        async with self.ctx.sessionmaker() as session:
+            record = await session.get(PluginRecord, plugin_id)
+            if record is not None:
+                await session.delete(record)
+            config = await session.get(PluginConfig, plugin_id)
+            if config is not None:
+                await session.delete(config)
+            await session.commit()
+        return True
 
     async def restart(self, plugin_id: str) -> PluginState:
         state = self._states.get(plugin_id)

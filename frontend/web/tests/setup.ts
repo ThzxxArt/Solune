@@ -115,3 +115,71 @@ if (!window.HTMLElement.prototype.scrollTo) {
 if (!window.HTMLElement.prototype.scrollBy) {
   window.HTMLElement.prototype.scrollBy = () => {}
 }
+
+// jsdom has no 2D canvas backend; provide a lightweight stub so canvas-based
+// features (danmaku overlay) can run and be asserted in component/lib tests.
+function makeCanvasContext(canvas: HTMLCanvasElement) {
+  return {
+    canvas,
+    globalAlpha: 1,
+    fillStyle: '#000000',
+    strokeStyle: '#000000',
+    font: '10px sans-serif',
+    textBaseline: 'alphabetic',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    miterLimit: 10,
+    shadowBlur: 0,
+    shadowColor: 'rgba(0, 0, 0, 0)',
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    textAlign: 'start',
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {},
+    fillText() {},
+    strokeText() {},
+    measureText(text: string) {
+      return { width: String(text).length * 10 }
+    },
+    save() {},
+    restore() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    rect() {},
+    arc() {},
+    fill() {},
+    stroke() {},
+    clip() {},
+    translate() {},
+    rotate() {},
+    scale() {},
+    setTransform() {},
+    resetTransform() {},
+    drawImage() {},
+    createLinearGradient() {
+      return { addColorStop() {} }
+    },
+    createRadialGradient() {
+      return { addColorStop() {} }
+    },
+  }
+}
+
+const canvasContexts = new WeakMap<HTMLCanvasElement, ReturnType<typeof makeCanvasContext>>()
+Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+  configurable: true,
+  writable: true,
+  value: function getContext(this: HTMLCanvasElement, type: string) {
+    if (type !== '2d') return null
+    let ctx = canvasContexts.get(this)
+    if (!ctx) {
+      ctx = makeCanvasContext(this)
+      canvasContexts.set(this, ctx)
+    }
+    return ctx
+  },
+})

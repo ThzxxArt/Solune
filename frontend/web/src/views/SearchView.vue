@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Loader2, Search, SearchX } from 'lucide-vue-next'
+import { Loader2, Search, SearchX, Sparkles } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
 import { KIND_LABEL_FALLBACK, topKind } from '@/lib/media'
@@ -16,6 +16,8 @@ const loading = ref(false)
 const searched = ref(false)
 const error = ref('')
 const kindFilter = ref('all')
+const aiMode = ref(false)
+const aiInterpretation = ref<any>(null)
 
 const SUGGESTIONS = ['让子弹飞', 'rzdf', '漫长的季节', 'qyn', '千与千寻', '夜航']
 
@@ -39,15 +41,28 @@ async function runSearch() {
   loading.value = true
   error.value = ''
   try {
-    const res = await api('/search', { query: { q, limit: 80 } })
-    items.value = res.items || []
+    if (aiMode.value) {
+      const res = await api('/search/assistant', { method: 'POST', body: { q, limit: 40 } })
+      items.value = res.items || []
+      aiInterpretation.value = res.interpretation || null
+    } else {
+      const res = await api('/search', { query: { q, limit: 80 } })
+      items.value = res.items || []
+      aiInterpretation.value = null
+    }
   } catch (e) {
     error.value = errorMessage(e)
     items.value = []
+    aiInterpretation.value = null
   } finally {
     loading.value = false
     searched.value = true
   }
+}
+
+function toggleAi() {
+  aiMode.value = !aiMode.value
+  if (queryText.value) void runSearch()
 }
 
 function submit(value?: string) {
@@ -95,6 +110,22 @@ function aspectFor(item: Item): 'poster' | 'square' | 'video' | 'tall' {
           搜索
         </button>
       </form>
+      <div class="search-ai-bar">
+        <button class="chip ai-chip" :class="{ 'is-active': aiMode }" type="button" @click="toggleAi">
+          <Sparkles :size="13" />
+          {{ aiMode ? 'AI 自然语言搜索 · 已开启' : 'AI 自然语言搜索' }}
+        </button>
+        <span class="search-ai-hint">
+          {{ aiMode ? '试试：「2019 年之后的科幻电视剧」或「想看点轻松的古装剧」' : '例如「2020 年之后的科幻电影」，未配置 AI 插件时使用本地理解' }}
+        </span>
+      </div>
+      <div v-if="aiInterpretation && aiMode" class="search-ai-result glass">
+        <strong><Sparkles :size="14" /> AI 理解（{{ aiInterpretation.provider }}）</strong>
+        <span>{{ aiInterpretation.explanation }}</span>
+        <span v-if="aiInterpretation.keywords?.length" class="ai-tags">
+          <code v-for="keyword in aiInterpretation.keywords" :key="keyword">{{ keyword }}</code>
+        </span>
+      </div>
     </header>
 
     <template v-if="!queryText">
@@ -338,5 +369,56 @@ function aspectFor(item: Item): 'poster' | 'square' | 'video' | 'tall' {
   .search-box input {
     font-size: 14px;
   }
+}
+.search-ai-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.ai-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(139, 108, 255, 0.35);
+}
+.ai-chip.is-active {
+  background: linear-gradient(135deg, rgba(246, 182, 75, 0.9), rgba(139, 108, 255, 0.9));
+  color: #0b0d18;
+  border-color: transparent;
+}
+.search-ai-hint {
+  font-size: 12px;
+  color: var(--sol-text-3);
+}
+.search-ai-result {
+  margin-top: 12px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--sol-text-2);
+}
+.search-ai-result strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--sol-gold);
+}
+.ai-tags {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ai-tags code {
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--sol-text-1);
+  font-size: 11.5px;
 }
 </style>

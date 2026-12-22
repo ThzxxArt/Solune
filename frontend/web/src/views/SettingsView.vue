@@ -14,6 +14,7 @@ import {
   UserRound,
 } from 'lucide-vue-next'
 import { api, errorMessage, tokenStore } from '@/lib/api'
+import { isTvMode, setTvMode } from '@/lib/tv'
 import type { ThemeName } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
@@ -24,6 +25,7 @@ const ui = useUiStore()
 const nameDraft = ref(auth.user?.displayName || '')
 const savingName = ref(false)
 const autoplayNext = ref(auth.user?.preferences?.autoplayNext !== false)
+const tvMode = ref(isTvMode())
 const savingAutoplay = ref(false)
 
 const password = reactive({ current: '', next: '', confirm: '' })
@@ -70,6 +72,12 @@ async function saveAutoplay() {
   } finally {
     savingAutoplay.value = false
   }
+}
+
+async function toggleTvMode() {
+  tvMode.value = !tvMode.value
+  setTvMode(tvMode.value)
+  await savePreferences({ tvMode: tvMode.value }, tvMode.value ? '已开启 TV 焦点模式' : '已关闭 TV 焦点模式')
 }
 
 async function saveName() {
@@ -238,6 +246,23 @@ function fmtDate(value?: string | null): string {
           :aria-checked="autoplayNext"
           :disabled="savingAutoplay"
           @click="autoplayNext = !autoplayNext; saveAutoplay()"
+        >
+          <span></span>
+        </button>
+      </div>
+      <div class="set-row">
+        <div>
+          <strong>TV 焦点模式</strong>
+          <small>为大屏与遥控器优化：方向键在按钮和卡片间移动、焦点高亮更明显、字号更大；也可在地址后加 <code>?tv=1</code> 临时开启。</small>
+        </div>
+        <button
+          class="switch"
+          :class="{ on: tvMode }"
+          type="button"
+          role="switch"
+          aria-label="TV 焦点模式"
+          :aria-checked="tvMode"
+          @click="toggleTvMode"
         >
           <span></span>
         </button>

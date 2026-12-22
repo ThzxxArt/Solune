@@ -10,6 +10,7 @@ const routes: RouteRecordRaw[] = [
       { path: '', name: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '总览', subtitle: '媒体库运行状态一览' } },
       { path: 'libraries', name: 'libraries', component: () => import('@/views/LibrariesView.vue'), meta: { title: '媒体库', subtitle: '管理扫描目录、媒体类型与扫描任务' } },
       { path: 'items', name: 'items', component: () => import('@/views/ItemsView.vue'), meta: { title: '内容管理', subtitle: '检索、编辑条目元数据与重新刮削' } },
+      { path: 'market', name: 'market', component: () => import('@/views/MarketView.vue'), meta: { title: '插件市场', subtitle: '签名索引、镜像与一键安装更新插件' } },
       { path: 'review', name: 'review', component: () => import('@/views/ReviewView.vue'), meta: { title: '待确认', subtitle: '低置信度识别结果，由你拍板' } },
       { path: 'users', name: 'users', component: () => import('@/views/UsersView.vue'), meta: { title: '用户', subtitle: '账号、角色与访问控制' } },
       { path: 'plugins', name: 'plugins', component: () => import('@/views/PluginsView.vue'), meta: { title: '插件中心', subtitle: '一切皆插件：启用、配置与扩展点' } },

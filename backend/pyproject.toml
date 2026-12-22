@@ -28,6 +28,7 @@ dependencies = [
     "structlog>=24.4",
     "python-multipart>=0.0.12",
     "uuid-utils>=0.10",
+    "cryptography>=44",
 ]
 
 [project.optional-dependencies]

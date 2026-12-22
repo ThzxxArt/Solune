@@ -8,7 +8,13 @@ from typing import Any
 from solune_plugin_sdk import Plugin, PluginContext
 
 DEFAULT_EVENTS = "item.imported,library.scanned"
-ALLOWED_EVENTS = {"item.imported", "item.metadata.updated", "library.scanned", "*"}
+ALLOWED_EVENTS = {
+    "item.imported",
+    "item.metadata.updated",
+    "library.scanned",
+    "watchlist.new_episode",
+    "*",
+}
 
 
 def parse_events(value: Any) -> list[str]:

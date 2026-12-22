@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from collections import Counter
 from typing import Any
 
 from fastapi import APIRouter, Query
+from fastapi.responses import Response
 from sqlalchemy import String, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..access import (
+    age_condition,
+    can_access_library,
+    item_accessible,
+)
 from ..kinds import (
     episode_kind,
     image_kind,
@@ -31,6 +38,7 @@ from ..models import (
     PlaybackState,
     utcnow,
 )
+from ..posters import poster_metadata, render_share_poster
 from ..serializers import file_public, item_brief, library_public, progress_public
 from .deps import CtxDep, CurrentUser, DbDep, api_error
 
@@ -135,6 +143,7 @@ async def list_libraries(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str,
     libraries = (
         (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
     )
+    libraries = [lib for lib in libraries if can_access_library(lib, user)]
     return {
         "items": [await library_payload(ctx, db, lib) for lib in libraries],
         "kinds": [spec.to_dict() for spec in nav_kinds(ctx.registry)],
@@ -144,16 +153,18 @@ async def list_libraries(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str,
 @router.get("/libraries/{library_id}")
 async def get_library(library_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
     library = await get_library_or_404(db, library_id)
+    if not can_access_library(library, user):
+        raise api_error(404, "library_not_found", "媒体库不存在")
     payload = await library_payload(ctx, db, library)
-    rows = (
-        await db.execute(
-            select(MediaItem.genres, MediaItem.year).where(
-                MediaItem.library_id == library.id,
-                MediaItem.kind == library.kind,
-                MediaItem.deleted_at.is_(None),
-            )
-        )
-    ).all()
+    age_filter = age_condition(user)
+    conditions = [
+        MediaItem.library_id == library.id,
+        MediaItem.kind == library.kind,
+        MediaItem.deleted_at.is_(None),
+    ]
+    if age_filter is not None:
+        conditions.append(age_filter)
+    rows = (await db.execute(select(MediaItem.genres, MediaItem.year).where(*conditions))).all()
     genre_counter: Counter[str] = Counter()
     years: list[int] = []
     for genres, year in rows:
@@ -184,11 +195,16 @@ async def list_library_items(
     page_size: int = Query(default=40, ge=1, le=100),
 ) -> dict[str, Any]:
     library = await get_library_or_404(db, library_id)
+    if not can_access_library(library, user):
+        raise api_error(404, "library_not_found", "媒体库不存在")
     conditions = [
         MediaItem.library_id == library.id,
         MediaItem.kind == library.kind,
         MediaItem.deleted_at.is_(None),
     ]
+    age_filter = age_condition(user)
+    if age_filter is not None:
+        conditions.append(age_filter)
     if genre:
         conditions.append(_json_array_contains(MediaItem.genres, genre))
     if year_from:
@@ -241,7 +257,8 @@ async def list_library_items(
 # --------------------------------------------------------------------------- #
 
 
-async def build_item_detail(ctx: CtxDep, db: AsyncSession, item: MediaItem, user_id: str) -> dict[str, Any]:
+async def build_item_detail(ctx: CtxDep, db: AsyncSession, item: MediaItem, user: Any) -> dict[str, Any]:
+    user_id = user.id
     data = item_brief(item)
     data["overview"] = item.overview or ""
 
@@ -308,20 +325,18 @@ async def build_item_detail(ctx: CtxDep, db: AsyncSession, item: MediaItem, user
         if season is not None and season.kind == season_kind_name:
             data["season"] = item_brief(season)
 
+    age_filter = age_condition(user)
+    child_conditions = [MediaItem.parent_id == item.id, MediaItem.deleted_at.is_(None)]
+    if age_filter is not None:
+        child_conditions.append(age_filter)
     total_children = int(
-        (
-            await db.execute(
-                select(func.count())
-                .select_from(MediaItem)
-                .where(MediaItem.parent_id == item.id, MediaItem.deleted_at.is_(None))
-            )
-        ).scalar_one()
+        (await db.execute(select(func.count()).select_from(MediaItem).where(*child_conditions))).scalar_one()
     )
     children = (
         (
             await db.execute(
                 select(MediaItem)
-                .where(MediaItem.parent_id == item.id, MediaItem.deleted_at.is_(None))
+                .where(*child_conditions)
                 .order_by(MediaItem.sort_index, MediaItem.title)
                 .limit(500)
             )
@@ -381,9 +396,9 @@ async def build_item_detail(ctx: CtxDep, db: AsyncSession, item: MediaItem, user
 @router.get("/items/{item_id}")
 async def get_item(item_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
     item = await db.get(MediaItem, item_id)
-    if item is None or item.deleted_at is not None:
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
-    return {"item": await build_item_detail(ctx, db, item, user.id)}
+    return {"item": await build_item_detail(ctx, db, item, user)}
 
 
 @router.get("/items/{item_id}/children")
@@ -395,9 +410,12 @@ async def list_children(
     page_size: int = Query(default=100, ge=1, le=300),
 ) -> dict[str, Any]:
     item = await db.get(MediaItem, item_id)
-    if item is None or item.deleted_at is not None:
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     conditions = [MediaItem.parent_id == item.id, MediaItem.deleted_at.is_(None)]
+    age_filter = age_condition(user)
+    if age_filter is not None:
+        conditions.append(age_filter)
     total = int(
         (await db.execute(select(func.count()).select_from(MediaItem).where(*conditions))).scalar_one()
     )
@@ -446,7 +464,7 @@ async def similar_items(
     item_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep, limit: int = Query(default=12, ge=1, le=30)
 ) -> dict[str, Any]:
     item = await db.get(MediaItem, item_id)
-    if item is None or item.deleted_at is not None:
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     library = await db.get(Library, item.library_id) if item.library_id else None
     if library is None:
@@ -457,16 +475,20 @@ async def similar_items(
         if series is not None and series.kind == library.kind:
             base_item = series
 
+    candidate_conditions = [
+        MediaItem.library_id == library.id,
+        MediaItem.kind == library.kind,
+        MediaItem.id != base_item.id,
+        MediaItem.deleted_at.is_(None),
+    ]
+    age_filter = age_condition(user)
+    if age_filter is not None:
+        candidate_conditions.append(age_filter)
     candidates = (
         (
             await db.execute(
                 select(MediaItem)
-                .where(
-                    MediaItem.library_id == library.id,
-                    MediaItem.kind == library.kind,
-                    MediaItem.id != base_item.id,
-                    MediaItem.deleted_at.is_(None),
-                )
+                .where(*candidate_conditions)
                 .order_by(MediaItem.rating_value.desc(), MediaItem.updated_at.desc())
                 .limit(150)
             )
@@ -523,7 +545,7 @@ async def similar_items(
 @router.post("/items/{item_id}/favorite")
 async def add_favorite(item_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
     item = await db.get(MediaItem, item_id)
-    if item is None or item.deleted_at is not None:
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     if await db.get(Favorite, (user.id, item_id)) is None:
         db.add(Favorite(user_id=user.id, item_id=item_id, created_at=utcnow()))
@@ -548,13 +570,22 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
     libraries = (
         (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
     )
+    libraries = [lib for lib in libraries if can_access_library(lib, user)]
     lib_payloads = [await library_payload(ctx, db, lib) for lib in libraries]
     top_kinds = [lib.kind for lib in libraries]
+    visible_ids = {lib.id for lib in libraries}
+    age_filter = age_condition(user)
 
     hero: list[MediaItem] = []
     recently: list[MediaItem] = []
-    if top_kinds:
-        base_conditions = [MediaItem.deleted_at.is_(None), MediaItem.kind.in_(top_kinds)]
+    if top_kinds and visible_ids:
+        base_conditions = [
+            MediaItem.deleted_at.is_(None),
+            MediaItem.kind.in_(top_kinds),
+            MediaItem.library_id.in_(visible_ids),
+        ]
+        if age_filter is not None:
+            base_conditions.append(age_filter)
         hero = list(
             (
                 await db.execute(
@@ -600,7 +631,7 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
     seen_keys: set[str] = set()
     for state in states:
         item = await db.get(MediaItem, state.item_id)
-        if item is None or item.deleted_at is not None:
+        if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
             continue
         key = item.series_id if item.series_id and item.series_id != item.id else item.id
         if key in seen_keys:
@@ -634,7 +665,7 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
     favorites: list[dict[str, Any]] = []
     for item_id in fav_rows:
         fav_item = await db.get(MediaItem, item_id)
-        if fav_item is not None and fav_item.deleted_at is None:
+        if fav_item is not None and fav_item.deleted_at is None and await item_accessible(db, fav_item, user):
             favorites.append(item_brief(fav_item))
         if len(favorites) >= 20:
             break
@@ -655,31 +686,27 @@ async def history(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=30, ge=1, le=100),
 ) -> dict[str, Any]:
-    total = int(
-        (
-            await db.execute(
-                select(func.count()).select_from(PlaybackState).where(PlaybackState.user_id == user.id)
-            )
-        ).scalar_one()
-    )
-    states = (
+    all_states = (
         (
             await db.execute(
                 select(PlaybackState)
                 .where(PlaybackState.user_id == user.id)
                 .order_by(PlaybackState.last_played_at.desc())
-                .limit(page_size)
-                .offset((page - 1) * page_size)
             )
         )
         .scalars()
         .all()
     )
-    items: list[dict[str, Any]] = []
-    for state in states:
+    visible_states: list[PlaybackState] = []
+    for state in all_states:
         item = await db.get(MediaItem, state.item_id)
-        if item is None or item.deleted_at is not None:
-            continue
+        if item is not None and await item_accessible(db, item, user):
+            visible_states.append(state)
+    total = len(visible_states)
+    items: list[dict[str, Any]] = []
+    for state in visible_states[(page - 1) * page_size : page * page_size]:
+        item = await db.get(MediaItem, state.item_id)
+        assert item is not None
         entry: dict[str, Any] = {"item": item_brief(item), "progress": progress_public(state)}
         if item.series_id and item.series_id != item.id:
             series = await db.get(MediaItem, item.series_id)
@@ -696,32 +723,52 @@ async def list_favorites(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=40, ge=1, le=100),
 ) -> dict[str, Any]:
-    total = int(
-        (
-            await db.execute(select(func.count()).select_from(Favorite).where(Favorite.user_id == user.id))
-        ).scalar_one()
-    )
     rows = (
         (
             await db.execute(
                 select(Favorite.item_id)
                 .where(Favorite.user_id == user.id)
                 .order_by(Favorite.created_at.desc())
-                .limit(page_size)
-                .offset((page - 1) * page_size)
             )
         )
         .scalars()
         .all()
     )
-    items: list[dict[str, Any]] = []
+    visible: list[MediaItem] = []
     for item_id in rows:
         item = await db.get(MediaItem, item_id)
-        if item is not None and item.deleted_at is None:
-            brief = item_brief(item)
-            brief["favorite"] = True
-            items.append(brief)
+        if item is not None and await item_accessible(db, item, user):
+            visible.append(item)
+    total = len(visible)
+    items: list[dict[str, Any]] = []
+    for item in visible[(page - 1) * page_size : page * page_size]:
+        brief = item_brief(item)
+        brief["favorite"] = True
+        items.append(brief)
     return {"items": items, "total": total, "page": page, "pageSize": page_size}
+
+
+@router.get("/items/{item_id}/share-poster")
+async def item_share_poster(item_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep) -> Response:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
+        raise api_error(404, "not_found", "条目不存在")
+    image_path = None
+    for key in (item.poster, item.backdrop):
+        if key and ":" not in key and len(key) >= 16:
+            candidate = await asyncio.to_thread(ctx.images.ensure_variant, key, "lg")
+            if candidate is not None and candidate.is_file():
+                image_path = candidate
+                break
+    data = await asyncio.to_thread(render_share_poster, image_path=image_path, **poster_metadata(item))
+    return Response(
+        content=data,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "Content-Disposition": 'inline; filename="solune-poster.jpg"',
+        },
+    )
 
 
 _ = _favorite_ids

@@ -40,10 +40,41 @@ async def _serialize(db: AsyncSession, user_id: str, target_id: str) -> dict[str
         .scalars()
         .all()
     )
-    data: dict[str, Any] = {"targetId": target_id, "intro": None, "outro": None}
+    data: dict[str, Any] = {
+        "targetId": target_id,
+        "intro": None,
+        "outro": None,
+        "suggested": {"intro": None, "outro": None},
+    }
     for row in rows:
         if row.kind in {"intro", "outro"}:
             data[row.kind] = {"startMs": row.start_ms, "endMs": row.end_ms}
+
+    # Community suggestions: aggregate other users' saved marks for the same series/item.
+    others = (
+        (
+            await db.execute(
+                select(IntroMark).where(IntroMark.item_id == target_id, IntroMark.user_id != user_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for kind in ("intro", "outro"):
+        if data[kind] is not None:
+            continue
+        kind_rows = [row for row in others if row.kind == kind]
+        if not kind_rows:
+            continue
+        starts = sorted(row.start_ms for row in kind_rows)
+        ends = sorted(row.end_ms for row in kind_rows)
+        middle = len(kind_rows) // 2
+        data["suggested"][kind] = {
+            "startMs": starts[middle],
+            "endMs": ends[middle],
+            "count": len(kind_rows),
+            "source": "community",
+        }
     return data
 
 

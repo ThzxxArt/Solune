@@ -29,6 +29,7 @@ const items = [
     kind: 'movie',
     year: 2010,
     rating: 8.8,
+    ageRating: 16,
     status: 'ready',
     genres: ['剧情', '动作'],
     tags: ['经典'],
@@ -179,7 +180,10 @@ describe('ItemsView.vue', () => {
     expect((textInputs[1].element as HTMLInputElement).value).toBe('Let the Bullets Fly')
     expect((textInputs[2].element as HTMLInputElement).value).toBe('剧情，动作')
     expect((textInputs[3].element as HTMLInputElement).value).toBe('经典')
-    expect((wrapper.find('.n-modal input[type="number"]').element as HTMLInputElement).value).toBe('2010')
+    const numberInputs = wrapper.findAll('.n-modal input[type="number"]')
+    expect(numberInputs).toHaveLength(2)
+    expect((numberInputs[0].element as HTMLInputElement).value).toBe('2010')
+    expect((numberInputs[1].element as HTMLInputElement).value).toBe('16')
 
     await textInputs[0].setValue('   ')
     await buttonWithText(wrapper.find('.n-modal-footer'), '保存修改').trigger('click')
@@ -190,7 +194,8 @@ describe('ItemsView.vue', () => {
     await textInputs[1].setValue(' New Title ')
     await textInputs[2].setValue('剧情， 喜剧,动作 ,')
     await textInputs[3].setValue('a,b, ')
-    await wrapper.find('.n-modal input[type="number"]').setValue('2011')
+    await numberInputs[0].setValue('2011')
+    await numberInputs[1].setValue('18')
     await wrapper.find('.n-modal textarea').setValue('新简介')
     await buttonWithText(wrapper.find('.n-modal-footer'), '保存修改').trigger('click')
     await flushPromises()
@@ -203,6 +208,7 @@ describe('ItemsView.vue', () => {
       genres: ['剧情', '喜剧', '动作'],
       tags: ['a', 'b'],
       locked: ['title'],
+      ageRating: 18,
     })
     expect(message.success).toHaveBeenCalledWith('条目信息已更新，搜索索引已同步')
     expect(wrapper.find('.n-modal').exists()).toBe(false)
@@ -223,7 +229,9 @@ describe('ItemsView.vue', () => {
     await buttonWithText(secondRow, '编辑').trigger('click')
     const textInputs = wrapper.findAll('.n-modal input[type="text"]')
     expect((textInputs[2].element as HTMLInputElement).value).toBe('')
-    expect((wrapper.find('.n-modal input[type="number"]').element as HTMLInputElement).value).toBe('')
+    const numberInputs = wrapper.findAll('.n-modal input[type="number"]')
+    expect((numberInputs[0].element as HTMLInputElement).value).toBe('')
+    expect((numberInputs[1].element as HTMLInputElement).value).toBe('0')
     await buttonWithText(wrapper.find('.n-modal-footer'), '保存修改').trigger('click')
     await flushPromises()
     expect(message.error).toHaveBeenCalledWith('保存失败')

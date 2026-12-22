@@ -27,6 +27,14 @@ e2e/playwright-report/
 e2e/blob-report/
 e2e/coverage/
 
+# Native shells
+desktop/tauri/node_modules/
+desktop/tauri/src-tauri/target/
+desktop/tauri/src-tauri/gen/
+mobile/capacitor/node_modules/
+mobile/capacitor/android/
+mobile/capacitor/ios/
+
 # Runtime data
 .solune-data/
 data/

@@ -1,0 +1,17 @@
+[project]
+name = "solune-plugin-subtitles-opensubtitles"
+version = "0.1.0"
+description = "OpenSubtitles.com subtitle search provider for Solune"
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = ["solune-plugin-sdk"]
+
+[project.entry-points."solune.plugins"]
+subtitles-opensubtitles = "solune_subtitles_opensubtitles:plugin"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solune_subtitles_opensubtitles"]

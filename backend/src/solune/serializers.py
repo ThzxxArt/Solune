@@ -57,6 +57,7 @@ def item_brief(item: MediaItem, progress: PlaybackState | None = None) -> dict[s
         "airDate": item.air_date,
         "premiereDate": item.premiere_date,
         "status": item.status,
+        "ageRating": item.age_rating or 0,
         "extra": public_extra(item.extra),
         "createdAt": iso(item.created_at),
         "updatedAt": iso(item.updated_at),

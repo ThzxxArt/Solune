@@ -142,6 +142,17 @@ test.describe('视觉回归 · 用户侧', () => {
     await expect(page.locator('.detail__title')).toHaveText('让子弹飞')
     await prepareFull(page)
     await expect(page).toHaveScreenshot('web-detail-movie.png', { fullPage: true })
+
+    await page.getByRole('button', { name: '分享海报' }).click()
+    const posterModal = page.locator('.poster-modal')
+    await expect(posterModal).toBeVisible()
+    await expect
+      .poll(() => posterModal.locator('.poster-preview img').evaluate((el) => (el as HTMLImageElement).naturalWidth), {
+        timeout: 10_000,
+      })
+      .toBeGreaterThan(0)
+    await settle(page, 300)
+    await expect(page).toHaveScreenshot('web-share-poster.png', { fullPage: false })
   })
 
   test('剧集详情页', async ({ page, request }) => {
@@ -205,6 +216,15 @@ test.describe('视觉回归 · 用户侧', () => {
     await expect(page.locator('.search-grid .pcard').first()).toBeVisible()
     await prepareFull(page)
     await expect(page).toHaveScreenshot('web-search.png', { fullPage: true })
+
+    await page.locator('.ai-chip').click()
+    const searchInput = page.getByLabel('搜索关键词')
+    await searchInput.fill('想找 2019 年之后的科幻电视剧')
+    await searchInput.press('Enter')
+    await expect(page.locator('.search-ai-result')).toBeVisible()
+    await expect(page.locator('.search-grid .pcard').first()).toBeVisible()
+    await settle(page, 400)
+    await expect(page).toHaveScreenshot('web-search-ai.png', { fullPage: true })
   })
 
   test('音乐页与专辑详情', async ({ page, request }) => {
@@ -403,7 +423,7 @@ test.describe('视觉回归 · 管理后台', () => {
     })
 
     await page.goto('/admin/plugins')
-    await expect(page.locator('.plugin-card')).toHaveCount(11)
+    await expect(page.locator('.plugin-card')).toHaveCount(18)
     await prepareFull(page)
     await expect(page).toHaveScreenshot('admin-plugins.png', { fullPage: true })
 
@@ -412,6 +432,16 @@ test.describe('视觉回归 · 管理后台', () => {
     await expect(page.locator('.n-drawer')).toBeVisible()
     await settle(page, 450)
     await expect(page).toHaveScreenshot('admin-plugin-drawer.png', { fullPage: false })
+  })
+
+  test('插件市场', async ({ page }) => {
+    await freezeClock(page)
+    await loginAdmin(page)
+    await page.goto('/admin/market')
+    await expect(page.locator('.page-head h1')).toHaveText('插件市场')
+    await expect(page.locator('.market-state')).toBeVisible()
+    await settle(page, 400)
+    await expect(page).toHaveScreenshot('admin-market.png', { fullPage: true })
   })
 
   test('任务中心与系统页', async ({ page }) => {

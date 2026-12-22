@@ -231,10 +231,22 @@ export interface SkipMark {
   endMs: number
 }
 
+export interface SkipMarkSuggestion extends SkipMark {
+  count: number
+  source: string
+}
+
 export interface SkipMarks {
   targetId: string
   intro: SkipMark | null
   outro: SkipMark | null
+  suggested?: { intro: SkipMarkSuggestion | null; outro: SkipMarkSuggestion | null }
+}
+
+export interface CollectionCollaborator {
+  id: string
+  username: string
+  displayName: string
 }
 
 export interface Collection {
@@ -242,11 +254,24 @@ export interface Collection {
   name: string
   description: string
   isPublic: boolean
+  shared?: boolean
+  role?: 'owner' | 'editor'
+  shareToken?: string | null
+  sharePath?: string
   itemCount: number
   cover?: string | null
   items: Item[]
   createdAt?: string | null
   contains?: boolean
+  owner?: { id: string; username: string; displayName: string }
+  collaborators?: CollectionCollaborator[]
+}
+
+export interface SubscriptionEntry {
+  id: string
+  seriesId: string
+  series: Item
+  createdAt?: string | null
 }
 
 export interface PartyMemberInfo {

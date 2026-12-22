@@ -3,6 +3,7 @@ import {
   GUEST,
   apiCall,
   apiLogin,
+  findCollection,
   findItemByTitle,
   findLibraryByKind,
   firstEpisode,
@@ -234,14 +235,16 @@ test.describe('用户侧 Web', () => {
     await page.goto('/settings')
 
     // Autoplay-next switch persists the preference.
-    const autoplay = page.locator('.switch[role="switch"]')
+    const autoplayRow = page.locator('.set-row').filter({ hasText: '自动连播下一集' })
+    const autoplay = autoplayRow.locator('.switch[role="switch"]')
     await expect(autoplay).toHaveAttribute('aria-checked', 'true')
     await autoplay.click()
     await expect(autoplay).toHaveAttribute('aria-checked', 'false')
     await page.reload()
-    await expect(page.locator('.switch[role="switch"]')).toHaveAttribute('aria-checked', 'false')
-    await page.locator('.switch[role="switch"]').click()
-    await expect(page.locator('.switch[role="switch"]')).toHaveAttribute('aria-checked', 'true')
+    const autoplayAfter = page.locator('.set-row').filter({ hasText: '自动连播下一集' }).locator('.switch[role="switch"]')
+    await expect(autoplayAfter).toHaveAttribute('aria-checked', 'false')
+    await autoplayAfter.click()
+    await expect(autoplayAfter).toHaveAttribute('aria-checked', 'true')
 
     // Nickname form validation & cancel flow (does not mutate server data).
     await page.getByPlaceholder('你的昵称').fill('   ')
@@ -441,5 +444,205 @@ test.describe('用户侧 Web', () => {
     await page.locator('.side-logout').click()
     await expect(page).toHaveURL(/\/login/)
     await loginWeb(page)
+  })
+
+  test('M3：追更、分享海报、片单协作与公开分享页', async ({ page, request, browser, baseURL }) => {
+    await freezeClock(page)
+    const session = await apiLogin(request)
+    const authHeaders = { Authorization: `Bearer ${session.accessToken}` }
+    const qyn = await findItemByTitle(request, session.accessToken, 'series', '庆余年')
+    const bullet = await findItemByTitle(request, session.accessToken, 'movie', '让子弹飞')
+    const collection = await findCollection(request, session.accessToken, '周末重温')
+    // Reset state from potential earlier runs via API.
+    await request.delete(`/api/v1/me/subscriptions/${qyn.id}`, { headers: authHeaders })
+    await request.delete(`/api/v1/me/collections/${collection.id}/share`, { headers: authHeaders })
+    const collabs = await (await request.get(`/api/v1/me/collections/${collection.id}/collaborators`, { headers: authHeaders })).json()
+    for (const member of collabs.items || []) {
+      await request.delete(`/api/v1/me/collections/${collection.id}/collaborators/${member.id}`, { headers: authHeaders })
+    }
+
+    await loginWeb(page)
+
+    // Follow / unfollow a series and manage it from 「我的追更」.
+    await page.goto(`/item/${qyn.id}`)
+    await expect(page.locator('.detail__title')).toHaveText('庆余年')
+    await page.getByRole('button', { name: '追更' }).click()
+    await expect(page.getByRole('button', { name: '取消追更' })).toBeVisible()
+    await page.goto('/me')
+    await page.locator('.tabs .tab-btn').filter({ hasText: '我的追更' }).click()
+    const subCard = page.locator('.sub-card').filter({ hasText: '庆余年' })
+    await expect(subCard).toBeVisible()
+    await subCard.getByRole('button', { name: '取消追更' }).click()
+    await expect(page.locator('.sub-list')).toHaveCount(0)
+    await expect(page.locator('.me__empty')).toContainText('还没有追更')
+
+    // Share poster modal: real image from the API, download link, close.
+    await page.goto(`/item/${bullet.id}`)
+    await expect(page.locator('.detail__title')).toHaveText('让子弹飞')
+    await page.getByRole('button', { name: '分享海报' }).click()
+    const posterModal = page.locator('.poster-modal')
+    await expect(posterModal).toBeVisible()
+    const posterImg = posterModal.locator('.poster-preview img')
+    await expect(posterImg).toHaveAttribute('src', /\/api\/v1\/items\/.+\/share-poster\?token=/)
+    await expect.poll(() => posterImg.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+    await expect(posterModal.getByRole('link', { name: /下载海报/ })).toHaveAttribute('download', /solune/)
+    await posterModal.locator('.poster-actions button').click()
+    await expect(posterModal).toBeHidden()
+
+    // Collection detail: invite/remove collaborator, enable share, open public page anonymously, disable share.
+    await page.goto(`/collections/${collection.id}`)
+    await expect(page.locator('.collection-item')).toHaveCount(3)
+    await page.getByLabel('协作者用户名').fill('guest')
+    await page.getByRole('button', { name: '邀请协作' }).click()
+    await expect(page.locator('.collab-chip').filter({ hasText: '访客小林' })).toBeVisible()
+    await page.getByRole('button', { name: '移除协作者 guest' }).click()
+    await expect(page.locator('.collab-chip')).toHaveCount(0)
+
+    await page.getByRole('button', { name: '生成分享链接' }).click()
+    const linkEl = page.locator('.share-row__link')
+    await expect(linkEl).toBeVisible()
+    const shareUrl = (await linkEl.innerText()).trim()
+    expect(shareUrl).toContain('/shared/collections/')
+
+    const anon = await browser.newContext({
+      baseURL: baseURL || 'http://127.0.0.1:8123',
+      viewport: { width: 1200, height: 800 },
+      locale: 'zh-CN',
+    })
+    const anonPage = await anon.newPage()
+    await anonPage.goto(shareUrl)
+    await expect(anonPage.locator('.shared-hero h1')).toHaveText('周末重温')
+    await expect(anonPage.locator('.shared-grid .pcard')).toHaveCount(3)
+    await expect(anonPage.locator('.shared-hero')).toContainText('拾光主人')
+    await anon.close()
+
+    await page.getByRole('button', { name: '关闭分享' }).click()
+    await expect(page.locator('.share-row')).toHaveCount(0)
+    const anon2 = await browser.newContext({ baseURL: baseURL || 'http://127.0.0.1:8123' })
+    const gonePage = await anon2.newPage()
+    await gonePage.goto(shareUrl)
+    await expect(gonePage.locator('.shared-state')).toContainText('分享链接不可用')
+    await anon2.close()
+  })
+
+  test('M3：TV 焦点模式与播放器弹幕 / 在线字幕 / 投屏面板', async ({ page, request }) => {
+    await freezeClock(page)
+    await loginWeb(page)
+
+    // TV focus mode via ?tv=1: dataset applied and arrow keys move focus.
+    await page.goto('/?tv=1')
+    await expect(page.locator('html')).toHaveAttribute('data-tv', 'on')
+    const firstSideLink = page.locator('.side-nav .side-link').first()
+    await firstSideLink.focus()
+    const before = await page.evaluate(() => document.activeElement?.textContent?.trim() || '')
+    await page.keyboard.press('ArrowDown')
+    const after = await page.evaluate(() => document.activeElement?.textContent?.trim() || '')
+    expect(after).not.toBe(before)
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-tv', 'on')
+    await page.goto('/settings')
+    const tvSwitch = page.getByRole('switch', { name: 'TV 焦点模式' })
+    await expect(tvSwitch).toHaveAttribute('aria-checked', 'true')
+    await tvSwitch.click()
+    await expect(page.locator('html')).not.toHaveAttribute('data-tv', 'on')
+
+    // Player: danmaku settings, online subtitle search (no providers configured), casting panel.
+    const session = await apiLogin(request)
+    const { episode } = await firstEpisode(request, session.accessToken, '漫长的季节', 1)
+    await page.goto(`/play/${episode.id}`)
+    await expect(page.locator('.art-video')).toBeVisible({ timeout: 30_000 })
+    await page.waitForFunction(
+      () => {
+        const video = document.querySelector('video')
+        return !!video && video.readyState >= 1 && Number.isFinite(video.duration) && video.duration > 0
+      },
+      undefined,
+      { timeout: 30_000 },
+    )
+    await page.evaluate(() => {
+      const video = document.querySelector('video') as HTMLVideoElement
+      video.pause()
+    })
+    await page.mouse.move(720, 450)
+
+    await page.getByRole('button', { name: '弹幕' }).click()
+    const danmakuMenu = page.locator('.danmaku-menu')
+    await expect(danmakuMenu).toBeVisible()
+    await expect(danmakuMenu).toContainText('弹幕')
+    await expect(danmakuMenu.locator('input[type="range"]')).toHaveCount(3)
+    await expect(danmakuMenu.getByLabel('弹幕屏蔽词')).toBeVisible()
+    await danmakuMenu.locator('input[type="checkbox"]').uncheck()
+    await danmakuMenu.locator('input[type="checkbox"]').check()
+    await page.getByRole('button', { name: '弹幕' }).click()
+    await expect(danmakuMenu).toBeHidden()
+
+    await page.locator('.player-pill').filter({ hasText: '字幕' }).click()
+    const subMenu = page.locator('.player-menu').filter({ hasText: '字幕轨道' })
+    await expect(subMenu).toBeVisible()
+    await expect(subMenu.getByLabel('字幕关键词')).toBeVisible()
+    await subMenu.getByRole('button', { name: '搜索', exact: true }).click()
+    await expect(subMenu).toContainText('没有找到字幕', { timeout: 8000 })
+    await expect(subMenu.getByLabel('翻译目标语言')).toBeVisible()
+    await page.locator('.player-pill').filter({ hasText: '字幕' }).click()
+    await expect(subMenu).toBeHidden()
+
+    await page.getByRole('button', { name: '投屏' }).click()
+    const castMenu = page.locator('.cast-menu')
+    await expect(castMenu).toBeVisible()
+    await expect(castMenu).toContainText(/未发现支持 DLNA 的播放设备|播放/ , { timeout: 10000 })
+    await castMenu.getByRole('button', { name: '重新搜索' }).click()
+    await expect(castMenu).toContainText(/正在搜索局域网设备|未发现支持 DLNA 的播放设备|播放/, { timeout: 10000 })
+    await page.getByRole('button', { name: '投屏' }).click()
+    await expect(castMenu).toBeHidden()
+  })
+
+  test('M3：跳过片头社区建议采纳给其他用户', async ({ page, request }) => {
+    await freezeClock(page)
+    const adminSession = await apiLogin(request)
+    const guestSession = await apiLogin(request, GUEST)
+    const { episode } = await firstEpisode(request, adminSession.accessToken, '漫长的季节', 1)
+    // Guarantee only the admin's seeded marks exist and the guest has none.
+    await request.delete(`/api/v1/items/${episode.id}/skip-marks/intro`, {
+      headers: { Authorization: `Bearer ${guestSession.accessToken}` },
+    })
+    await request.put(`/api/v1/items/${episode.id}/skip-marks/intro`, {
+      headers: { Authorization: `Bearer ${adminSession.accessToken}` },
+      data: { startMs: 1000, endMs: 4000 },
+    })
+    await loginWeb(page, GUEST)
+    await page.goto(`/play/${episode.id}`)
+    await expect(page.locator('.art-video')).toBeVisible({ timeout: 30_000 })
+    await page.waitForFunction(
+      () => {
+        const video = document.querySelector('video')
+        return !!video && video.readyState >= 1 && Number.isFinite(video.duration) && video.duration > 0
+      },
+      undefined,
+      { timeout: 30_000 },
+    )
+    await page.evaluate(() => {
+      const video = document.querySelector('video') as HTMLVideoElement
+      video.pause()
+      video.currentTime = 1.5
+    })
+    await page.mouse.move(720, 450)
+    await expect(page.locator('.player-skip')).toBeVisible({ timeout: 8000 })
+    await expect(page.locator('.player-skip')).toContainText('跳过片头')
+    await page.locator('.player-pill').filter({ hasText: '跳过' }).click()
+    const skipMenu = page.locator('.player-menu--wide')
+    await expect(skipMenu).toContainText('同好推荐')
+    await skipMenu.getByRole('button', { name: '采纳推荐' }).first().click()
+    await expect
+      .poll(async () => {
+        const res = await request.get(`/api/v1/items/${episode.id}/skip-marks`, {
+          headers: { Authorization: `Bearer ${guestSession.accessToken}` },
+        })
+        return (await res.json()).intro
+      })
+      .toEqual({ startMs: 1000, endMs: 4000 })
+    // Clean up the guest's newly saved mark.
+    await request.delete(`/api/v1/items/${episode.id}/skip-marks/intro`, {
+      headers: { Authorization: `Bearer ${guestSession.accessToken}` },
+    })
   })
 })

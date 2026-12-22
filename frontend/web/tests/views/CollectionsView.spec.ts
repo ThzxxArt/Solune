@@ -172,4 +172,132 @@ describe('CollectionsView', () => {
     expect(toastSpy).toHaveBeenCalledWith('删除失败', 'error')
     expect(wrapper.findAll('.collection-card')).toHaveLength(1)
   })
+
+  it('shows collaborator and shared badges on cards', async () => {
+    const { wrapper } = await mountView({
+      collection: async () => ({
+        items: [
+          { ...colWithCover, id: 'e1', role: 'editor', shared: true },
+          { ...colNoCover, id: 's1', role: 'owner', shared: true },
+          { ...colWithCover, id: 'o1', role: 'owner', shared: false },
+        ],
+      }),
+    })
+    await flushPromises()
+    const badges = wrapper.findAll('.collection-card__badge')
+    expect(badges.map((b) => b.text())).toEqual(['协作', '已分享'])
+    expect(wrapper.findAll('.collection-card')[2].find('.collection-card__badge').exists()).toBe(false)
+  })
+
+  it('opens the file picker, imports a JSON collection and falls back to the filename', async () => {
+    const { wrapper } = await mountView()
+    await flushPromises()
+    const input = wrapper.find('.import-input')
+    const inputEl = input.element as HTMLInputElement
+    const clickSpy = vi.spyOn(inputEl, 'click').mockImplementation(() => {})
+    const importBtn = wrapper.findAll('.page-head__actions button').find((b) => b.text().includes('导入片单'))!
+    await importBtn.trigger('click')
+    expect(clickSpy).toHaveBeenCalled()
+
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    let resolveText!: (v: string) => void
+    const deferredFile = {
+      name: 'deferred.json',
+      text: vi.fn(
+        () =>
+          new Promise<string>((r) => {
+            resolveText = r
+          }),
+      ),
+    }
+    Object.defineProperty(inputEl, 'files', { configurable: true, value: [deferredFile] })
+    await input.trigger('change')
+    await flushPromises()
+    expect(importBtn.text()).toContain('导入中')
+    expect((importBtn.element as HTMLButtonElement).disabled).toBe(true)
+    // picker is ignored while importing
+    await importBtn.trigger('click')
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    mockedApi.mockImplementationOnce(async () => ({
+      collection: { ...colWithCover, id: 'c9', name: '延迟导入', itemCount: 2 },
+      matched: 2,
+      itemsTotal: 3,
+    }))
+    resolveText(JSON.stringify({ name: '延迟导入', description: '导入描述', items: [{ id: 'x1' }] }))
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/me/collections/import', {
+      method: 'POST',
+      body: { name: '延迟导入', description: '导入描述', items: [{ id: 'x1' }] },
+    })
+    expect(toastSpy).toHaveBeenCalledWith('已导入片单「延迟导入」，匹配 2/3 部作品', 'success', 2600)
+    expect(wrapper.findAll('.collection-card')).toHaveLength(3)
+    expect(wrapper.find('.collection-card strong').text()).toBe('延迟导入')
+    expect(importBtn.text()).toContain('导入片单')
+    expect((importBtn.element as HTMLButtonElement).disabled).toBe(false)
+
+    // Payload without name/description/items uses file name and empty fallbacks.
+    const fallbackFile = { name: 'backup.json', text: vi.fn(async () => JSON.stringify({})) }
+    Object.defineProperty(inputEl, 'files', { configurable: true, value: [fallbackFile] })
+    mockedApi.mockImplementationOnce(async () => ({
+      collection: { ...colWithCover, id: 'c10', name: 'backup', itemCount: 0 },
+      matched: 0,
+      itemsTotal: 0,
+    }))
+    await input.trigger('change')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/me/collections/import', {
+      method: 'POST',
+      body: { name: 'backup', description: '', items: [] },
+    })
+    expect(toastSpy).toHaveBeenCalledWith('已导入片单「backup」，匹配 0/0 部作品', 'success', 2600)
+    expect(wrapper.findAll('.collection-card')).toHaveLength(4)
+
+    // No selected file is ignored.
+    Object.defineProperty(inputEl, 'files', { configurable: true, value: [] })
+    const callsBefore = mockedApi.mock.calls.length
+    await input.trigger('change')
+    expect(mockedApi.mock.calls.length).toBe(callsBefore)
+  })
+
+  it('reports invalid JSON and import API failures', async () => {
+    const { wrapper } = await mountView()
+    await flushPromises()
+    const input = wrapper.find('.import-input')
+    const inputEl = input.element as HTMLInputElement
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const importBtn = () => wrapper.findAll('.page-head__actions button').find((b) => b.text().includes('导入'))!
+
+    Object.defineProperty(inputEl, 'files', {
+      configurable: true,
+      value: [{ name: 'bad.json', text: vi.fn(async () => 'not-json') }],
+    })
+    await input.trigger('change')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('无法解析片单文件，请选择由拾光导出的 JSON', 'error')
+    expect(mockedApi).not.toHaveBeenCalledWith('/me/collections/import', expect.anything())
+    expect(importBtn().text()).toContain('导入片单')
+
+    // Reader failure is treated as an invalid file as well.
+    Object.defineProperty(inputEl, 'files', {
+      configurable: true,
+      value: [{ name: 'unreadable.json', text: vi.fn(async () => Promise.reject(new Error('read failed'))) }],
+    })
+    await input.trigger('change')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('无法解析片单文件，请选择由拾光导出的 JSON', 'error')
+
+    // Valid JSON but import endpoint failure
+    Object.defineProperty(inputEl, 'files', {
+      configurable: true,
+      value: [{ name: 'good.json', text: vi.fn(async () => JSON.stringify({ name: '失败片单' })) }],
+    })
+    mockedApi.mockRejectedValueOnce(new Error('导入失败'))
+    await input.trigger('change')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('导入失败', 'error')
+    expect(wrapper.findAll('.collection-card')).toHaveLength(2)
+    expect(importBtn().text()).toContain('导入片单')
+  })
 })
