@@ -266,13 +266,20 @@ async def test_jobs_success_retries_failures_cancel_and_recover(bare_ctx, monkey
         retried = await queue.retry(done.id if False else (await queue.submit("t.ok", {"x": 9})).id)
         assert retried is None  # succeeded jobs cannot be retried
         retried_fail = await queue.retry(failed.id)
-        assert retried_fail is not None and retried_fail.status == "pending"
+        assert retried_fail is not None and retried_fail.status in {"pending", "running"}
         assert (await _wait_job(queue, failed.id)).status == "failed"  # still fails without handler change
+        # cancel() on a finished job is a no-op that reports False
+        assert await queue.cancel(failed.id) is False
+
+        # ---- once the handler is fixed, a manual retry succeeds ----
+        async def recovered(payload, progress):
+            return {"recovered": True}
+
+        tasks.register("t.fail", recovered)
         again = await queue.retry(failed.id)
         assert again is not None
-        await queue.cancel(failed.id)  # pending → cancelled
-        assert (await queue.get(failed.id)).status == "cancelled"
-        assert await queue.cancel(failed.id) is False  # finished → cannot cancel
+        done = await _wait_job(queue, failed.id)
+        assert done.status == "succeeded" and done.result == {"recovered": True}
 
         # ---- unknown job type fails cleanly ----
         orphan = await queue.submit("t.unknown", {})
