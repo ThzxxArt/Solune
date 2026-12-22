@@ -1213,6 +1213,11 @@ def test_process_sandbox_spec_launch_and_status(tmp_path: Path, monkeypatch):
     assert "--clearenv" in args and "--ro-bind" in args and "--tmpfs" in args
     assert str(tmp_path) in args and "--chdir" in args
     assert args[-2] == "--" and args[-1] == "x"
+    # virtualenv + uv-managed CPython runtime prefixes are both bound read-only
+    fake_base = tmp_path / "python-runtime"
+    fake_base.mkdir()
+    monkeypatch.setattr("solune.plugins.sandbox.sys.base_prefix", str(fake_base))
+    assert str(fake_base) in no_net.bubblewrap_args()
     net_args = spec.bubblewrap_args()
     assert "--share-net" in net_args and "--unshare-net" not in net_args
     argv, env, preexec, backend = spec.launch()
@@ -1231,3 +1236,37 @@ def test_process_sandbox_spec_launch_and_status(tmp_path: Path, monkeypatch):
     plugin.manifest = {"plugin": {"id": "x"}, "process": {"command": "not-a-list"}}
     with pytest.raises(ValueError):
         plugin._command()
+
+
+def test_process_rpc_bwrap_failure_auto_falls_back_to_limits(tmp_path: Path, monkeypatch):
+    import sys
+
+    from solune.plugins.process import ProcessRpc
+    from solune.plugins.sandbox import SandboxSpec
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        "    out = {'id': msg.get('id'), 'result': 'pong' if msg.get('method') == 'ping' else None}\n"
+        "    sys.stdout.write(json.dumps(out) + '\\n'); sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+    manifest = {"plugin": {"id": "fallback.test"}, "process": {"command": [sys.executable, "worker.py"]}}
+    sandbox = SandboxSpec.from_manifest(
+        plugin_id="fallback.test", manifest=manifest, cwd=tmp_path, command=[sys.executable, "worker.py"]
+    )
+    monkeypatch.setattr("solune.plugins.sandbox.shutil.which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(SandboxSpec, "bubblewrap_args", lambda self: ["/bin/false"])
+    rpc = ProcessRpc("fallback.test", tmp_path, [sys.executable, "worker.py"], sandbox=sandbox)
+
+    async def run():
+        await rpc.start()
+        try:
+            assert rpc.sandbox_backend == "limits" and sandbox.mode == "limits"
+            assert await rpc.call("ping", {}) == "pong"
+        finally:
+            await rpc.close()
+
+    asyncio.run(run())

@@ -23,8 +23,8 @@
     <img src="https://img.shields.io/badge/PRs-Welcome-f08a4b?style=for-the-badge" alt="PRs welcome" />
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Tests-113%20backend%20%C2%B7%20490%20frontend%20%C2%B7%2046%20E2E-f6b64b?style=for-the-badge" alt="Tests: 113 backend, 490 frontend, 46 E2E" />
-    <img src="https://img.shields.io/badge/Coverage-Backend%2087.5%25%20%C2%B7%20Web%2099.4%25%20%C2%B7%20Admin%2099.5%25-3ecf8e?style=for-the-badge" alt="Coverage" />
+    <img src="https://img.shields.io/badge/Tests-114%20backend%20%C2%B7%20490%20frontend%20%C2%B7%2046%20E2E-f6b64b?style=for-the-badge" alt="Tests: 114 backend, 490 frontend, 46 E2E" />
+    <img src="https://img.shields.io/badge/Coverage-Backend%2087.3%25%20%C2%B7%20Web%2099.4%25%20%C2%B7%20Admin%2099.5%25-3ecf8e?style=for-the-badge" alt="Coverage" />
     <img src="https://img.shields.io/badge/E2E-Playwright%20%C2%B7%20Visual%20Baselines-2EAD33?style=for-the-badge&logo=playwright&logoColor=white" alt="Playwright E2E & visual baselines" />
   </p>
 
@@ -199,7 +199,7 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 - **分享海报自定义模板**：`classic / cinema / minimal / aurora` 四套模板 + 强调色色板，`GET /posters/templates`；详情页弹窗实时切换预览与下载。
 - **TMDB / 豆瓣字段补全**：TMDB 演职员头像、多语言 Logo、季海报/简介、keywords / networks / companies / languages、tagline / homepage / status / 预算票房、content rating 映射年龄分级；豆瓣 IMDb ID / 语言 / 集数 / 季数 / 投票数；元数据管线支持季回填、头像下载与 `extra.external_ids`，详情页展示标语与演员头像。
 - **子路径部署 `SOLUNE_BASE_PATH`**：ASGI 中间件兼容保留/剥离前缀的反向代理与 WebSocket，注入 `<base>` 与运行时配置，Cookie `Path`、PWA manifest、Service Worker、Vite 相对资源路径、前端 Router/API/分享/插件 URL 全链路贯通，后端流媒体与字幕 URL 自动带前缀。
-- **进程外插件 OS 沙箱**：有 `bubblewrap` 时使用独立 namespace、只读挂载、清空环境与按 `net.outbound` 权限的网络隔离；否则回退 POSIX rlimits（AS/CPU/FSIZE/NOFILE/NPROC）+ `PR_SET_NO_NEW_PRIVS` + 最小环境；manifest 可配置沙箱模式与资源上限，系统页展示可用后端。**当前环境未安装 bwrap，bwrap 路径通过命令构造单测验证，rlimits 路径已实际运行。**
+- **进程外插件 OS 沙箱**：有 `bubblewrap` 时使用独立 namespace、只读挂载、清空环境与按 `net.outbound` 权限的网络隔离；否则回退 POSIX rlimits（AS/CPU/FSIZE/NOFILE/NPROC）+ `PR_SET_NO_NEW_PRIVS` + 最小环境；`auto` 模式下 bwrap 启动握手失败也会自动回退 rlimits；manifest 可配置沙箱模式与资源上限，系统页展示可用后端。**bwrap 路径通过命令构造单测与 CI runner 实测，rlimits 回退路径已实际运行。**
 
 ### 🎨 「日月拾光」设计语言
 
@@ -394,7 +394,7 @@ export default {
 
 ```
 Solune/
-├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 113 项 pytest 测试，覆盖率 87.5%）
+├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 114 项 pytest 测试，覆盖率 87.3%）
 ├── packages/sdk-python/        # solune-plugin-sdk：插件唯一稳定契约（清单、Plugin、PluginContext、Metadata/Storage 类型、扩展点常量）
 ├── plugins/                    # 21 个官方插件（声明式 TOML 包 + Python 包 + 一个远程 ESM 界面插件）
 ├── frontend/
@@ -422,7 +422,7 @@ Solune/
 | 工具链 | uv workspace、pnpm workspace、ruff、vue-tsc、pytest + pytest-cov（thread + greenlet）、Vitest + @vue/test-utils + jsdom、Playwright（E2E + 视觉基线）、GitHub Actions、Docker 多阶段构建 |
 | 部署 | Docker 多阶段构建、docker compose、Caddy / Nginx 示例、子路径 `SOLUNE_BASE_PATH`、Tauri / Capacitor 壳 |
 
-**代码规模速览**（v0.1.0 · M2 + M3 + M4 收尾）：后端、插件 SDK 与 21 个官方插件合计约 2.8 万行 Python；用户侧约 1.9 万行、管理侧约 0.55 万行 Vue/TS；测试侧包含 113 项后端 pytest（约 10,000 行，13 个测试文件）、490 项前端 Vitest（346 + 144，约 1.8 万行，61 个测试文件）与 46 项 Playwright E2E / 视觉 / 质量巡检测试（42 张视觉基线截图 + 43 张文档截图）。
+**代码规模速览**（v0.1.0 · M2 + M3 + M4 收尾）：后端、插件 SDK 与 21 个官方插件合计约 2.8 万行 Python；用户侧约 1.9 万行、管理侧约 0.55 万行 Vue/TS；测试侧包含 114 项后端 pytest（约 10,000 行，13 个测试文件）、490 项前端 Vitest（346 + 144，约 1.8 万行，61 个测试文件）与 46 项 Playwright E2E / 视觉 / 质量巡检测试（42 张视觉基线截图 + 43 张文档截图）。
 
 ---
 
@@ -432,7 +432,7 @@ Solune/
 
 | 层级 | 工具与位置 | 规模 | 覆盖率 / 视觉基线 |
 |---|---|---|---|
-| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 113 项 / 13 个测试文件 | **87.5%**（语句 + 分支，`--cov-fail-under=85`） |
+| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 114 项 / 13 个测试文件 | **87.3%**（语句 + 分支，`--cov-fail-under=85`） |
 | 用户侧 Web | Vitest + @vue/test-utils + jsdom · `frontend/web/tests/` | 346 项 / 43 个文件 | 语句 99.4% · 分支 93.9% · 函数 99.1%（阈值 85%） |
 | 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 144 项 / 18 个文件 | 语句 99.5% · 分支 94.0% · 函数 91.8%（阈值 85%） |
 | E2E 与视觉回归 | Playwright · `e2e/` | 46 项（用户侧 9、管理侧 7、移动端 2、一起看 1、视觉 25、全页面质量巡检 2） | **42 张** `toHaveScreenshot` 基线（桌面 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页） |
@@ -513,7 +513,7 @@ cd e2e && npm run test:update
 - [x] M4 · TMDB / 豆瓣更多字段：演职员头像、Logo、季海报、keywords / networks / companies / languages、tagline / homepage / 预算票房、年龄分级映射、IMDb / 语言 / 集数 / 季数 / 投票数
 - [x] M4 · 子路径部署：`SOLUNE_BASE_PATH` 贯通后端中间件、Cookie、HTML `<base>` 注入、manifest、Service Worker、Vite 相对资源、前端 Router / API / 分享 / 隐藏链接
 - [x] M4 · 进程外插件 OS 沙箱：bubblewrap 命名空间 / 只读挂载 / 网络权限隔离 + POSIX rlimits / `no_new_privs` 回退与可配置资源限额
-- [x] 工程化：Dockerfile/compose、反向代理示例、CI（后端 lint/format/覆盖率 + 前端 typecheck/单测覆盖率/构建 + Playwright E2E/视觉基线 + Docker 构建）、113 项后端测试、490 项前端 Vitest、46 项 Playwright 测试与 42 张视觉基线、品牌资产、演示媒体生成器
+- [x] 工程化：Dockerfile/compose、反向代理示例、CI（后端 lint/format/覆盖率 + 前端 typecheck/单测覆盖率/构建 + Playwright E2E/视觉基线 + Docker 构建）、114 项后端测试、490 项前端 Vitest、46 项 Playwright 测试与 42 张视觉基线、品牌资产、演示媒体生成器
 - [x] 文档：设计方案（M2/M3 附录 + M4 附录 C）、插件开发指南、部署指南、API 参考、43 张真实截图
 
 ### 🚧 仍未完成 / 环境待复测（如实记录）

@@ -176,7 +176,9 @@ class SandboxSpec:
                 bound.add(Path(directory).resolve().as_posix())
         extra_paths = [
             Path(sys.prefix),
-            Path(sys.executable).resolve().parent,
+            Path(sys.base_prefix),
+            Path(sys.base_exec_prefix),
+            Path(sys.executable).resolve().parent.parent,
             self.cwd,
         ]
         for path in extra_paths:

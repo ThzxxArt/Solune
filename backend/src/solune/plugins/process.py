@@ -131,7 +131,33 @@ class ProcessRpc:
         self._stderr_task: asyncio.Task[None] | None = None
         self._write_lock = asyncio.Lock()
 
-    async def start(self) -> None:
+    async def _teardown_launch(self) -> None:
+        process = self.process
+        self._fail_pending(RuntimeError("插件启动失败"))
+        if process is not None and process.returncode is None:
+            with contextlib.suppress(Exception):
+                if process.stdin is not None:
+                    process.stdin.close()
+            with contextlib.suppress(ProcessLookupError):
+                process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=2.0)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                with contextlib.suppress(Exception):
+                    await process.wait()
+        for task in (self._reader_task, self._stderr_task):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        self._reader_task = None
+        self._stderr_task = None
+        self.process = None
+        self._pending.clear()
+
+    async def _launch_and_ping(self) -> None:
         argv, env, preexec, backend = self.sandbox.launch()
         self.sandbox_backend = backend
         kwargs: dict[str, Any] = {
@@ -150,6 +176,22 @@ class ProcessRpc:
         self._reader_task = asyncio.create_task(self._read_loop())
         self._stderr_task = asyncio.create_task(self._stderr_loop())
         await self.call("ping", {}, timeout=8.0)
+
+    async def start(self) -> None:
+        try:
+            await self._launch_and_ping()
+        except Exception:
+            if self.sandbox.mode == "auto" and self.sandbox_backend == "bwrap":
+                logger.warning(
+                    "bubblewrap sandbox unavailable/failed; falling back to rlimits",
+                    plugin=self.plugin_id,
+                )
+                await self._teardown_launch()
+                self.sandbox.mode = "limits"
+                await self._launch_and_ping()
+            else:
+                await self._teardown_launch()
+                raise
 
     async def _stderr_loop(self) -> None:
         process = self.process
