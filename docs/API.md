@@ -61,7 +61,8 @@
 | GET | `/me/home` | 首页聚合：`{ hero, continueWatching, recentlyAdded, libraries, favorites }` |
 | GET | `/me/history` | 播放历史（分页；按媒体库可见性与家长分级过滤） |
 | GET | `/me/favorites` | 我的收藏（分页） |
-| GET | `/items/{id}/share-poster` | 生成 1080×1440 分享海报（JPEG，支持 `?token=` 以便 `<img>` / `<a download>`） |
+| GET | `/items/{id}/share-poster?template=classic\|cinema\|minimal\|aurora&accent=%23RRGGBB` | 生成 1080×1440 分享海报（JPEG，支持 `?token=` 以便 `<img>` / `<a download>`；`template` 与 `accent` 可自定义模板与强调色） |
+| GET | `/posters/templates` | 海报模板列表 `{ items: [{ id, label, description }] }` |
 | GET | `/items/{id}/danmaku?refresh=` | 聚合弹幕提供方返回 `{ itemId, comments: [{ time, mode, color, text }], count, providers, cached }`（按条目缓存 10 分钟） |
 
 `Item` 关键字段：`id, kind, title, originalTitle, year, poster, backdrop, rating, ratings, genres, tags, overview, durationMs, libraryId, seriesId, parentId, seasonNumber, episodeNumber, airDate, extra, status, progress, favorite, playable, files, cast, children, childrenTotal, library, series, season`。
@@ -92,12 +93,13 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/items/{id}/skip-marks` | `{ targetId, intro: { startMs, endMs } \| null, outro: …, suggested: { intro, outro } }` |
+| GET | `/items/{id}/skip-marks` | `{ targetId, intro: { startMs, endMs } \| null, outro: …, suggested: { intro, outro }, auto: { intro, outro } }` |
+| POST | `/items/{id}/skip-marks/auto?refresh=` | 自动探测片头片尾：解析 ffprobe 章节（`Opening` / `片头` / `Ending` / `片尾` 等）或对多集音频指纹对齐（Goertzel 频带能量），返回缓存结果与 `detection: { intro, outro, episodes, notes }` |
 | PUT | `/items/{id}/skip-marks/{intro\|outro}` | `{ startMs, endMs }`（`endMs > startMs`；upsert） |
 | DELETE | `/items/{id}/skip-marks/{intro\|outro}` | 清除该标记 |
 
 - 剧集（`*.episode`）的标记统一归属到所属剧集（`targetId` 为剧集 ID），因此同剧所有剧集自动继承；电影、短视频、综艺等条目按自身存储。
-- `suggested` 为**同好推荐**：当自己没有某类标记时，聚合其他用户在同一剧集/条目上保存的标记（取中位数并附带 `count` 人数 `source: "community"`），播放器会直接据此显示跳过按钮并允许「采纳推荐」。
+- `suggested` 为**推荐建议**：当自己没有某类标记时，优先使用其他用户在同一剧集/条目上保存的标记（中位数，`source: "community"`，带 `count` 人数）；否则使用已缓存的自动探测结果（`source: "chapters"` 或 `"fingerprint"`，`count` 为分析集数）。`auto` 始终单独返回自动探测缓存。
 
 ### 3.3 追更订阅（`/me/subscriptions`，登录用户）
 
@@ -116,6 +118,10 @@
 - 条目 `ageRating`: `0`（未分级）或 6 / 12 / 16 / 18 等；用户在 `PATCH /auth/me` 的 `preferences.parentalMaxAge` 设置家长分级上限（`0` 表示不限制，管理员不受限制）。超过上限的条目在列表、详情、搜索、首页、播放、收藏、片单与历史中不可见。
 - 管理侧通过 `PATCH /admin/libraries/{id}` 设置 `visibility` / `allowedUserIds`，通过 `PATCH /admin/items/{id}` 设置 `ageRating`。
 
+### 3.5 子路径部署（`SOLUNE_BASE_PATH`）
+
+设置 `SOLUNE_BASE_PATH=/solune` 后，用户侧、管理侧、API、Cookie `Path`、PWA `manifest`、静态资源与 WebSocket 都可在子路径下访问；反向代理既可以保留前缀转发 `/solune/api/v1/...`，也可以剥离前缀转发 `/api/v1/...`。访问根路径 `/` 会 307 重定向到配置的前缀，`/healthz` 在前缀内外都可用。后端注入到 HTML 的 `window.__SOLUNE_CONFIG__ = { basePath, adminPath }` 驱动前端 `withBase()`、路由 `base` 与 API 基地址。
+
 ## 4. 搜索
 
 | 方法 | 路径 | 说明 |
@@ -124,7 +130,7 @@
 | GET | `/search/suggest?q=&limit=` | 搜索联想（仅顶层条目） |
 | POST | `/search/assistant` | 自然语言搜索 `{ q, limit? }` → `{ query, interpretation: { provider, keywords, kinds, genres, yearFrom, yearTo, explanation }, items, total }`；已启用 AI 插件（`search.assistant`）时由模型解析，否则使用内置本地关键词/类型/年份启发式 |
 
-检索实现：SQLite FTS5（`media_fts` 存 jieba 搜索模式分词，`media_fts_py` 以 trigram 存全拼与首字母）+ `LIKE` 子串兜底 + OpenCC `t2s` 繁简归一。
+检索实现：SQLite 下使用 FTS5（`media_fts` 存 jieba 搜索模式分词，`media_fts_py` 以 trigram 存全拼与首字母）；PostgreSQL 下自动启用适配层（普通表 + `to_tsvector('simple', text)` GIN 索引 + `to_tsquery` 排序，拼音列前缀索引），`ensure_fts` 按方言选择 DDL；统一再以 `LIKE` 子串兜底与 OpenCC `t2s` 繁简归一。
 
 ## 5. 播放
 
@@ -166,7 +172,7 @@
   "url": "/api/v1/media/hls/{playbackId}/{token}/index.m3u8",
   "playbackId": "…", "token": "…",
   "subtitles": [
-    { "id": "…", "language": "zh-Hans", "title": "…", "format": "vtt", "default": true, "external": true, "url": "/api/v1/media/subtitles/{streamId}?token=…" }
+    { "id": "…", "language": "zh-Hans", "title": "…", "format": "ass", "ass": true, "default": true, "external": true, "url": "/api/v1/media/subtitles/{streamId}?token=…", "assUrl": "/api/v1/media/subtitles/{streamId}?format=ass&token=…" }
   ],
   "progress": { "positionMs": 0, "durationMs": 0, "percent": 0, "finished": false },
   "next": { "id": "…", "title": "第 2 集", "kind": "series.episode" },
@@ -180,11 +186,11 @@
 |---|---|---|
 | 容器、视频编码、音频编码均被客户端支持且分辨率不超限 | `direct` | 直链 `GET /media/files/{id}/stream?token=…`（HTTP Range） |
 | 视频编码兼容但容器或音频不兼容 | `remux` | ffmpeg `-c:v copy`（音频不兼容时 `-c:a aac`）输出 fMP4 HLS |
-| 视频编码不兼容或分辨率超限 | `transcode` | 优先使用探测到的硬件编码器（NVENC / QSV / AMF / VideoToolbox），失败或不可用时自动回退 `libx264` + AAC，输出 fMP4 HLS 并按档位限高限码率 |
+| 视频编码不兼容或分辨率超限 | `transcode` | 优先使用探测到的硬件编码器（NVENC / QSV / AMF / VAAPI / VideoToolbox），失败或不可用时自动回退 `libx264` + AAC，输出 fMP4 HLS 并按档位限高限码率 |
 
 - 转码档位：内置 `auto` / `1080p` / `720p` / `480p`，插件可通过 `transcode.profile` 覆盖或新增；`preferences.quality` 指定档位（`auto` 会结合带宽估算与源分辨率选择）。
-- 硬件加速：启动时执行 `detect_hardware` 探测可用编码器；`GET /admin/system` 与 `/admin/overview` 的 `hardware` 字段返回 `{ encoder, name, acceleration, hardware, availableEncoders }`。
-- 转码/重封装会话在空闲 `transcode_idle_seconds`（默认 60 秒）后自动回收，目录为 `<data_dir>/transcodes/{playbackId}`。
+- 硬件加速：启动时执行 `detect_hardware` 探测可用编码器并逐个实测，VA-API 使用 `SOLUNE_HWACCEL_DEVICE`（默认 `/dev/dri/renderD128`）；`GET /admin/system` 与 `/admin/overview` 的 `hardware` 字段返回 `{ encoder, name, acceleration, hardware, availableEncoders }`。
+- 转码/重封装会话受 `SOLUNE_TRANSCODE_MAX_CONCURRENT` 并发槽位限制（超出会排队等待），在空闲 `transcode_idle_seconds`（默认 60 秒）后自动回收，目录为 `<data_dir>/transcodes/{playbackId}`。`GET /admin/system` 的 `transcode` 返回 `{ maxConcurrent, active, queued, sessions: [{ sessionId, state, mode, encoder, profileId, pid, elapsedSeconds, cpuSeconds, segments, bytes }] }`，按会话统计编码器负载与分片输出。
 - 直链 URL 中的 `token` 是当前登录凭据；HLS 清单内的分片 URI 为相对路径，自动继承路径中的会话 token。
 
 ### 5.2 进度与其它
@@ -202,7 +208,7 @@
 | GET | `/media/files/{fileId}/stream?token=` | 原始文件直链，支持单区间 `Range`（206 / 416） |
 | GET | `/media/hls/{sessionId}/{token}/index.m3u8` | HLS 主清单（`application/vnd.apple.mpegurl`） |
 | GET | `/media/hls/{sessionId}/{token}/{init.mp4\|seg_00001.m4s…}` | fMP4 初始化段与媒体分片（只允许白名单文件名） |
-| GET | `/media/subtitles/{streamId}?token=` | 字幕转 WebVTT（外挂 SRT/ASS/VTT 直接转换；内封字幕通过 ffmpeg 提取并缓存） |
+| GET | `/media/subtitles/{streamId}?token=&format=vtt\|ass` | 默认转 WebVTT；`format=ass` 返回原始 ASS/SSA（SRT 会转换为基础 ASS）供 JASSUB 渲染特效字幕；内封字幕通过 ffmpeg 提取并缓存 |
 | GET | `/items/{id}/subtitles/search?query=&language=` | 通过 `subtitle.provider` 插件（OpenSubtitles / 伪射手）搜索在线字幕：`{ itemId, items: [{ provider, id, title, language, release, format, downloads, payload }], providers, query }` |
 | POST | `/items/{id}/subtitles/download` | 下载并挂载字幕：`{ provider, resultId, payload? }` → `{ subtitle: { streamId, title, language, format, provider, url } }`；字幕文件写入缓存并创建外挂 `MediaStream` |
 | POST | `/media/subtitles/{streamId}/translate` | 通过 AI 插件翻译字幕：`{ targetLanguage, force? }` → `{ vtt, language, provider, cached }`；无可用模型返回 422 `translate_unavailable` |
@@ -263,10 +269,12 @@ WebSocket 消息（JSON 文本帧）：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/admin/overview` | 仪表盘聚合数据：统计、媒体库分布、最近入库、活跃会话、任务、插件概况、系统健康 |
-| GET / POST | `/admin/libraries` | 列表（含 `paths`、`scanJob`） / 新建 `{ name, kind, paths: [{ rootPath, exclude? }], options? }` |
+| GET / POST | `/admin/libraries` | 列表（含 `paths`、`scanJob`、`storages`） / 新建 `{ name, kind, paths: [{ rootPath, exclude?, storageId? }], options? }` |
 | PATCH / DELETE | `/admin/libraries/{id}` | 更新名称/路径（移除的路径下文件会被标记缺失） / 删除媒体库（不删磁盘文件） |
 | POST | `/admin/libraries/{id}/scan` | `{ full?: false }` → `{ jobId, job }`（按 libraryId 去重） |
-| GET | `/admin/storages` | 存储后端实例（当前为内置本地存储） |
+| GET / POST | `/admin/storages` | 存储后端实例与可用插件（内置 `local`、`storage.webdav`、`storage.smb`、`storage.cloud`） / 新建 `{ pluginId, name, config, enabled? }` |
+| PATCH / DELETE | `/admin/storages/{id}` | 修改名称/配置/启停 / 删除（内置 local 与仍被媒体库路径引用的存储受保护） |
+| GET | `/posters/templates` | 分享海报模板列表（`classic` / `cinema` / `minimal` / `aurora`） |
 | GET | `/admin/review` | 待确认队列：条目 + 文件 + 候选（含外部海报 URL） |
 | POST | `/admin/items/{id}/match` | `{ candidateId }` → 手动应用候选（`force=True`） |
 | POST | `/admin/items/{id}/ignore` | 忽略待确认（条目按文件名信息就绪） |
@@ -282,7 +290,7 @@ WebSocket 消息（JSON 文本帧）：
 | GET | `/admin/jobs` | 任务列表：`status`、`type`、分页 |
 | GET | `/admin/jobs/{id}` | 单个任务 |
 | POST | `/admin/jobs/{id}/cancel` / `retry` | 取消 / 重新排队（`failed`、`cancelled` 可重试） |
-| GET | `/admin/system` | 版本、Python、ffmpeg 可用性、硬件编码器 `hardware`、数据目录、缓存大小、扩展点列表、任务类型 |
+| GET | `/admin/system` | 版本、Python、ffmpeg 可用性、硬件编码器 `hardware`、转码队列与每会话负载 `transcode`、插件进程沙箱 `pluginSandbox`、数据目录、缓存大小、扩展点列表、任务类型 |
 | GET | `/admin/market?refresh=` | 插件市场索引（签名校验状态、已安装版本、可更新状态）；未配置索引返回 502 `market_unavailable` |
 | POST | `/admin/market/install` | 校验 Ed25519 签名与 sha256 后安装并启用落盘插件：`{ pluginId, version? }` → `{ ok, pluginId, version, status, error }` |
 | POST | `/admin/market/update` | 更新已安装的数据目录插件到最新版本 `{ pluginId }`（内置插件不可更新/覆盖） |

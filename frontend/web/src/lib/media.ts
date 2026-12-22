@@ -1,4 +1,5 @@
 import { API_BASE, tokenStore } from './api'
+import { t } from './i18n'
 import type { Item } from './types'
 
 export type ImageSize = 'sm' | 'md' | 'lg' | 'orig'
@@ -33,8 +34,12 @@ export function formatDurationLong(ms?: number | null): string {
   const totalMinutes = Math.round(ms / 60000)
   const hours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
-  if (hours > 0) return minutes > 0 ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`
-  return `${Math.max(1, minutes)} 分钟`
+  if (hours > 0) {
+    return minutes > 0
+      ? t('{hours} 小时 {minutes} 分钟', { hours, minutes })
+      : t('{hours} 小时', { hours })
+  }
+  return t('{minutes} 分钟', { minutes: Math.max(1, minutes) })
 }
 
 export function formatSize(bytes?: number | null): string {
@@ -62,7 +67,7 @@ export function remainingTime(progressMs: number, durationMs: number): string {
 
 export function ratingSourceLabel(key: string): string {
   const map: Record<string, string> = {
-    douban: '豆瓣',
+    douban: t('豆瓣'),
     tmdb: 'TMDB',
     nfo: 'NFO',
     imdb: 'IMDb',
@@ -72,13 +77,27 @@ export function ratingSourceLabel(key: string): string {
 }
 
 export const KIND_LABEL_FALLBACK: Record<string, string> = {
-  movie: '电影',
-  series: '电视剧',
-  variety: '综艺',
-  short_drama: '短剧',
-  short_video: '短视频',
-  music: '音乐',
-  photo: '图片',
+  get movie() {
+    return t('电影')
+  },
+  get series() {
+    return t('电视剧')
+  },
+  get variety() {
+    return t('综艺')
+  },
+  get short_drama() {
+    return t('短剧')
+  },
+  get short_video() {
+    return t('短视频')
+  },
+  get music() {
+    return t('音乐')
+  },
+  get photo() {
+    return t('图片')
+  },
 }
 
 /** Map a library/item kind to a top-level kind (strip `.episode`, `.season` …). */
@@ -125,21 +144,21 @@ export function timeAgo(iso?: string | null): string {
   if (Number.isNaN(date.getTime())) return ''
   const diff = Date.now() - date.getTime()
   const minutes = Math.floor(diff / 60000)
-  if (minutes < 1) return '刚刚'
-  if (minutes < 60) return `${minutes} 分钟前`
+  if (minutes < 1) return t('刚刚')
+  if (minutes < 60) return t('{minutes} 分钟前', { minutes })
   const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours} 小时前`
+  if (hours < 24) return t('{hours} 小时前', { hours })
   const days = Math.floor(hours / 24)
-  if (days < 30) return `${days} 天前`
+  if (days < 30) return t('{days} 天前', { days })
   const months = Math.floor(days / 30)
-  if (months < 12) return `${months} 个月前`
-  return `${Math.floor(months / 12)} 年前`
+  if (months < 12) return t('{months} 个月前', { months })
+  return t('{years} 年前', { years: Math.floor(months / 12) })
 }
 
 export function subtitleForEpisode(episode: Item): string {
   const parts: string[] = []
-  if (episode.seasonNumber) parts.push(`第 ${episode.seasonNumber} 季`)
-  if (episode.episodeNumber) parts.push(`第 ${episode.episodeNumber} 集`)
+  if (episode.seasonNumber) parts.push(t('第 {season} 季', { season: episode.seasonNumber }))
+  if (episode.episodeNumber) parts.push(t('第 {episode} 集', { episode: episode.episodeNumber }))
   return parts.join(' · ')
 }
 
@@ -148,8 +167,8 @@ export function itemSubtitle(item: Item): string {
   if (isEpisodeKind(item.kind)) {
     if (item.episodeNumber) {
       const parts: string[] = []
-      if (item.seasonNumber) parts.push(`第 ${item.seasonNumber} 季`)
-      parts.push(`第 ${item.episodeNumber} 集`)
+      if (item.seasonNumber) parts.push(t('第 {season} 季', { season: item.seasonNumber }))
+      parts.push(t('第 {episode} 集', { episode: item.episodeNumber }))
       return parts.join(' · ')
     }
     if (item.airDate) return item.airDate

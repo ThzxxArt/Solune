@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Loader2, Search, SearchX, Sparkles } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
+import { t } from '@/lib/i18n'
 import { KIND_LABEL_FALLBACK, topKind } from '@/lib/media'
 import type { Item } from '@/lib/types'
 
@@ -83,7 +84,7 @@ const visible = computed(() =>
 const queryText = computed(() => (typeof route.query.q === 'string' ? route.query.q.trim() : ''))
 
 function labelFor(kind: string): string {
-  return kind === 'all' ? '全部' : KIND_LABEL_FALLBACK[kind] || kind
+  return kind === 'all' ? t('全部') : t(KIND_LABEL_FALLBACK[kind] || kind)
 }
 function aspectFor(item: Item): 'poster' | 'square' | 'video' | 'tall' {
   const kind = topKind(item.kind)
@@ -97,30 +98,30 @@ function aspectFor(item: Item): 'poster' | 'square' | 'video' | 'tall' {
 <template>
   <div class="container search-page">
     <header class="search-head">
-      <p class="search-head__eyebrow"><Search :size="14" /> 全域搜索</p>
+      <p class="search-head__eyebrow"><Search :size="14" /> {{ t('全域搜索') }}</p>
       <h1 class="search-head__title">
-        <template v-if="queryText">“<span class="text-gradient">{{ queryText }}</span>” 的搜索结果</template>
-        <template v-else>搜索拾光里的每一束光</template>
+        <template v-if="queryText">“<span class="text-gradient">{{ queryText }}</span>” {{ t('的搜索结果') }}</template>
+        <template v-else>{{ t('搜索拾光里的每一束光') }}</template>
       </h1>
       <form class="search-box glass" @submit.prevent="submit()">
         <Search :size="19" class="search-box__icon" />
-        <input v-model="input" type="search" placeholder="片名、演员、导演、类型，或拼音首字母（如 rzdf）" autocomplete="off" spellcheck="false" aria-label="搜索关键词" />
+        <input v-model="input" type="search" :placeholder="t('片名、演员、导演、类型，或拼音首字母（如 rzdf）')" autocomplete="off" spellcheck="false" :aria-label="t('搜索关键词')" />
         <button class="btn btn-primary btn-sm" type="submit" :disabled="loading">
           <Loader2 v-if="loading" :size="15" class="spin" />
-          搜索
+          {{ t('搜索') }}
         </button>
       </form>
       <div class="search-ai-bar">
         <button class="chip ai-chip" :class="{ 'is-active': aiMode }" type="button" @click="toggleAi">
           <Sparkles :size="13" />
-          {{ aiMode ? 'AI 自然语言搜索 · 已开启' : 'AI 自然语言搜索' }}
+          {{ aiMode ? t('AI 自然语言搜索 · 已开启') : t('AI 自然语言搜索') }}
         </button>
         <span class="search-ai-hint">
-          {{ aiMode ? '试试：「2019 年之后的科幻电视剧」或「想看点轻松的古装剧」' : '例如「2020 年之后的科幻电影」，未配置 AI 插件时使用本地理解' }}
+          {{ aiMode ? t('试试：「2019 年之后的科幻电视剧」或「想看点轻松的古装剧」') : t('例如「2020 年之后的科幻电影」，未配置 AI 插件时使用本地理解') }}
         </span>
       </div>
       <div v-if="aiInterpretation && aiMode" class="search-ai-result glass">
-        <strong><Sparkles :size="14" /> AI 理解（{{ aiInterpretation.provider }}）</strong>
+        <strong><Sparkles :size="14" /> {{ t('AI 理解（{provider}）', { provider: aiInterpretation.provider }) }}</strong>
         <span>{{ aiInterpretation.explanation }}</span>
         <span v-if="aiInterpretation.keywords?.length" class="ai-tags">
           <code v-for="keyword in aiInterpretation.keywords" :key="keyword">{{ keyword }}</code>
@@ -130,14 +131,14 @@ function aspectFor(item: Item): 'poster' | 'square' | 'video' | 'tall' {
 
     <template v-if="!queryText">
       <div class="search-suggest">
-        <p class="search-suggest__label">试试这些</p>
+        <p class="search-suggest__label">{{ t('试试这些') }}</p>
         <div class="search-suggest__chips">
-          <button v-for="item in SUGGESTIONS" :key="item" class="chip" type="button" @click="submit(item)">{{ item }}</button>
+          <button v-for="item in SUGGESTIONS" :key="item" class="chip" type="button" @click="submit(item)">{{ t(item) }}</button>
         </div>
         <div class="search-suggest__tips glass">
-          <p><strong>拼音首字母</strong>：<code>rzdf</code> → 《让子弹飞》，<code>mcdjj</code> → 《漫长的季节》</p>
-          <p><strong>繁体也能搜</strong>：输入《讓子彈飛》会自动转换为简体匹配</p>
-          <p><strong>搜得更深</strong>：标题、别名、演员、导演、类型标签与简介都在索引里</p>
+          <p><strong>{{ t('拼音首字母') }}</strong>{{ t('：') }}<code>rzdf</code>{{ t(' → 《让子弹飞》，') }}<code>mcdjj</code>{{ t(' → 《漫长的季节》') }}</p>
+          <p><strong>{{ t('繁体也能搜') }}</strong>{{ t('：输入《讓子彈飛》会自动转换为简体匹配') }}</p>
+          <p><strong>{{ t('搜得更深') }}</strong>{{ t('：标题、别名、演员、导演、类型标签与简介都在索引里') }}</p>
         </div>
       </div>
     </template>
@@ -164,20 +165,20 @@ function aspectFor(item: Item): 'poster' | 'square' | 'video' | 'tall' {
       </div>
 
       <div v-else-if="error" class="search-empty glass">
-        <h3>搜索出错了</h3>
+        <h3>{{ t('搜索出错了') }}</h3>
         <p>{{ error }}</p>
-        <button class="btn btn-primary btn-sm" type="button" @click="runSearch">重试</button>
+        <button class="btn btn-primary btn-sm" type="button" @click="runSearch">{{ t('重试') }}</button>
       </div>
 
       <div v-else-if="searched && !visible.length" class="search-empty glass">
         <span class="search-empty__icon"><SearchX :size="26" /></span>
-        <h3>没有找到与“{{ queryText }}”相关的作品</h3>
-        <p>检查一下输入，或者换个更短的关键词。还可以去管理侧为媒体库开启 TMDB / 豆瓣刮削，补充更多别名。</p>
-        <button class="btn btn-ghost btn-sm" type="button" @click="submit('让子弹飞')">搜索示例：让子弹飞</button>
+        <h3>{{ t('没有找到与“{query}”相关的作品', { query: queryText }) }}</h3>
+        <p>{{ t('检查一下输入，或者换个更短的关键词。还可以去管理侧为媒体库开启 TMDB / 豆瓣刮削，补充更多别名。') }}</p>
+        <button class="btn btn-ghost btn-sm" type="button" @click="submit('让子弹飞')">{{ t('搜索示例：让子弹飞') }}</button>
       </div>
 
       <template v-else-if="visible.length">
-        <p class="search-count">找到 <strong>{{ visible.length }}</strong> 个结果</p>
+        <p class="search-count">{{ t('找到') }} <strong>{{ visible.length }}</strong> {{ t('个结果') }}</p>
         <div class="search-grid">
           <PosterCard
             v-for="(item, index) in visible"

@@ -1,0 +1,238 @@
+"""Storage backend contract shared by the kernel and storage plugins (SDK).
+
+Storage plugins subclass :class:`RemoteCacheBackend` and register it for the
+``storage.backend`` extension point. Kernel methods only rely on ``walk``/``exists``/``resolve``.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import json
+import logging
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+logger = logging.getLogger("solune.storage")
+
+DEFAULT_EXCLUDES = (
+    "@eaDir",
+    "#recycle",
+    ".Trash",
+    ".Trashes",
+    "$RECYCLE.BIN",
+    "System Volume Information",
+    "node_modules",
+    ".git",
+    "lost+found",
+    ".thumbnails",
+)
+SIDECAR_EXTS = {"srt", "ass", "ssa", "vtt", "nfo", "jpg", "jpeg", "png", "webp"}
+
+
+@dataclass(slots=True)
+class FoundFile:
+    rel_path: str
+    abs_path: str
+    size: int
+    mtime: float
+
+
+@dataclass(slots=True)
+class RemoteFile:
+    """One remote file discovered by a storage plugin (``rel_path`` relative to the scanned root)."""
+
+    rel_path: str
+    remote_id: str
+    size: int
+    mtime: float
+
+
+def safe_join(root: Path, rel: str) -> Path:
+    """Resolve ``rel`` under ``root`` and refuse path traversal."""
+
+    root_resolved = root.resolve()
+    target = (root_resolved / rel).resolve()
+    if target != root_resolved and root_resolved not in target.parents:
+        raise ValueError(f"path escapes root: {rel!r}")
+    return target
+
+
+def is_excluded(rel_path: str, name: str, patterns: list[re.Pattern[str]] | None = None) -> bool:
+    if name in DEFAULT_EXCLUDES or name.startswith(".") or name.startswith("._"):
+        return True
+    if patterns:
+        for pattern in patterns:
+            if pattern.search(rel_path):
+                return True
+    return False
+
+
+def compile_excludes(excludes: list[str] | None) -> list[re.Pattern[str]]:
+    compiled: list[re.Pattern[str]] = []
+    for raw in excludes or []:
+        item = raw.strip()
+        if not item:
+            continue
+        try:
+            # Treat entries without regex metacharacters as glob patterns.
+            if not any(ch in item for ch in "[]()^$|\\+?{}"):
+                item = fnmatch.translate(item)
+            compiled.append(re.compile(item, re.IGNORECASE))
+        except re.error:
+            compiled.append(re.compile(re.escape(item), re.IGNORECASE))
+    return compiled
+
+
+class RemoteCacheBackend:
+    """Base class for remote storage plugins: read-only remote tree mirrored into a local cache.
+
+    Subclasses implement :meth:`list_remote`, :meth:`remote_exists` and :meth:`download_remote`.
+    ``walk`` downloads media files (plus sidecar subtitles/NFO/artwork) on demand and yields
+    local cached paths so probing, thumbnails, transcoding and streaming work unchanged.
+    """
+
+    plugin_id = "remote"
+
+    def __init__(self, config: dict | None, *, cache_root: Path, storage_id: str = "remote") -> None:
+        self.config = dict(config or {})
+        self.cache_root = Path(cache_root)
+        self.storage_id = storage_id
+        self.cache_root.mkdir(parents=True, exist_ok=True)
+        self._manifest_path = self.cache_root / "manifest.json"
+        self._manifest: dict[str, dict] = self._load_manifest()
+
+    @classmethod
+    def for_config(
+        cls, config: dict, *, cache_root: Path, storage_id: str = "remote", **_kwargs
+    ) -> RemoteCacheBackend:
+        return cls(config, cache_root=cache_root, storage_id=storage_id)
+
+    # -- manifest -------------------------------------------------------------
+
+    def _load_manifest(self) -> dict[str, dict]:
+        try:
+            data = json.loads(self._manifest_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_manifest(self) -> None:
+        try:
+            tmp = self._manifest_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._manifest), encoding="utf-8")
+            tmp.replace(self._manifest_path)
+        except OSError:
+            logger.warning("failed to persist storage cache manifest: %s", self._manifest_path)
+
+    @staticmethod
+    def _root_hash(root_path: str) -> str:
+        return hashlib.sha1(root_path.encode("utf-8")).hexdigest()[:10]
+
+    def _cache_path(self, root_path: str, rel_path: str) -> Path:
+        base = (self.cache_root / self._root_hash(root_path)).resolve()
+        target = (base / rel_path).resolve()
+        if target != base and base not in target.parents:
+            raise ValueError(f"remote path escapes cache root: {rel_path!r}")
+        return target
+
+    # -- subclass hooks ---------------------------------------------------------
+
+    def list_remote(self, root_path: str) -> list[RemoteFile]:
+        raise NotImplementedError
+
+    def remote_exists(self, root_path: str) -> bool:
+        raise NotImplementedError
+
+    def download_remote(self, remote_id: str, root_path: str, rel_path: str, local_path: Path) -> None:
+        raise NotImplementedError
+
+    # -- backend interface ------------------------------------------------------
+
+    def exists(self, root_path: str) -> bool:
+        try:
+            return self.remote_exists(root_path)
+        except Exception as exc:
+            logger.warning("storage exists check failed (%s): %s", self.storage_id, exc)
+            return False
+
+    def resolve(self, root_path: str, rel_path: str = "") -> Path:
+        if not rel_path:
+            return self.cache_root / self._root_hash(root_path)
+        local = self._cache_path(root_path, rel_path)
+        if not local.is_file():
+            entry = self._manifest.get(f"{self._root_hash(root_path)}:{rel_path}")
+            if entry and entry.get("remote_id"):
+                try:
+                    local.parent.mkdir(parents=True, exist_ok=True)
+                    self.download_remote(str(entry["remote_id"]), root_path, rel_path, local)
+                except Exception as exc:
+                    logger.warning("storage resolve download failed (%s): %s", self.storage_id, exc)
+        return local
+
+    def walk(
+        self,
+        root_path: str,
+        extensions: set[str],
+        excludes: list[str] | None = None,
+        *,
+        should_cancel: object = None,
+    ) -> Iterator[FoundFile]:
+        patterns = compile_excludes(excludes)
+        allowed = set(extensions) | SIDECAR_EXTS
+        root_hash = self._root_hash(root_path)
+        dirty = False
+        for remote in self.list_remote(root_path):
+            if should_cancel is not None and callable(should_cancel) and should_cancel():
+                return
+            rel = remote.rel_path.strip("/")
+            if not rel:
+                continue
+            parts = PurePosixPath(rel).parts
+            if any(part.startswith(".") or part in DEFAULT_EXCLUDES for part in parts):
+                continue
+            if patterns and any(pattern.search(rel) for pattern in patterns):
+                continue
+            ext = rel.rsplit(".", 1)[-1].lower() if "." in rel else ""
+            if ext not in allowed:
+                continue
+            local = self._cache_path(root_path, rel)
+            entry_key = f"{root_hash}:{rel}"
+            cached = self._manifest.get(entry_key)
+            if (
+                not local.is_file()
+                or not cached
+                or cached.get("size") != remote.size
+                or abs(float(cached.get("mtime") or 0) - remote.mtime) >= 0.005
+            ):
+                try:
+                    local.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = local.with_name(local.name + ".part")
+                    self.download_remote(remote.remote_id, root_path, rel, tmp)
+                    tmp.replace(local)
+                except Exception as exc:
+                    logger.warning(
+                        "remote file download failed (%s) %s: %s",
+                        self.storage_id,
+                        remote.rel_path,
+                        exc,
+                    )
+                    local.with_name(local.name + ".part").unlink(missing_ok=True)
+                    continue
+                self._manifest[entry_key] = {
+                    "size": remote.size,
+                    "mtime": remote.mtime,
+                    "remote_id": remote.remote_id,
+                }
+                dirty = True
+            if ext in extensions:
+                yield FoundFile(
+                    rel_path=rel,
+                    abs_path=str(local),
+                    size=remote.size,
+                    mtime=remote.mtime,
+                )
+        if dirty:
+            self._save_manifest()

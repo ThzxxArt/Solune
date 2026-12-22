@@ -1,13 +1,15 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api } from '@/lib/api'
+import { t } from '@/lib/i18n'
+import { BASE_PATH } from '@/lib/runtime'
 import type { PartyChat, PartyMemberInfo, PartyRoomSnapshot, PartySync } from '@/lib/types'
 
 type SyncHandler = (sync: PartySync) => void
 
 function wsUrl(path: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-  return `${proto}://${window.location.host}/api/v1${path}`
+  return `${proto}://${window.location.host}${BASE_PATH}/api/v1${path}`
 }
 
 /** 一起看: client-side state machine for a watch-party room (host-controlled sync + chat). */
@@ -71,7 +73,7 @@ export const usePartyStore = defineStore('party', () => {
         chats.value = [...chats.value, message as PartyChat].slice(-60)
         break
       case 'error':
-        lastError.value = String(message.message || '放映厅出错了')
+        lastError.value = String(message.message || t('放映厅出错了'))
         break
       case 'pong':
         break
@@ -138,7 +140,7 @@ export const usePartyStore = defineStore('party', () => {
         }
       }
     })
-    if (!opened) lastError.value = '无法连接放映厅'
+    if (!opened) lastError.value = t('无法连接放映厅')
     return opened
   }
 

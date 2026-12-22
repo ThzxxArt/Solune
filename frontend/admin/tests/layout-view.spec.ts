@@ -8,6 +8,7 @@ vi.mock('@/lib/api', () => import('./helpers/api-mock'))
 vi.mock('vue-router', () => import('./helpers/router-mock'))
 
 import { api } from '@/lib/api'
+import { locale, setLocale } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/auth'
 import { push, route, resetRouterMock } from './helpers/router-mock'
 import LayoutView from '@/views/LayoutView.vue'
@@ -82,9 +83,10 @@ describe('LayoutView.vue', () => {
     expect(wrapper.find('.admin-user__meta strong').text()).toBe('Root')
     expect(wrapper.find('.admin-user__meta small').text()).toBe('管理员 · @root')
     const navItems = wrapper.findAll('.admin-nav__item')
-    expect(navItems).toHaveLength(9)
+    expect(navItems).toHaveLength(10)
     const marketNav = navItems.find((item) => item.text().includes('插件市场'))
     expect(marketNav).toBeTruthy()
+    expect(navItems.find((item) => item.text().includes('存储'))).toBeTruthy()
     expect(marketNav!.attributes('data-to')).toBe('/market')
     expect(wrapper.find('.admin-nav__badge.review').text()).toBe('3')
     expect(wrapper.find('.admin-nav__badge.jobs').text()).toBe('2')
@@ -176,5 +178,28 @@ describe('LayoutView.vue', () => {
     expect(mockApi).toHaveBeenCalledTimes(2)
     expect(wrapper.find('.admin-nav__badge.review').text()).toBe('2')
     expect(wrapper.find('.admin-nav__badge.jobs').text()).toBe('1')
+  })
+
+  it('switches interface language between Chinese and English', async () => {
+    setLocale('zh-CN')
+    const auth = useAuthStore()
+    auth.user = { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' }
+    mockApi.mockResolvedValue({ stats: { reviewPending: 0 }, jobs: [] })
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(wrapper.find('h2').text()).toBe('总览')
+    const buttons = wrapper.findAll('.admin-top__actions button')
+    await buttons[1].trigger('click')
+    await flushPromises()
+    expect(locale.value).toBe('en')
+    expect(wrapper.find('h2').text()).toBe('Overview')
+    expect(wrapper.find('.admin-nav').text()).toContain('Libraries')
+    expect(wrapper.find('.admin-nav').text()).toContain('Storages')
+    expect(wrapper.findAll('.admin-top__actions button')[1].text()).toContain('中文')
+    // switch back and confirm persisted locale is restored
+    await wrapper.findAll('.admin-top__actions button')[1].trigger('click')
+    await flushPromises()
+    expect(locale.value).toBe('zh-CN')
+    expect(wrapper.find('h2').text()).toBe('总览')
   })
 })

@@ -1,15 +1,21 @@
 // Solune PWA service worker: caches the app shell (hashed assets) for fast repeat visits.
-// API responses and media streams are never cached here.
+// API responses and media streams are never cached here. Works under sub-path deployments by
+// deriving the public base from the registration scope (e.g. /solune/).
 const CACHE = 'solune-shell-v0.1.0'
+const BASE = new URL(self.registration.scope).pathname.replace(/\/$/, '')
 
 self.addEventListener('install', (event) => {
   self.skipWaiting()
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(['/', '/manifest.webmanifest'])).catch(() => undefined))
+  const shell = [`${BASE}/`, `${BASE}/manifest.webmanifest`]
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(shell)).catch(() => undefined))
 })
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()),
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim()),
   )
 })
 
@@ -18,8 +24,10 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/admin')) return
-  if (url.pathname.startsWith('/assets/')) {
+  if (!url.pathname.startsWith(`${BASE}/`) && url.pathname !== `${BASE}`) return
+  const rest = url.pathname.slice(BASE.length) || '/'
+  if (rest.startsWith('/api/') || rest.startsWith('/admin')) return
+  if (rest.startsWith('/assets/')) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached
@@ -39,10 +47,10 @@ self.addEventListener('fetch', (event) => {
       fetch(request)
         .then((response) => {
           const copy = response.clone()
-          caches.open(CACHE).then((cache) => cache.put('/', copy)).catch(() => undefined)
+          caches.open(CACHE).then((cache) => cache.put(`${BASE}/`, copy)).catch(() => undefined)
           return response
         })
-        .catch(() => caches.match('/').then((cached) => cached || Response.error())),
+        .catch(() => caches.match(`${BASE}/`).then((cached) => cached || Response.error())),
     )
   }
 })

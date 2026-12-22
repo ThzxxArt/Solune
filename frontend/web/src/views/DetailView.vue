@@ -29,7 +29,8 @@ import MediaImage from '@/components/MediaImage.vue'
 import PhotoLightbox, { type LightboxImage } from '@/components/PhotoLightbox.vue'
 import PosterCard from '@/components/PosterCard.vue'
 import Row from '@/components/Row.vue'
-import { api, errorMessage, tokenStore } from '@/lib/api'
+import { API_BASE, api, errorMessage, tokenStore } from '@/lib/api'
+import { t, te } from '@/lib/i18n'
 import {
   KIND_LABEL_FALLBACK,
   formatDuration,
@@ -60,15 +61,28 @@ const lightbox = ref<number | null>(null)
 const subscription = ref(false)
 const subscriptionBusy = ref(false)
 const posterOpen = ref(false)
+const posterTemplates = ref<{ id: string; label: string; description?: string }[]>([
+  { id: 'classic', label: '经典流光' },
+  { id: 'cinema', label: '影院银幕' },
+  { id: 'minimal', label: '留白极简' },
+  { id: 'aurora', label: '极光渐变' },
+])
+const posterTemplate = ref('classic')
+const posterAccent = ref('')
+const POSTER_ACCENTS = ['#F6B64B', '#E8B04A', '#8B6CFF', '#5B8CFF', '#E86A8A', '#3ECF8E']
 const canSubscribe = computed(() => {
   const current = item.value
   if (!current) return false
   const info = current.library?.kindInfo
   return !!info && info.structure === 'series' && current.kind === current.library?.kind
 })
-const posterUrl = computed(() =>
-  item.value ? `/api/v1/items/${item.value.id}/share-poster?token=${encodeURIComponent(tokenStore.get())}` : '',
-)
+const posterUrl = computed(() => {
+  if (!item.value) return ''
+  const params = new URLSearchParams({ token: tokenStore.get() })
+  if (posterTemplate.value && posterTemplate.value !== 'classic') params.set('template', posterTemplate.value)
+  if (posterAccent.value) params.set('accent', posterAccent.value)
+  return `${API_BASE}/items/${item.value.id}/share-poster?${params.toString()}`
+})
 
 // Collections ("加入片单")
 const collectionsOpen = ref(false)
@@ -98,7 +112,8 @@ const kindLabel = computed(() => kindInfo.value?.label || KIND_LABEL_FALLBACK[ki
 const kindIcon = computed<Component>(() => KIND_ICONS[kindInfo.value?.icon || ''] || Film)
 const isAlbum = computed(() => kindInfo.value?.structure === 'album' || kind.value === 'music')
 const isPhotoAlbum = computed(() => kindInfo.value?.structure === 'photo_album' || kind.value === 'photo')
-const episodeLabel = computed(() => kindInfo.value?.episodeLabel || '集')
+const episodeLabel = computed(() => t(kindInfo.value?.episodeLabel || '集'))
+const isDefaultEpisodeLabel = computed(() => !kindInfo.value?.episodeLabel || kindInfo.value.episodeLabel === '集')
 
 const ratingEntries = computed<[string, number][]>(() => {
   const ratings = item.value?.ratings || {}
@@ -150,25 +165,35 @@ const photoImages = computed<LightboxImage[]>(() =>
 
 const primaryLabel = computed(() => {
   const current = item.value
-  if (!current) return '播放'
-  if (isAlbum.value) return '播放全部'
-  if (isPhotoAlbum.value) return '浏览照片'
+  if (!current) return t('播放')
+  if (isAlbum.value) return t('播放全部')
+  if (isPhotoAlbum.value) return t('浏览照片')
   if (current.playable) {
     const p = current.progress
-    if (p && !p.finished && p.positionMs > 3000) return `继续观看 · ${formatDuration(p.positionMs)}`
-    if (p?.finished) return '再次播放'
-    return '立即播放'
+    if (p && !p.finished && p.positionMs > 3000) {
+      return t('继续观看 · {time}', { time: formatDuration(p.positionMs) })
+    }
+    if (p?.finished) return t('再次播放')
+    return t('立即播放')
   }
   if (seasonChips.value.length) {
     const watched = seasonChips.value.reduce((sum, s) => sum + Number(s.extra?.watchedCount || 0), 0)
-    return watched > 0 ? '继续观看' : `从第 1 ${episodeLabel.value}开始`
+    return watched > 0
+      ? t('继续观看')
+      : isDefaultEpisodeLabel.value
+        ? t('从第 1 集开始')
+        : t('从第 1 {label}开始', { label: episodeLabel.value })
   }
   if (episodes.value.length) {
     const p = current.progress
-    if (p && !p.finished && p.positionMs > 3000) return `继续观看 · ${formatDuration(p.positionMs)}`
-    return `从第 1 ${episodeLabel.value}开始`
+    if (p && !p.finished && p.positionMs > 3000) {
+      return t('继续观看 · {time}', { time: formatDuration(p.positionMs) })
+    }
+    return isDefaultEpisodeLabel.value
+      ? t('从第 1 集开始')
+      : t('从第 1 {label}开始', { label: episodeLabel.value })
   }
-  return '播放'
+  return t('播放')
 })
 
 const showPrimary = computed(() => {
@@ -238,11 +263,11 @@ async function toggleSubscription() {
     if (subscription.value) {
       await api(`/me/subscriptions/${current.id}`, { method: 'DELETE' })
       subscription.value = false
-      ui.toast('已取消追更', 'info', 1600)
+      ui.toast(t('已取消追更'), 'info', 1600)
     } else {
       await api('/me/subscriptions', { method: 'POST', body: { seriesId: current.id } })
       subscription.value = true
-      ui.toast('已追更，新剧集入库时会通知你', 'success', 2200)
+      ui.toast(t('已追更，新剧集入库时会通知你'), 'success', 2200)
     }
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -251,9 +276,15 @@ async function toggleSubscription() {
   }
 }
 
-function openPoster() {
+async function openPoster() {
   if (!item.value) return
   posterOpen.value = true
+  try {
+    const res = await api<{ items: { id: string; label: string; description?: string }[] }>('/posters/templates')
+    if (res?.items?.length) posterTemplates.value = res.items
+  } catch {
+    /* keep built-in defaults */
+  }
 }
 
 async function loadSeason(id: string) {
@@ -349,12 +380,12 @@ async function toggleCollection(collection: Collection) {
       await api(`/me/collections/${collection.id}/items/${current.id}`, { method: 'DELETE' })
       collection.contains = false
       collection.itemCount = Math.max(0, collection.itemCount - 1)
-      ui.toast(`已从「${collection.name}」移除`, 'success', 1600)
+      ui.toast(t('已从「{name}」移除', { name: collection.name }), 'success', 1600)
     } else {
       await api(`/me/collections/${collection.id}/items`, { method: 'POST', body: { itemId: current.id } })
       collection.contains = true
       collection.itemCount += 1
-      ui.toast(`已加入片单「${collection.name}」`, 'success', 1600)
+      ui.toast(t('已加入片单「{name}」', { name: collection.name }), 'success', 1600)
     }
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -374,7 +405,7 @@ async function createCollectionAndAdd() {
     newCollectionName.value = ''
     const res = await api('/me/collections', { query: { itemId: current.id } })
     collections.value = res.items || []
-    ui.toast(`已创建片单「${name}」并加入`, 'success')
+    ui.toast(t('已创建片单「{name}」并加入', { name }), 'success')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -389,22 +420,31 @@ async function toggleFavorite() {
   try {
     await api(`/items/${current.id}/favorite`, { method: next ? 'POST' : 'DELETE' })
     current.favorite = next
-    ui.toast(next ? '已加入收藏' : '已取消收藏', 'success', 1800)
+    ui.toast(next ? t('已加入收藏') : t('已取消收藏'), 'success', 1800)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   }
 }
 
 function roleLabel(role: string): string {
-  return role === 'director' ? '导演' : role === 'writer' ? '编剧' : '演员'
+  return role === 'director' ? t('导演') : role === 'writer' ? t('编剧') : t('演员')
 }
 function seasonTitle(season: Item): string {
-  return season.seasonNumber === 0 ? '特别篇' : `第 ${season.seasonNumber} 季`
+  return season.seasonNumber === 0 ? t('特别篇') : t('第 {number} 季', { number: season.seasonNumber ?? '' })
 }
 function continueInfo(): string {
   const p = item.value?.progress
   if (!p || p.finished) return ''
-  return `已观看 ${Math.round((p.percent || 0) * 100)}% · 看到 ${formatDuration(p.positionMs)}${p.updatedAt ? ' · ' + timeAgo(p.updatedAt) : ''}`
+  const percent = Math.round((p.percent || 0) * 100)
+  const position = formatDuration(p.positionMs)
+  if (p.updatedAt) {
+    return t('已观看 {percent}% · 看到 {time} · {updated}', {
+      percent,
+      time: position,
+      updated: timeAgo(p.updatedAt),
+    })
+  }
+  return t('已观看 {percent}% · 看到 {time}', { percent, time: position })
 }
 
 function goBack() {
@@ -426,11 +466,11 @@ function goBack() {
     </div>
 
     <div v-else-if="error || !item" class="container detail__error glass">
-      <h2>没有找到这部作品</h2>
-      <p>{{ error || '它可能已经从媒体库中移除。' }}</p>
+      <h2>{{ t('没有找到这部作品') }}</h2>
+      <p>{{ error || t('它可能已经从媒体库中移除。') }}</p>
       <div class="detail__error-actions">
-        <button class="btn btn-primary" type="button" @click="load(String(route.params.id))"><RefreshCw :size="16" /> 重试</button>
-        <button class="btn btn-ghost" type="button" @click="goBack"><ChevronLeft :size="16" /> 返回</button>
+        <button class="btn btn-primary" type="button" @click="load(String(route.params.id))"><RefreshCw :size="16" /> {{ t('重试') }}</button>
+        <button class="btn btn-ghost" type="button" @click="goBack"><ChevronLeft :size="16" /> {{ t('返回') }}</button>
       </div>
     </div>
 
@@ -444,7 +484,7 @@ function goBack() {
       <div class="container detail__inner">
         <button class="detail__back" type="button" @click="goBack">
           <ChevronLeft :size="18" />
-          返回
+          {{ t('返回') }}
         </button>
 
         <header class="detail__head">
@@ -473,10 +513,11 @@ function goBack() {
 
             <h1 class="detail__title">{{ item.title }}</h1>
             <p v-if="item.originalTitle && item.originalTitle !== item.title" class="detail__orig">{{ item.originalTitle }}</p>
+            <p v-if="item.extra?.tagline" class="detail__tagline">「{{ item.extra.tagline }}」</p>
 
             <div class="detail__meta">
               <span v-if="item.year">{{ item.year }}</span>
-              <span v-if="item.airDate">播出 {{ item.airDate }}</span>
+              <span v-if="item.airDate">{{ t('播出 {date}', { date: item.airDate }) }}</span>
               <span v-if="item.durationMs">{{ formatDurationLong(item.durationMs) }}</span>
               <span v-if="item.extra?.artist">{{ item.extra.artist }}</span>
               <span v-if="item.extra?.author">@{{ item.extra.author }}</span>
@@ -496,7 +537,7 @@ function goBack() {
             <template v-if="item.overview">
               <p class="detail__overview" :class="{ 'is-open': overviewOpen }">{{ item.overview }}</p>
               <button v-if="item.overview.length > 96" class="detail__more" type="button" @click="overviewOpen = !overviewOpen">
-                {{ overviewOpen ? '收起' : '展开全部' }}
+                {{ overviewOpen ? t('收起') : t('展开全部') }}
                 <ChevronDown :size="15" :class="{ rotated: overviewOpen }" />
               </button>
             </template>
@@ -510,13 +551,13 @@ function goBack() {
                 class="btn-icon detail__fav"
                 :class="{ 'is-active': item.favorite }"
                 type="button"
-                :title="item.favorite ? '取消收藏' : '收藏'"
-                :aria-label="item.favorite ? '取消收藏' : '收藏'"
+                :title="item.favorite ? t('取消收藏') : te('收藏', 'Add to favorites')"
+                :aria-label="item.favorite ? t('取消收藏') : te('收藏', 'Add to favorites')"
                 @click="toggleFavorite"
               >
                 <Heart :size="19" :fill="item.favorite ? 'currentColor' : 'none'" />
               </button>
-              <button class="btn-icon detail__fav" type="button" title="加入片单" aria-label="加入片单" @click="openCollections">
+              <button class="btn-icon detail__fav" type="button" :title="t('加入片单')" :aria-label="t('加入片单')" @click="openCollections">
                 <ListPlus :size="19" />
               </button>
               <button
@@ -524,15 +565,15 @@ function goBack() {
                 class="btn-icon detail__fav"
                 :class="{ 'is-active': subscription }"
                 type="button"
-                :title="subscription ? '取消追更' : '追更'"
-                :aria-label="subscription ? '取消追更' : '追更'"
+                :title="subscription ? t('取消追更') : t('追更')"
+                :aria-label="subscription ? t('取消追更') : t('追更')"
                 :disabled="subscriptionBusy"
                 @click="toggleSubscription"
               >
                 <BellRing v-if="subscription" :size="19" />
                 <Bell v-else :size="19" />
               </button>
-              <button class="btn-icon detail__fav" type="button" title="分享海报" aria-label="分享海报" @click="openPoster">
+              <button class="btn-icon detail__fav" type="button" :title="t('分享海报')" :aria-label="t('分享海报')" @click="openPoster">
                 <Share2 :size="19" />
               </button>
             </div>
@@ -545,7 +586,7 @@ function goBack() {
           <div class="section-head detail__ep-head">
             <h2 class="section-title">
               <span class="accent-bar"></span>
-              {{ item.kind.endsWith('.season') ? '剧集列表' : '选集' }}
+              {{ item.kind.endsWith('.season') ? t('剧集列表') : t('选集') }}
               <small v-if="episodes.length" class="detail__count">{{ episodes.length }} {{ episodeLabel }}</small>
             </h2>
             <div v-if="seasonChips.length" class="season-tabs">
@@ -580,7 +621,7 @@ function goBack() {
               </span>
               <span class="ep-card__body">
                 <span class="ep-card__no">
-                  第 {{ ep.episodeNumber }} {{ episodeLabel }}
+                  {{ isDefaultEpisodeLabel ? t('第 {number} 集', { number: ep.episodeNumber ?? '' }) : t('第 {number} {label}', { number: ep.episodeNumber ?? '', label: episodeLabel }) }}
                   <template v-if="ep.airDate"> · {{ ep.airDate }}</template>
                 </span>
                 <strong class="clamp-1">{{ ep.title }}</strong>
@@ -589,7 +630,7 @@ function goBack() {
               </span>
             </button>
           </div>
-          <p v-else class="detail__none">这一季暂时没有可播放的剧集。</p>
+          <p v-else class="detail__none">{{ t('这一季暂时没有可播放的剧集。') }}</p>
         </section>
 
         <!-- Music album tracks -->
@@ -597,11 +638,11 @@ function goBack() {
           <div class="section-head">
             <h2 class="section-title">
               <span class="accent-bar"></span>
-              曲目
-              <small v-if="trackList.length" class="detail__count">{{ trackList.length }} 首</small>
+              {{ t('曲目') }}
+              <small v-if="trackList.length" class="detail__count">{{ t('{count} 首', { count: trackList.length }) }}</small>
             </h2>
             <button v-if="trackList.length" class="btn btn-primary btn-sm" type="button" @click="playAll">
-              <Play :size="15" fill="currentColor" stroke-width="0" /> 播放全部
+              <Play :size="15" fill="currentColor" stroke-width="0" /> {{ t('播放全部') }}
             </button>
           </div>
           <ol v-if="trackList.length" class="tracks glass">
@@ -618,14 +659,14 @@ function goBack() {
                 </span>
                 <span class="track__title">
                   <strong class="clamp-1">{{ track.title }}</strong>
-                  <small class="clamp-1">{{ track.extra?.artist || item.extra?.artist || '未知歌手' }}</small>
+                  <small class="clamp-1">{{ track.extra?.artist || item.extra?.artist || t('未知歌手') }}</small>
                 </span>
                 <Play v-if="player.current?.id === track.id" class="track__state" :size="15" fill="currentColor" stroke-width="0" />
                 <span class="track__dur">{{ formatDuration(track.durationMs) }}</span>
               </button>
             </li>
           </ol>
-          <p v-else class="detail__none">这张专辑还没有曲目。</p>
+          <p v-else class="detail__none">{{ t('这张专辑还没有曲目。') }}</p>
         </section>
 
         <!-- Photo album -->
@@ -633,28 +674,35 @@ function goBack() {
           <div class="section-head">
             <h2 class="section-title">
               <span class="accent-bar"></span>
-              照片
-              <small v-if="photoImages.length" class="detail__count">{{ item.childrenTotal || photoImages.length }} 张</small>
+              {{ t('照片') }}
+              <small v-if="photoImages.length" class="detail__count">{{ t('{count} 张', { count: item.childrenTotal || photoImages.length }) }}</small>
             </h2>
           </div>
           <div v-if="photoImages.length" class="photo-grid">
             <button v-for="(photo, index) in photoImages" :key="index" class="photo-cell" type="button" @click="lightbox = index">
-              <MediaImage :source="(item.children || [])[index]?.poster" size="md" :title="photo.title" kind="photo" :alt="photo.title || '照片'" />
+              <MediaImage :source="(item.children || [])[index]?.poster" size="md" :title="photo.title" kind="photo" :alt="photo.title || t('照片')" />
               <span class="photo-cell__shade"></span>
               <span class="photo-cell__title clamp-1">{{ photo.title }}</span>
             </button>
           </div>
-          <p v-else class="detail__none">这个相册还没有照片。</p>
+          <p v-else class="detail__none">{{ t('这个相册还没有照片。') }}</p>
         </section>
 
         <!-- Cast -->
         <section v-if="item.cast?.length" class="detail__section">
           <div class="section-head">
-            <h2 class="section-title"><span class="accent-bar"></span>演职员</h2>
+            <h2 class="section-title"><span class="accent-bar"></span>{{ t('演职员') }}</h2>
           </div>
           <div class="cast-row">
             <div v-for="member in item.cast.slice(0, 18)" :key="`${member.id}-${member.role}`" class="cast-card">
-              <span class="cast-avatar" :style="{ background: gradientFor(member.name) }">{{ member.name.slice(0, 1) }}</span>
+              <img
+                v-if="member.avatar"
+                class="cast-avatar cast-avatar--photo"
+                :src="mediaUrl(member.avatar, 'sm')"
+                :alt="member.name"
+                loading="lazy"
+              />
+              <span v-else class="cast-avatar" :style="{ background: gradientFor(member.name) }">{{ member.name.slice(0, 1) }}</span>
               <strong class="clamp-1">{{ member.name }}</strong>
               <small class="clamp-1">{{ member.character || roleLabel(member.role) }}</small>
             </div>
@@ -662,7 +710,7 @@ function goBack() {
         </section>
 
         <!-- Similar -->
-        <Row v-if="similar.length" title="相似推荐" subtitle="根据类型、标签、年份与评分综合排序">
+        <Row v-if="similar.length" :title="t('相似推荐')" :subtitle="t('根据类型、标签、年份与评分综合排序')">
           <PosterCard v-for="entry in similar" :key="entry.id" :item="entry" :library-kind="kind" />
         </Row>
       </div>
@@ -678,17 +726,17 @@ function goBack() {
       <Teleport to="body">
         <transition name="fade">
           <div v-if="collectionsOpen" class="modal-mask" @mousedown.self="collectionsOpen = false">
-            <div class="modal-card glass" role="dialog" aria-modal="true" aria-label="加入片单">
+            <div class="modal-card glass" role="dialog" aria-modal="true" :aria-label="t('加入片单')">
               <header class="modal-card__head">
-                <h3><ListPlus :size="18" /> 加入片单</h3>
-                <button class="btn-icon modal-card__close" type="button" aria-label="关闭" @click="collectionsOpen = false">
+                <h3><ListPlus :size="18" /> {{ t('加入片单') }}</h3>
+                <button class="btn-icon modal-card__close" type="button" :aria-label="t('关闭')" @click="collectionsOpen = false">
                   <X :size="16" />
                 </button>
               </header>
               <p class="modal-card__sub clamp-1">{{ item.title }}</p>
 
               <div v-if="collectionsLoading" class="modal-card__loading">
-                <Loader2 :size="18" class="spin-modal" /> 正在加载片单…
+                <Loader2 :size="18" class="spin-modal" /> {{ t('正在加载片单…') }}
               </div>
               <ul v-else-if="collections.length" class="collection-options">
                 <li v-for="collection in collections" :key="collection.id">
@@ -704,18 +752,18 @@ function goBack() {
                     </span>
                     <span class="collection-option__text">
                       <strong class="clamp-1">{{ collection.name }}</strong>
-                      <small>{{ collection.itemCount }} 部作品</small>
+                      <small>{{ t('{count} 部作品', { count: collection.itemCount }) }}</small>
                     </span>
-                    <small class="collection-option__action">{{ collection.contains ? '已加入' : '点击加入' }}</small>
+                    <small class="collection-option__action">{{ collection.contains ? t('已加入') : t('点击加入') }}</small>
                   </button>
                 </li>
               </ul>
-              <p v-else class="modal-card__empty">还没有片单，在下面新建一个吧。</p>
+              <p v-else class="modal-card__empty">{{ t('还没有片单，在下面新建一个吧。') }}</p>
 
               <form class="collection-create" @submit.prevent="createCollectionAndAdd">
-                <input v-model="newCollectionName" type="text" maxlength="120" placeholder="新建片单名称" aria-label="新建片单名称" />
+                <input v-model="newCollectionName" type="text" maxlength="120" :placeholder="t('新建片单名称')" :aria-label="t('新建片单名称')" />
                 <button class="btn btn-primary btn-sm" type="submit" :disabled="!newCollectionName.trim() || collectionBusy === 'create'">
-                  <Plus :size="15" /> 新建并加入
+                  <Plus :size="15" /> {{ t('新建并加入') }}
                 </button>
               </form>
             </div>
@@ -723,22 +771,57 @@ function goBack() {
         </transition>
         <transition name="fade">
           <div v-if="posterOpen && item" class="modal-mask" @mousedown.self="posterOpen = false">
-            <div class="modal-card poster-modal glass" role="dialog" aria-modal="true" aria-label="分享海报">
+            <div class="modal-card poster-modal glass" role="dialog" aria-modal="true" :aria-label="t('分享海报')">
               <header class="modal-card__head">
-                <h3><Share2 :size="18" /> 分享海报</h3>
-                <button class="btn-icon modal-card__close" type="button" aria-label="关闭" @click="posterOpen = false">
+                <h3><Share2 :size="18" /> {{ t('分享海报') }}</h3>
+                <button class="btn-icon modal-card__close" type="button" :aria-label="t('关闭')" @click="posterOpen = false">
                   <X :size="16" />
                 </button>
               </header>
               <p class="modal-card__sub clamp-1">{{ item.title }} · 1080 × 1440</p>
+              <div class="poster-templates" role="tablist" :aria-label="t('海报模板')">
+                <button
+                  v-for="tpl in posterTemplates"
+                  :key="tpl.id"
+                  type="button"
+                  class="poster-template"
+                  :class="{ active: posterTemplate === tpl.id }"
+                  :title="tpl.description ? t(tpl.description) : undefined"
+                  @click="posterTemplate = tpl.id"
+                >
+                  {{ t(tpl.label) }}
+                </button>
+              </div>
+              <div class="poster-accents" :aria-label="t('强调色')">
+                <button
+                  type="button"
+                  class="poster-accent"
+                  :class="{ active: posterAccent === '' }"
+                  :title="t('模板默认')"
+                  @click="posterAccent = ''"
+                >
+                  A
+                </button>
+                <button
+                  v-for="color in POSTER_ACCENTS"
+                  :key="color"
+                  type="button"
+                  class="poster-accent"
+                  :class="{ active: posterAccent === color }"
+                  :style="{ background: color }"
+                  :title="color"
+                  :aria-label="t('强调色 {color}', { color })"
+                  @click="posterAccent = color"
+                ></button>
+              </div>
               <div class="poster-preview">
-                <img :src="posterUrl" :alt="`${item.title} 分享海报`" loading="eager" />
+                <img :src="posterUrl" :alt="t('{title} 分享海报', { title: item.title })" loading="eager" />
               </div>
               <div class="poster-actions">
                 <a class="btn btn-primary btn-sm" :href="posterUrl" :download="`solune-${item.title}-poster.jpg`">
-                  <Download :size="15" /> 下载海报
+                  <Download :size="15" /> {{ t('下载海报') }}
                 </a>
-                <button class="btn btn-ghost btn-sm" type="button" @click="posterOpen = false">关闭</button>
+                <button class="btn btn-ghost btn-sm" type="button" @click="posterOpen = false">{{ t('关闭') }}</button>
               </div>
             </div>
           </div>
@@ -1314,6 +1397,16 @@ function goBack() {
     inset 0 0 0 2px rgba(255, 255, 255, 0.25),
     0 12px 26px -12px rgba(0, 0, 0, 0.7);
 }
+.cast-avatar--photo {
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.08);
+}
+.detail__tagline {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: var(--sol-gold-soft);
+  letter-spacing: 0.01em;
+}
 .cast-card strong {
   max-width: 100%;
   font-size: 13px;
@@ -1589,9 +1682,51 @@ function goBack() {
   border-radius: 16px;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.04);
-  max-height: 58vh;
+  max-height: 52vh;
   display: flex;
   justify-content: center;
+}
+.poster-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.poster-template {
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--sol-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--sol-text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.poster-template.active {
+  color: #1b1408;
+  border-color: transparent;
+  background: var(--sol-gold);
+  font-weight: 700;
+}
+.poster-accents {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 9px;
+}
+.poster-accent {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--sol-text-2);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.poster-accent.active {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px rgba(246, 182, 75, 0.35);
 }
 .poster-preview img {
   max-height: 58vh;

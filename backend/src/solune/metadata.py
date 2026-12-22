@@ -211,7 +211,7 @@ class MetadataService:
         paths: list[str] = []
         dirs: list[str] = []
         for file in files:
-            abs_path = str(Path(file.root_path).expanduser() / file.rel_path)
+            abs_path = str(await self.ctx.storages.path_for(session, file))
             paths.append(abs_path)
             directory = str(Path(abs_path).parent)
             if directory not in dirs:
@@ -367,6 +367,8 @@ class MetadataService:
                     continue
                 extra[key] = value
             item.extra = extra
+        if result.age_rating is not None and editable("age_rating") and not item.age_rating:
+            item.age_rating = int(result.age_rating)
 
         await self._apply_artwork(session, item, result, force=force)
         if result.cast:
@@ -377,6 +379,15 @@ class MetadataService:
             )
         if result.episodes:
             await self._apply_episodes(session, item, result.episodes)
+        if result.seasons:
+            await self._apply_seasons(session, item, result.seasons)
+        ext_ids = (result.extra or {}).get("external_ids")
+        if isinstance(ext_ids, dict):
+            for provider, external_id in ext_ids.items():
+                if external_id:
+                    await self._upsert_external_id(
+                        session, item.id, str(provider), str(external_id), result.title
+                    )
 
         item.status = "ready"
         item.updated_at = utcnow()
@@ -483,15 +494,77 @@ class MetadataService:
                 person = Person(name=name)
                 session.add(person)
                 await session.flush()
+            avatar_url = (member.get("avatar") or "").strip()
+            if avatar_url and not person.avatar:
+                data = await self._download_image(avatar_url)
+                if data:
+                    with contextlib.suppress(Exception):
+                        person.avatar = await asyncio.to_thread(self.ctx.images.import_bytes, data)
+            current_role = (member.get("role") or "actor").strip() or "actor"
             session.add(
                 MediaCredit(
                     item_id=item.id,
                     person_id=person.id,
-                    role=(member.get("role") or "actor").strip() or "actor",
+                    role=current_role,
                     character_=(member.get("character") or "").strip()[:255],
                     sort_order=index,
                 )
             )
+
+    async def _apply_seasons(
+        self, session: AsyncSession, series: MediaItem, seasons: list[dict[str, Any]]
+    ) -> None:
+        rows = (
+            (
+                await session.execute(
+                    select(MediaItem).where(
+                        MediaItem.parent_id == series.id,
+                        MediaItem.kind.like("%.season"),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        by_number = {int(row.season_number or 0): row for row in rows}
+        for info in seasons:
+            try:
+                number = int(info.get("season_number") or info.get("seasonNumber") or 0)
+            except (TypeError, ValueError):
+                continue
+            target = by_number.get(number)
+            if target is None:
+                continue
+            locked = set(target.locked or [])
+            changed = False
+            overview = str(info.get("overview") or "").strip()
+            if overview and "overview" not in locked:
+                target.overview = overview
+                changed = True
+            air_date = str(info.get("air_date") or info.get("airDate") or "").strip()
+            if air_date and "premiere_date" not in locked and "air_date" not in locked:
+                target.air_date = air_date
+                target.premiere_date = air_date
+                if not target.year and air_date[:4].isdigit():
+                    target.year = int(air_date[:4])
+                changed = True
+            for field, key in (("poster", "poster_url"), ("backdrop", "backdrop_url")):
+                url = str(info.get(key) or "").strip()
+                if not url or field in locked or getattr(target, field):
+                    continue
+                data = await self._download_image(url)
+                if data:
+                    with contextlib.suppress(Exception):
+                        setattr(
+                            target,
+                            field,
+                            await asyncio.to_thread(self.ctx.images.import_bytes, data),
+                        )
+                        changed = True
+            if changed:
+                target.updated_at = utcnow()
+                await session.flush()
+                await self.ctx.search.index_item(session, target)
 
     async def _apply_episodes(
         self, session: AsyncSession, series: MediaItem, episodes: list[EpisodeInfo]

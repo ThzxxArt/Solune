@@ -2,6 +2,7 @@
 import { markRaw, reactive, type Component } from 'vue'
 import * as Vue from 'vue'
 import { api } from './api'
+import { withBase } from './runtime'
 import type { PluginUiManifest } from './types'
 
 export interface SlotEntry {
@@ -46,12 +47,12 @@ export async function loadUiPlugins(force = false): Promise<void> {
           if (document.querySelector(`link[data-solune-plugin="${plugin.id}"]`)) continue
           const link = document.createElement('link')
           link.rel = 'stylesheet'
-          link.href = href
+          link.href = withBase(href)
           link.dataset.solunePlugin = plugin.id
           document.head.appendChild(link)
         }
         try {
-          const mod: any = await import(/* @vite-ignore */ plugin.entry)
+          const mod: any = await import(/* @vite-ignore */ withBase(plugin.entry))
           const activate = mod?.default?.activate
           if (typeof activate !== 'function') continue
           activate({

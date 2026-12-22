@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { Film, ListVideo, Plus, Trash2, Upload, X } from 'lucide-vue-next'
 import MediaImage from '@/components/MediaImage.vue'
 import { api, errorMessage } from '@/lib/api'
+import { t } from '@/lib/i18n'
 import type { Collection } from '@/lib/types'
 import { gradientFor } from '@/lib/media'
 import { useUiStore } from '@/stores/ui'
@@ -39,7 +40,7 @@ onMounted(load)
 async function create() {
   const name = newName.value.trim()
   if (!name) {
-    ui.toast('请填写片单名称', 'info')
+    ui.toast(t('请填写片单名称'), 'info')
     return
   }
   saving.value = true
@@ -52,7 +53,7 @@ async function create() {
     newName.value = ''
     newDesc.value = ''
     creating.value = false
-    ui.toast('片单已创建', 'success')
+    ui.toast(t('片单已创建'), 'success')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -61,11 +62,11 @@ async function create() {
 }
 
 async function remove(collection: Collection) {
-  if (!window.confirm(`确定删除片单「${collection.name}」吗？（不会删除作品本身）`)) return
+  if (!window.confirm(t('确定删除片单「{name}」吗？（不会删除作品本身）', { name: collection.name }))) return
   try {
     await api(`/me/collections/${collection.id}`, { method: 'DELETE' })
     items.value = items.value.filter((entry) => entry.id !== collection.id)
-    ui.toast('片单已删除', 'success')
+    ui.toast(t('片单已删除'), 'success')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   }
@@ -91,7 +92,7 @@ async function onImportFile(event: Event) {
     try {
       payload = JSON.parse(await file.text())
     } catch {
-      ui.toast('无法解析片单文件，请选择由拾光导出的 JSON', 'error')
+      ui.toast(t('无法解析片单文件，请选择由拾光导出的 JSON'), 'error')
       return
     }
     const res = await api<{ collection: Collection; matched: number; itemsTotal: number }>('/me/collections/import', {
@@ -99,7 +100,15 @@ async function onImportFile(event: Event) {
       body: { name: payload.name || file.name.replace(/\.json$/i, ''), description: payload.description || '', items: payload.items || [] },
     })
     items.value = [res.collection, ...items.value]
-    ui.toast(`已导入片单「${res.collection.name}」，匹配 ${res.matched}/${res.itemsTotal} 部作品`, 'success', 2600)
+    ui.toast(
+      t('已导入片单「{name}」，匹配 {matched}/{total} 部作品', {
+        name: res.collection.name,
+        matched: res.matched,
+        total: res.itemsTotal,
+      }),
+      'success',
+      2600,
+    )
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -112,19 +121,19 @@ async function onImportFile(event: Event) {
   <div class="container collections">
     <header class="page-head">
       <div>
-        <p class="page-head__eyebrow"><ListVideo :size="14" /> 我的片单</p>
-        <h1>把喜欢的作品，<span class="text-gradient">收进自己的片单</span></h1>
-        <p class="page-head__desc">按主题、心情或片单场合整理电影、剧集、综艺、音乐与相册；在任意详情页点击「加入片单」即可收藏进来。</p>
+        <p class="page-head__eyebrow"><ListVideo :size="14" /> {{ t('我的片单') }}</p>
+        <h1>{{ t('把喜欢的作品，') }}<span class="text-gradient">{{ t('收进自己的片单') }}</span></h1>
+        <p class="page-head__desc">{{ t('按主题、心情或片单场合整理电影、剧集、综艺、音乐与相册；在任意详情页点击「加入片单」即可收藏进来。') }}</p>
       </div>
       <div class="page-head__actions">
-        <input ref="importInput" type="file" accept="application/json,.json" class="import-input" aria-label="选择片单文件" @change="onImportFile" />
+        <input ref="importInput" type="file" accept="application/json,.json" class="import-input" :aria-label="t('选择片单文件')" @change="onImportFile" />
         <button class="btn btn-ghost" type="button" :disabled="importing" @click="pickImportFile">
-          <Upload :size="16" /> {{ importing ? '导入中…' : '导入片单' }}
+          <Upload :size="16" /> {{ importing ? t('导入中…') : t('导入片单') }}
         </button>
         <button class="btn btn-primary" type="button" @click="creating = !creating">
           <X v-if="creating" :size="17" />
           <Plus v-else :size="17" />
-          {{ creating ? '取消' : '新建片单' }}
+          {{ creating ? t('取消') : t('新建片单') }}
         </button>
       </div>
     </header>
@@ -133,16 +142,16 @@ async function onImportFile(event: Event) {
       <form v-if="creating" class="create-card glass" @submit.prevent="create">
         <div class="create-card__fields">
           <label class="field-input">
-            <span>片单名称</span>
-            <input v-model="newName" type="text" maxlength="120" placeholder="例如：周末重温、华语悬疑、治愈系动画" autofocus />
+            <span>{{ t('片单名称') }}</span>
+            <input v-model="newName" type="text" maxlength="120" :placeholder="t('例如：周末重温、华语悬疑、治愈系动画')" autofocus />
           </label>
           <label class="field-input">
-            <span>一句话描述（可选）</span>
-            <input v-model="newDesc" type="text" maxlength="200" placeholder="这个片单收录些什么？" />
+            <span>{{ t('一句话描述（可选）') }}</span>
+            <input v-model="newDesc" type="text" maxlength="200" :placeholder="t('这个片单收录些什么？')" />
           </label>
         </div>
         <button class="btn btn-primary" type="submit" :disabled="saving">
-          <Plus :size="16" /> 创建片单
+          <Plus :size="16" /> {{ t('创建片单') }}
         </button>
       </form>
     </transition>
@@ -152,16 +161,16 @@ async function onImportFile(event: Event) {
     </div>
 
     <div v-else-if="error" class="collections-empty glass">
-      <h3>加载失败</h3>
+      <h3>{{ t('加载失败') }}</h3>
       <p>{{ error }}</p>
-      <button class="btn btn-primary btn-sm" type="button" @click="load">重试</button>
+      <button class="btn btn-primary btn-sm" type="button" @click="load">{{ t('重试') }}</button>
     </div>
 
     <div v-else-if="!items.length" class="collections-empty glass">
       <span class="collections-empty__icon"><ListVideo :size="28" /></span>
-      <h3>还没有片单</h3>
-      <p>创建一个片单，然后在任意作品详情页点击「加入片单」把作品放进来。</p>
-      <button class="btn btn-primary btn-sm" type="button" @click="creating = true"><Plus :size="15" /> 创建第一个片单</button>
+      <h3>{{ t('还没有片单') }}</h3>
+      <p>{{ t('创建一个片单，然后在任意作品详情页点击「加入片单」把作品放进来。') }}</p>
+      <button class="btn btn-primary btn-sm" type="button" @click="creating = true"><Plus :size="15" /> {{ t('创建第一个片单') }}</button>
     </div>
 
     <div v-else class="collection-grid">
@@ -170,15 +179,15 @@ async function onImportFile(event: Event) {
           <MediaImage v-if="collection.cover" :source="collection.cover" size="md" :title="collection.name" alt="" />
           <span v-else class="collection-card__glyph">{{ collection.name.slice(0, 2) }}</span>
           <span class="collection-card__shade"></span>
-          <span class="collection-card__count">{{ collection.itemCount }} 部</span>
-          <span v-if="collection.role === 'editor'" class="collection-card__badge">协作</span>
-          <span v-else-if="collection.shared" class="collection-card__badge">已分享</span>
+          <span class="collection-card__count">{{ t('{count} 部', { count: collection.itemCount }) }}</span>
+          <span v-if="collection.role === 'editor'" class="collection-card__badge">{{ t('协作') }}</span>
+          <span v-else-if="collection.shared" class="collection-card__badge">{{ t('已分享') }}</span>
         </div>
         <div class="collection-card__body">
           <strong class="clamp-1">{{ collection.name }}</strong>
-          <p class="clamp-1">{{ collection.description || '还没有写描述' }}</p>
+          <p class="clamp-1">{{ collection.description || t('还没有写描述') }}</p>
         </div>
-        <button class="collection-card__delete" type="button" title="删除片单" aria-label="删除片单" @click.stop="remove(collection)">
+        <button class="collection-card__delete" type="button" :title="t('删除片单')" :aria-label="t('删除片单')" @click.stop="remove(collection)">
           <Trash2 :size="15" />
         </button>
       </article>

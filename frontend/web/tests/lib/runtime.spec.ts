@@ -1,0 +1,36 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+describe('runtime base path helpers', () => {
+  afterEach(() => {
+    delete window.__SOLUNE_CONFIG__
+    vi.resetModules()
+  })
+
+  it('normalizes base paths and prefixes application URLs', async () => {
+    window.__SOLUNE_CONFIG__ = { basePath: '/solune/' }
+    vi.resetModules()
+    const runtime = await import('@/lib/runtime')
+    expect(runtime.BASE_PATH).toBe('/solune')
+    expect(runtime.ADMIN_PATH).toBe('/solune/admin/')
+    expect(runtime.withBase('/api/v1')).toBe('/solune/api/v1')
+    expect(runtime.withBase('play/1')).toBe('/solune/play/1')
+    expect(runtime.withBase('https://example.test/x')).toBe('https://example.test/x')
+    expect(runtime.withBase('//cdn.example.test/x')).toBe('//cdn.example.test/x')
+    expect(runtime.withBase('data:image/png;base64,abc')).toBe('data:image/png;base64,abc')
+    expect(runtime.withBase('#hash')).toBe('#hash')
+    expect(runtime.withBase('')).toBe('')
+
+    const apiModule = await import('@/lib/api')
+    expect(apiModule.API_BASE).toBe('/solune/api/v1')
+  })
+
+  it('supports sub-path root and missing config', async () => {
+    expect((await import('@/lib/runtime')).normalizeBasePath('')).toBe('')
+    const runtime = await import('@/lib/runtime')
+    expect(runtime.normalizeBasePath('/')).toBe('')
+    expect(runtime.normalizeBasePath('media')).toBe('/media')
+    expect(runtime.normalizeBasePath('/media///')).toBe('/media')
+    expect(runtime.BASE_PATH).toBe('')
+    expect(runtime.withBase('/api/v1')).toBe('/api/v1')
+  })
+})

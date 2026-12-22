@@ -54,6 +54,7 @@ export interface CastMember {
   name: string
   role: string
   character: string
+  avatar?: string | null
 }
 
 export interface Item {
@@ -141,6 +142,8 @@ export interface SubtitleInfo {
   codec: string
   title: string
   format: string
+  ass?: boolean
+  assUrl?: string
   default: boolean
   url: string
 }
@@ -241,6 +244,8 @@ export interface SkipMarks {
   intro: SkipMark | null
   outro: SkipMark | null
   suggested?: { intro: SkipMarkSuggestion | null; outro: SkipMarkSuggestion | null }
+  auto?: { intro: SkipMarkSuggestion | null; outro: SkipMarkSuggestion | null }
+  detection?: { intro?: SkipMarkSuggestion | null; outro?: SkipMarkSuggestion | null; episodes?: number; notes?: string[] }
 }
 
 export interface CollectionCollaborator {

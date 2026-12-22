@@ -19,6 +19,8 @@ import {
 } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
+import { t } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 import { formatDuration, formatDurationLong, gradientFor, itemSubtitle, topKind } from '@/lib/media'
 import type { Item, Paged, Progress, SubscriptionEntry } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
@@ -53,7 +55,7 @@ const editing = ref(false)
 const nameDraft = ref('')
 const saving = ref(false)
 
-const initial = computed(() => (auth.user?.displayName || auth.user?.username || '拾').slice(0, 1))
+const initial = computed(() => (auth.user?.displayName || auth.user?.username || t('拾')).slice(0, 1))
 const avatarBg = computed(() => gradientFor(auth.user?.username || 'solune'))
 
 async function load() {
@@ -106,7 +108,7 @@ async function saveName() {
   try {
     await auth.updateProfile({ displayName: value })
     editing.value = false
-    ui.toast('昵称已更新', 'success')
+    ui.toast(t('昵称已更新'), 'success')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -121,7 +123,7 @@ async function unsubscribe(seriesId: string) {
     await api(`/me/subscriptions/${seriesId}`, { method: 'DELETE' })
     subscriptions.value = subscriptions.value.filter((entry) => entry.seriesId !== seriesId)
     subscriptionsTotal.value = Math.max(0, subscriptionsTotal.value - 1)
-    ui.toast('已取消追更', 'info', 1600)
+    ui.toast(t('已取消追更'), 'info', 1600)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -146,51 +148,51 @@ async function logout() {
         <template v-if="!editing">
           <div class="profile__name">
             <h1>{{ auth.user?.displayName || auth.user?.username }}</h1>
-            <button class="profile__edit" type="button" title="修改昵称" aria-label="修改昵称" @click="startEdit">
+            <button class="profile__edit" type="button" :title="t('修改昵称')" :aria-label="t('修改昵称')" @click="startEdit">
               <UserPen :size="15" />
             </button>
           </div>
         </template>
         <form v-else class="profile__form" @submit.prevent="saveName">
-          <input v-model="nameDraft" type="text" maxlength="64" placeholder="新的昵称" autofocus />
-          <button class="btn btn-primary btn-sm" type="submit" :disabled="saving">保存</button>
-          <button class="btn btn-ghost btn-sm" type="button" @click="editing = false">取消</button>
+          <input v-model="nameDraft" type="text" maxlength="64" :placeholder="t('新的昵称')" autofocus />
+          <button class="btn btn-primary btn-sm" type="submit" :disabled="saving">{{ t('保存') }}</button>
+          <button class="btn btn-ghost btn-sm" type="button" @click="editing = false">{{ t('取消') }}</button>
         </form>
         <p class="profile__handle">
           @{{ auth.user?.username }}
           <span class="profile__role" :class="{ admin: auth.isAdmin }">
             <ShieldCheck v-if="auth.isAdmin" :size="12" />
-            {{ auth.isAdmin ? '管理员' : '成员' }}
+            {{ auth.isAdmin ? t('管理员') : t('成员') }}
           </span>
         </p>
-        <p class="profile__since">加入拾光于 {{ (auth.user?.createdAt || '').slice(0, 10) || '—' }}</p>
+        <p class="profile__since">{{ t('加入拾光于 {date}', { date: (auth.user?.createdAt || '').slice(0, 10) || '—' }) }}</p>
       </div>
       <div class="profile__stats">
-        <div><strong>{{ historyTotal }}</strong><span>观看记录</span></div>
-        <div><strong>{{ favoritesTotal }}</strong><span>收藏</span></div>
+        <div><strong>{{ historyTotal }}</strong><span>{{ t('观看记录') }}</span></div>
+        <div><strong>{{ favoritesTotal }}</strong><span>{{ t('收藏') }}</span></div>
       </div>
       <div class="profile__actions">
-        <router-link class="btn btn-ghost btn-sm" to="/collections"><ListVideo :size="15" /> 我的片单</router-link>
-        <router-link class="btn btn-ghost btn-sm" to="/settings"><SlidersHorizontal :size="15" /> 设置</router-link>
-        <a v-if="auth.isAdmin" class="btn btn-ghost btn-sm" href="/admin/"><Settings2 :size="15" /> 管理后台</a>
-        <button class="btn btn-ghost btn-sm" type="button" @click="logout"><LogOut :size="15" /> 退出登录</button>
+        <router-link class="btn btn-ghost btn-sm" to="/collections"><ListVideo :size="15" /> {{ t('我的片单') }}</router-link>
+        <router-link class="btn btn-ghost btn-sm" to="/settings"><SlidersHorizontal :size="15" /> {{ t('设置') }}</router-link>
+        <a v-if="auth.isAdmin" class="btn btn-ghost btn-sm" :href="withBase('/admin/')"><Settings2 :size="15" /> {{ t('管理后台') }}</a>
+        <button class="btn btn-ghost btn-sm" type="button" @click="logout"><LogOut :size="15" /> {{ t('退出登录') }}</button>
       </div>
     </section>
 
     <div class="tabs">
       <button class="tab-btn" :class="{ active: tab === 'history' }" type="button" @click="tab = 'history'">
         <History :size="17" />
-        播放历史
+        {{ t('播放历史') }}
         <small>{{ historyTotal }}</small>
       </button>
       <button class="tab-btn" :class="{ active: tab === 'favorites' }" type="button" @click="tab = 'favorites'">
         <Heart :size="17" />
-        我的收藏
+        {{ t('我的收藏') }}
         <small>{{ favoritesTotal }}</small>
       </button>
       <button class="tab-btn" :class="{ active: tab === 'subscriptions' }" type="button" @click="tab = 'subscriptions'">
         <Bell :size="17" />
-        我的追更
+        {{ t('我的追更') }}
         <small>{{ subscriptionsTotal }}</small>
       </button>
     </div>
@@ -200,18 +202,18 @@ async function logout() {
     </div>
 
     <div v-else-if="error" class="me__empty glass">
-      <h3>加载失败</h3>
+      <h3>{{ t('加载失败') }}</h3>
       <p>{{ error }}</p>
-      <button class="btn btn-primary btn-sm" type="button" @click="load">重试</button>
+      <button class="btn btn-primary btn-sm" type="button" @click="load">{{ t('重试') }}</button>
     </div>
 
     <!-- History -->
     <template v-else-if="tab === 'history'">
       <div v-if="!history.length" class="me__empty glass">
         <span class="me__empty-icon"><Clock3 :size="26" /></span>
-        <h3>还没有观看记录</h3>
-        <p>去首页挑一部喜欢的作品，拾光会帮你记住看到哪里。</p>
-        <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> 去首页看看</router-link>
+        <h3>{{ t('还没有观看记录') }}</h3>
+        <p>{{ t('去首页挑一部喜欢的作品，拾光会帮你记住看到哪里。') }}</p>
+        <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> {{ t('去首页看看') }}</router-link>
       </div>
       <div v-else class="history-list">
         <router-link v-for="entry in history" :key="entry.item.id" :to="`/play/${entry.item.id}`" class="h-card glass">
@@ -225,9 +227,9 @@ async function logout() {
             <h3 class="clamp-1">{{ historyTitle(entry) }}</h3>
             <p class="clamp-1">{{ historyLine(entry) }}</p>
             <div class="h-card__meta">
-              <span><Clock3 :size="13" /> 看到 {{ formatDuration(entry.progress.positionMs) }} / {{ formatDuration(entry.progress.durationMs) }}</span>
-              <span v-if="entry.progress.finished" class="done">已看完</span>
-              <span v-else>剩余 {{ formatDurationLong(Math.max(0, entry.progress.durationMs - entry.progress.positionMs)) }}</span>
+              <span><Clock3 :size="13" /> {{ t('看到 {position} / {total}', { position: formatDuration(entry.progress.positionMs), total: formatDuration(entry.progress.durationMs) }) }}</span>
+              <span v-if="entry.progress.finished" class="done">{{ t('已看完') }}</span>
+              <span v-else>{{ t('剩余 {time}', { time: formatDurationLong(Math.max(0, entry.progress.durationMs - entry.progress.positionMs)) }) }}</span>
             </div>
           </div>
           <ChevronRight :size="18" class="h-card__arrow" />
@@ -239,9 +241,9 @@ async function logout() {
     <template v-else-if="tab === 'favorites'">
       <div v-if="!favorites.length" class="me__empty glass">
         <span class="me__empty-icon"><Heart :size="26" /></span>
-        <h3>收藏夹还是空的</h3>
-        <p>在作品详情页点击心形按钮，把喜欢的电影、剧集与音乐收进来。</p>
-        <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> 去发现作品</router-link>
+        <h3>{{ t('收藏夹还是空的') }}</h3>
+        <p>{{ t('在作品详情页点击心形按钮，把喜欢的电影、剧集与音乐收进来。') }}</p>
+        <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> {{ t('去发现作品') }}</router-link>
       </div>
       <div v-else class="fav-grid">
         <PosterCard
@@ -258,9 +260,9 @@ async function logout() {
     <template v-else>
       <div v-if="!subscriptions.length" class="me__empty glass">
         <span class="me__empty-icon"><BellRing :size="26" /></span>
-        <h3>还没有追更任何剧集</h3>
-        <p>在剧集详情页点击铃铛按钮追更，新剧集入库时会通过通知渠道提醒你。</p>
-        <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> 去发现剧集</router-link>
+        <h3>{{ t('还没有追更任何剧集') }}</h3>
+        <p>{{ t('在剧集详情页点击铃铛按钮追更，新剧集入库时会通过通知渠道提醒你。') }}</p>
+        <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> {{ t('去发现剧集') }}</router-link>
       </div>
       <div v-else class="sub-list">
         <article v-for="entry in subscriptions" :key="entry.seriesId" class="sub-card glass">
@@ -268,11 +270,11 @@ async function logout() {
             <span class="sub-card__thumb" :style="{ background: gradientFor(entry.series.title) }">{{ entry.series.title.slice(0, 2) }}</span>
             <div class="sub-card__text">
               <strong class="clamp-1">{{ entry.series.title }}</strong>
-              <small>{{ entry.series.year || '年份未知' }} · {{ entry.series.genres?.slice(0, 3).join(' / ') || '剧集' }}</small>
+              <small>{{ entry.series.year || t('年份未知') }} · {{ entry.series.genres?.slice(0, 3).join(' / ') || t('剧集') }}</small>
             </div>
           </router-link>
           <button class="btn btn-ghost btn-sm" type="button" :disabled="subscriptionBusy === entry.seriesId" @click="unsubscribe(entry.seriesId)">
-            <Bell :size="14" /> 取消追更
+            <Bell :size="14" /> {{ t('取消追更') }}
           </button>
         </article>
       </div>

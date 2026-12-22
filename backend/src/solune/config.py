@@ -6,7 +6,7 @@ import contextlib
 import secrets
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,6 +24,20 @@ class Settings(BaseSettings):
     web_dist: Path | None = None
     admin_dist: Path | None = None
     base_path: str = ""
+
+    @field_validator("base_path")
+    @classmethod
+    def _normalize_base_path(cls, value: str) -> str:
+        """Normalise a deployment prefix such as ``solune`` / ``/solune/`` to ``/solune``."""
+
+        text = (value or "").strip()
+        if not text or text == "/":
+            return ""
+        if not text.startswith("/"):
+            text = "/" + text
+        text = text.rstrip("/")
+        return "" if text == "/" else text
+
     # Plugin marketplace: signed index sources, optional mirrors and the trusted Ed25519 public key (base64 / hex).
     market_urls: list[str] = Field(default_factory=list)
     market_mirrors: list[str] = Field(default_factory=list)
@@ -37,7 +51,8 @@ class Settings(BaseSettings):
     allow_registration: bool = False
     ffmpeg: str = "ffmpeg"
     ffprobe: str = "ffprobe"
-    hwaccel: str = "auto"  # auto | none | nvenc | qsv | amf | videotoolbox
+    hwaccel: str = "auto"  # auto | none | nvenc | qsv | amf | vaapi | videotoolbox
+    hwaccel_device: str = "/dev/dri/renderD128"
     transcode_idle_seconds: int = 60
     transcode_max_concurrent: int = 2
     image_cache_mb: int = 1024

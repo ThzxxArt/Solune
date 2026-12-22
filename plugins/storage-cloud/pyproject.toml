@@ -1,0 +1,17 @@
+[project]
+name = "solune-plugin-storage-cloud"
+version = "0.1.0"
+description = "Cloud drive storage backend for Solune (Aliyun Drive / 115 / Quark, user-owned accounts)"
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = ["solune-plugin-sdk", "httpx>=0.28"]
+
+[project.entry-points."solune.plugins"]
+storage-cloud = "solune_storage_cloud:plugin"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solune_storage_cloud"]

@@ -25,6 +25,9 @@ import {
   Zap,
 } from 'lucide-vue-next'
 import { api, errorMessage } from '@/lib/api'
+import { t } from '@/lib/i18n'
+import { canUseAss, createAssRenderer, type AssRendererHandle } from '@/lib/ass'
+import { BASE_PATH } from '@/lib/runtime'
 import { detectCapabilities } from '@/lib/capabilities'
 import {
   DanmakuRenderer,
@@ -34,7 +37,7 @@ import {
   type DanmakuSettings,
 } from '@/lib/danmaku'
 import { formatDuration, topKind } from '@/lib/media'
-import type { Item, PartySync, PlaybackDecision, SkipMark, SkipMarks } from '@/lib/types'
+import type { Item, PartySync, PlaybackDecision, SkipMark, SkipMarkSuggestion, SkipMarks } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
 import { usePartyStore } from '@/stores/party'
@@ -57,6 +60,7 @@ const showSubs = ref(false)
 const showSkip = ref(false)
 const showParty = ref(false)
 const activeSub = ref('off')
+const assActive = ref(false)
 const controlsVisible = ref(true)
 const playbackTime = ref(0)
 const playbackDuration = ref(0)
@@ -69,6 +73,7 @@ const partyBusy = ref(false)
 const marks = ref<SkipMarks | null>(null)
 const marksTargetId = ref('')
 const marksBusy = ref(false)
+const marksDetecting = ref(false)
 const activeSkip = ref<'intro' | 'outro' | null>(null)
 const skipDismissed = ref({ intro: false, outro: false })
 const pendingIntroStart = ref<number | null>(null)
@@ -113,6 +118,8 @@ const brightness = ref(1)
 
 let art: InstanceType<typeof Artplayer> | null = null
 let hls: Hls | null = null
+let assHandle: AssRendererHandle | null = null
+let assToken = 0
 let progressTimer: number | undefined
 let hideTimer: number | undefined
 let hudTimer: number | undefined
@@ -144,9 +151,9 @@ const titleText = computed(() => {
 })
 const modeLabel = computed(() => {
   const mode = decision.value?.mode
-  if (mode === 'direct') return '直链播放'
-  if (mode === 'remux') return '重封装播放'
-  if (mode === 'transcode') return '实时转码'
+  if (mode === 'direct') return t('直链播放')
+  if (mode === 'remux') return t('重封装播放')
+  if (mode === 'transcode') return t('实时转码')
   return ''
 })
 const durationForDisplay = computed(() => {
@@ -157,7 +164,7 @@ const autoplayNext = computed(() => auth.user?.preferences?.autoplayNext !== fal
 const inviteLink = computed(() => {
   const current = decision.value
   if (!current || !party.roomId) return ''
-  return `${window.location.origin}/play/${current.itemId}?party=${party.roomId}`
+  return `${window.location.origin}${BASE_PATH}/play/${current.itemId}?party=${party.roomId}`
 })
 const brightnessStyle = computed(() => ({ opacity: Math.max(0, (1 - brightness.value) * 0.72) }))
 const partyMessages = computed(() => party.chats)
@@ -209,7 +216,16 @@ function detachVideoListeners() {
   attachedVideo = null
 }
 
+function destroyAss() {
+  assToken += 1
+  const handle = assHandle
+  assHandle = null
+  assActive.value = false
+  if (handle) void handle.destroy()
+}
+
 function destroyPlayer() {
+  destroyAss()
   if (progressTimer) {
     window.clearInterval(progressTimer)
     progressTimer = undefined
@@ -242,15 +258,7 @@ function destroyPlayer() {
 /* Subtitles                                                                 */
 /* ------------------------------------------------------------------------- */
 
-function applySubtitle(id: string) {
-  activeSub.value = id
-  const player = art
-  if (!player) return
-  const video = player.video
-  video.querySelectorAll('track[data-solune]').forEach((node) => node.remove())
-  if (id === 'off' || !decision.value) return
-  const sub = decision.value.subtitles.find((s) => s.id === id)
-  if (!sub) return
+function attachVttTrack(video: HTMLVideoElement, sub: { title: string; language?: string; url: string }) {
   const track = document.createElement('track')
   track.kind = 'subtitles'
   track.label = sub.title
@@ -264,6 +272,38 @@ function applySubtitle(id: string) {
   } catch {
     /* ignore */
   }
+}
+
+function applySubtitle(id: string) {
+  destroyAss()
+  activeSub.value = id
+  const player = art
+  if (!player) return
+  const video = player.video
+  video.querySelectorAll('track[data-solune]').forEach((node) => node.remove())
+  if (id === 'off' || !decision.value) return
+  const sub = decision.value.subtitles.find((s) => s.id === id)
+  if (!sub) return
+  if (sub.ass && sub.assUrl && canUseAss()) {
+    const token = assToken
+    assActive.value = true
+    void createAssRenderer(video, { subUrl: sub.assUrl })
+      .then((handle) => {
+        if (token !== assToken || activeSub.value !== id) {
+          void handle.destroy()
+          return
+        }
+        assHandle = handle
+      })
+      .catch(() => {
+        if (token !== assToken) return
+        assActive.value = false
+        attachVttTrack(video, sub)
+        ui.toast(t('ASS 特效字幕加载失败，已回退为标准字幕'), 'info', 2200)
+      })
+    return
+  }
+  attachVttTrack(video, sub)
 }
 
 /* ------------------------------------------------------------------------- */
@@ -337,7 +377,7 @@ async function toggleParty() {
     party.setSyncHandler(applyPartySync)
     const roomId = await party.create(d.itemId, auth.user?.id || '')
     showParty.value = true
-    ui.toast(`放映厅 ${roomId} 已创建，把链接发给朋友一起看吧`, 'success', 3200)
+    ui.toast(t('放映厅 {roomId} 已创建，把链接发给朋友一起看吧', { roomId }), 'success', 3200)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -350,7 +390,7 @@ function leaveParty(showToast = false) {
   party.leave()
   showParty.value = false
   chatDraft.value = ''
-  if (showToast && wasActive) ui.toast('已离开放映厅', 'info', 1600)
+  if (showToast && wasActive) ui.toast(t('已离开放映厅'), 'info', 1600)
 }
 
 async function setupPartyForItem(itemId: string) {
@@ -360,11 +400,11 @@ async function setupPartyForItem(itemId: string) {
   if (!code || !auth.user) return
   const ok = await party.join(code, auth.user.id)
   if (!ok) {
-    ui.toast(party.lastError || '无法加入放映厅', 'error')
+    ui.toast(party.lastError || t('无法加入放映厅'), 'error')
     return
   }
   showParty.value = true
-  ui.toast('已加入放映厅，播放节奏将跟随房主', 'info', 2600)
+  ui.toast(t('已加入放映厅，播放节奏将跟随房主'), 'info', 2600)
   if (party.itemId && party.itemId !== itemId) {
     await router.replace(`/play/${party.itemId}?party=${party.roomId}`)
   }
@@ -378,9 +418,9 @@ async function copyInvite() {
     copyState.value = true
     if (copyTimer) window.clearTimeout(copyTimer)
     copyTimer = window.setTimeout(() => (copyState.value = false), 1800)
-    ui.toast('邀请链接已复制', 'success', 1600)
+    ui.toast(t('邀请链接已复制'), 'success', 1600)
   } catch {
-    ui.toast('复制失败，请手动复制链接', 'error')
+    ui.toast(t('复制失败，请手动复制链接'), 'error')
   }
 }
 
@@ -451,13 +491,19 @@ function skipActive() {
   } catch {
     art.video.currentTime = mark.endMs / 1000
   }
-  ui.toast(target === 'intro' ? '已跳过片头' : '已跳过片尾', 'info', 1600)
+  ui.toast(target === 'intro' ? t('已跳过片头') : t('已跳过片尾'), 'info', 1600)
 }
 
 function adoptSuggestion(kindName: 'intro' | 'outro') {
   const suggestion = marks.value?.suggested?.[kindName]
   if (!suggestion) return
   void saveMark(kindName, suggestion.startMs, suggestion.endMs)
+}
+
+function suggestionText(suggestion: SkipMarkSuggestion): string {
+  const source = suggestion.source === 'auto' ? t('自动探测') : t('同好推荐')
+  const unit = suggestion.source === 'auto' ? t('集') : t('人')
+  return `${source} ${formatDuration(suggestion.startMs)} – ${formatDuration(suggestion.endMs)} · ${suggestion.count} ${unit}`
 }
 
 /* ------------------------------------------------------------------------- */
@@ -540,7 +586,7 @@ async function castTo(device: any) {
         mime: current.mode === 'direct' ? 'video/mp4' : 'application/vnd.apple.mpegurl',
       },
     })
-    ui.toast(`已投屏到「${device.name}」`, 'success', 2200)
+    ui.toast(t('已投屏到「{name}」', { name: device.name }), 'success', 2200)
     showCast.value = false
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -590,7 +636,7 @@ async function downloadOnlineSub(result: any) {
       external: true,
       language: sub.language || '',
       codec: sub.format || '',
-      title: sub.title || '在线字幕',
+      title: sub.title || t('在线字幕'),
       format: sub.format || 'vtt',
       default: false,
       url: sub.url,
@@ -598,7 +644,7 @@ async function downloadOnlineSub(result: any) {
     current.subtitles.push(track)
     applySubtitle(track.id)
     showSubs.value = false
-    ui.toast('字幕已下载并启用', 'success', 2000)
+    ui.toast(t('字幕已下载并启用'), 'success', 2000)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -608,7 +654,7 @@ async function downloadOnlineSub(result: any) {
 
 async function translateActiveSubtitle() {
   if (!activeSub.value || activeSub.value === 'off') {
-    ui.toast('请先选择一条字幕轨道', 'info')
+    ui.toast(t('请先选择一条字幕轨道'), 'info')
     return
   }
   const current = decision.value
@@ -631,14 +677,14 @@ async function translateActiveSubtitle() {
         external: true,
         language: translateLang.value,
         codec: 'vtt',
-        title: `AI 翻译 · ${translateLang.value}`,
+        title: t('AI 翻译 · {lang}', { lang: translateLang.value }),
         format: 'vtt',
         default: false,
         url,
       })
     }
     applySubtitle(id)
-    ui.toast(`AI 翻译完成（${res.provider}）`, 'success', 2200)
+    ui.toast(t('AI 翻译完成（{provider}）', { provider: res.provider }), 'success', 2200)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -649,7 +695,7 @@ async function translateActiveSubtitle() {
 async function saveMark(kindName: 'intro' | 'outro', startMs: number, endMs: number) {
   if (!marksTargetId.value) return
   if (endMs <= startMs) {
-    ui.toast('终点时间需要晚于起点时间', 'info')
+    ui.toast(t('终点时间需要晚于起点时间'), 'info')
     return
   }
   marksBusy.value = true
@@ -662,7 +708,7 @@ async function saveMark(kindName: 'intro' | 'outro', startMs: number, endMs: num
     if (kindName === 'intro') pendingIntroStart.value = null
     else pendingOutroStart.value = null
     skipDismissed.value[kindName] = false
-    ui.toast(kindName === 'intro' ? '片头标记已保存，对该剧所有剧集生效' : '片尾标记已保存，对该剧所有剧集生效', 'success', 2400)
+    ui.toast(kindName === 'intro' ? t('片头标记已保存，对该剧所有剧集生效') : t('片尾标记已保存，对该剧所有剧集生效'), 'success', 2400)
     showSkip.value = false
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -671,12 +717,42 @@ async function saveMark(kindName: 'intro' | 'outro', startMs: number, endMs: num
   }
 }
 
+async function detectMarks(refresh = false) {
+  const target = marksTargetId.value || String(route.params.itemId || '')
+  if (!target) return
+  marksDetecting.value = true
+  try {
+    const res = await api<SkipMarks>(
+      `/items/${target}/skip-marks/auto${refresh ? '?refresh=true' : ''}`,
+      { method: 'POST' },
+    )
+    marks.value = res
+    marksTargetId.value = res.targetId
+    const detection = res.detection
+    if (detection?.intro || detection?.outro) {
+      const parts = [
+        detection.intro ? t('片头') : '',
+        detection.outro ? t('片尾') : '',
+      ].filter(Boolean)
+      const episodes = detection.episodes ? t('（分析了 {count} 集）', { count: detection.episodes }) : ''
+      ui.toast(t('自动探测完成：{parts}{episodes}', { parts: parts.join(' / '), episodes }), 'success', 2400)
+      updateSkipWindow()
+    } else {
+      ui.toast(detection?.notes?.[0] || t('未检测到可用的片头片尾片段'), 'info', 2400)
+    }
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    marksDetecting.value = false
+  }
+}
+
 async function clearMark(kindName: 'intro' | 'outro') {
   if (!marksTargetId.value) return
   try {
     const res = await api<SkipMarks>(`/items/${marksTargetId.value}/skip-marks/${kindName}`, { method: 'DELETE' })
     marks.value = res
-    ui.toast(kindName === 'intro' ? '片头标记已清除' : '片尾标记已清除', 'success', 1800)
+    ui.toast(kindName === 'intro' ? t('片头标记已清除') : t('片尾标记已清除'), 'success', 1800)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   }
@@ -686,7 +762,7 @@ function recordMarkStart(kindName: 'intro' | 'outro') {
   const ms = Math.round(playbackTime.value * 1000)
   if (kindName === 'intro') pendingIntroStart.value = ms
   else pendingOutroStart.value = ms
-  ui.toast(`已记录${kindName === 'intro' ? '片头' : '片尾'}起点 ${formatDuration(ms)}，播放到终点后再点「记录终点并保存」`, 'info', 3000)
+  ui.toast(t('已记录{kind}起点 {time}，播放到终点后再点「记录终点并保存」', { kind: kindName === 'intro' ? t('片头') : t('片尾'), time: formatDuration(ms) }), 'info', 3000)
 }
 
 function recordMarkEnd(kindName: 'intro' | 'outro') {
@@ -694,7 +770,7 @@ function recordMarkEnd(kindName: 'intro' | 'outro') {
   const existing = marks.value?.[kindName]?.startMs ?? null
   const startMs = pending ?? existing
   if (startMs === null) {
-    ui.toast('请先播放到起点位置并点击「记录起点」', 'info')
+    ui.toast(t('请先播放到起点位置并点击「记录起点」'), 'info')
     return
   }
   void saveMark(kindName, startMs, Math.round(playbackTime.value * 1000))
@@ -741,7 +817,7 @@ function onTouchStart(event: TouchEvent) {
       state.rateBefore = art.playbackRate
       state.boosting = true
       art.playbackRate = 2
-      showHud('speed', '2× 倍速播放中', false)
+      showHud('speed', t('2× 倍速播放中'), false)
       try {
         navigator.vibrate?.(18)
       } catch {
@@ -778,20 +854,20 @@ function onTouchMove(event: TouchEvent) {
     const next = Math.max(0.25, Math.min(1, 1 - dy / (window.innerHeight * 0.55)))
     if (Math.abs(next - brightness.value) > 0.004) {
       setBrightness(next)
-      showHud('bright', `亮度 ${Math.round(brightness.value * 100)}%`, false)
+      showHud('bright', t('亮度 {percent}%', { percent: Math.round(brightness.value * 100) }), false)
     }
   } else if (state.mode === 'volume') {
     const next = Math.max(0, Math.min(1, state.startVolume - dy / (window.innerHeight * 0.55)))
     if (Math.abs(next - art.volume) > 0.004) {
       art.volume = next
-      showHud('volume', `音量 ${Math.round(next * 100)}%`, false)
+      showHud('volume', t('音量 {percent}%', { percent: Math.round(next * 100) }), false)
     }
   } else if (state.mode === 'seek') {
     const total = Number.isFinite(art.duration) && art.duration > 0 ? art.duration : (decision.value?.source.durationMs || 0) / 1000
     const delta = (dx / window.innerWidth) * 180
     state.seekTarget = Math.max(0, Math.min(total || Number.MAX_SAFE_INTEGER, state.startTime + delta))
     const diff = state.seekTarget - state.startTime
-    showHud('seek', `${diff >= 0 ? '快进' : '快退'} ${Math.abs(Math.round(diff))} 秒`, false)
+    showHud('seek', diff >= 0 ? t('快进 {seconds} 秒', { seconds: Math.abs(Math.round(diff)) }) : t('快退 {seconds} 秒', { seconds: Math.abs(Math.round(diff)) }), false)
   }
 }
 
@@ -875,7 +951,7 @@ function mountPlayer(d: PlaybackDecision) {
     const totalMs = d.source.durationMs || 0
     if (p && !p.finished && p.positionMs > 5000 && (!totalMs || p.positionMs < totalMs - 5000)) {
       player.currentTime = p.positionMs / 1000
-      ui.toast(`已从上次观看位置 ${formatDuration(p.positionMs)} 继续`, 'info', 2600)
+      ui.toast(t('已从上次观看位置 {time} 继续', { time: formatDuration(p.positionMs) }), 'info', 2600)
     }
     if (d.subtitles.length) applySubtitle(d.subtitles.find((s) => s.default)?.id || 'off')
     attachedVideo = player.video
@@ -901,7 +977,7 @@ function mountPlayer(d: PlaybackDecision) {
     finished = true
     void report(true)
     if (d.next && autoplayNext.value && !party.active) {
-      ui.toast(`即将播放下一集：${d.next.title}`, 'info', 1800)
+      ui.toast(t('即将播放下一集：{title}', { title: d.next.title }), 'info', 1800)
       window.setTimeout(() => {
         if (router.currentRoute.value.name === 'play') router.replace(`/play/${d.next!.id}`)
       }, 1200)
@@ -1046,20 +1122,20 @@ function playNext() {
     <!-- Loading -->
     <div v-if="loading" class="player-state">
       <span class="player-state__spinner"></span>
-      <h2>正在准备播放…</h2>
-      <p>探测客户端能力，并为这部作品选择最佳播放方式</p>
+      <h2>{{ t('正在准备播放…') }}</h2>
+      <p>{{ t('探测客户端能力，并为这部作品选择最佳播放方式') }}</p>
     </div>
 
     <!-- Error -->
     <div v-else-if="error" class="player-state">
       <span class="player-state__icon"><X :size="26" /></span>
-      <h2>无法播放</h2>
+      <h2>{{ t('无法播放') }}</h2>
       <p>{{ error }}</p>
       <div class="player-state__actions">
         <button class="btn btn-primary" type="button" @click="load(String(route.params.itemId), !!route.query.party)">
-          <RotateCcw :size="16" /> 重试
+          <RotateCcw :size="16" /> {{ t('重试') }}
         </button>
-        <button class="btn btn-ghost" type="button" @click="goBack"><ArrowLeft :size="16" /> 返回</button>
+        <button class="btn btn-ghost" type="button" @click="goBack"><ArrowLeft :size="16" /> {{ t('返回') }}</button>
       </div>
     </div>
 
@@ -1081,13 +1157,13 @@ function playNext() {
       <transition name="info">
         <button v-if="activeSkip" class="player-skip" type="button" @click="skipActive">
           <SkipForward :size="16" />
-          {{ activeSkip === 'intro' ? '跳过片头' : '跳过片尾' }}
+          {{ activeSkip === 'intro' ? t('跳过片头') : t('跳过片尾') }}
         </button>
       </transition>
 
       <!-- Top bar -->
       <header class="player-top" :class="{ visible: controlsVisible }">
-        <button class="player-round" type="button" aria-label="返回" @click="goBack"><ArrowLeft :size="20" /></button>
+        <button class="player-round" type="button" :aria-label="t('返回')" @click="goBack"><ArrowLeft :size="20" /></button>
         <div class="player-top__title">
           <strong class="clamp-1">{{ titleText }}</strong>
           <small v-if="decision">
@@ -1102,49 +1178,54 @@ function playNext() {
           <button class="player-pill" :class="{ on: party.active }" type="button" :disabled="partyBusy" @click="toggleParty">
             <Loader2 v-if="partyBusy" :size="16" class="spin" />
             <Users v-else :size="16" />
-            <span class="hide-xs">{{ party.active ? `放映厅 ${party.roomId}` : '一起看' }}</span>
+            <span class="hide-xs">{{ party.active ? t('放映厅 {roomId}', { roomId: party.roomId }) : t('一起看') }}</span>
           </button>
 
           <!-- 跳过设置 -->
           <div class="player-pop">
             <button class="player-pill" :class="{ on: showSkip || !!marks?.intro || !!marks?.outro }" type="button" @click="toggleSkip">
               <Scissors :size="16" />
-              <span class="hide-xs">跳过</span>
+              <span class="hide-xs">{{ t('跳过') }}</span>
             </button>
             <div v-if="showSkip" class="player-menu player-menu--wide">
-              <p class="player-menu__label">片头片尾标记（对该剧所有剧集生效）</p>
+              <div class="skip-head">
+                <p class="player-menu__label">{{ t('片头片尾标记（对该剧所有剧集生效）') }}</p>
+                <button class="skip-detect" type="button" :disabled="marksDetecting || marksBusy" @click="detectMarks()">
+                  {{ marksDetecting ? t('探测中…') : t('自动探测') }}
+                </button>
+              </div>
               <div class="skip-block">
                 <div class="skip-block__status">
-                  <strong>片头</strong>
-                  <small v-if="marks?.intro">已保存 {{ formatDuration(marks.intro.startMs) }} – {{ formatDuration(marks.intro.endMs) }}</small>
+                  <strong>{{ t('片头') }}</strong>
+                  <small v-if="marks?.intro">{{ t('已保存 {start} – {end}', { start: formatDuration(marks.intro.startMs), end: formatDuration(marks.intro.endMs) }) }}</small>
                   <small v-else-if="marks?.suggested?.intro" class="suggested">
-                    同好推荐 {{ formatDuration(marks.suggested.intro.startMs) }} – {{ formatDuration(marks.suggested.intro.endMs) }} · {{ marks.suggested.intro.count }} 人
+                    {{ suggestionText(marks.suggested.intro) }}
                   </small>
-                  <small v-else>尚未标记</small>
+                  <small v-else>{{ t('尚未标记') }}</small>
                 </div>
-                <p v-if="pendingIntroStart !== null" class="skip-block__pending">起点 {{ formatDuration(pendingIntroStart) }} → 等待终点</p>
+                <p v-if="pendingIntroStart !== null" class="skip-block__pending">{{ t('起点 {time} → 等待终点', { time: formatDuration(pendingIntroStart) }) }}</p>
                 <div class="skip-block__actions">
-                  <button class="skip-action" type="button" @click="recordMarkStart('intro')">记录起点</button>
-                  <button class="skip-action primary" type="button" :disabled="marksBusy" @click="recordMarkEnd('intro')">记录终点并保存</button>
-                  <button v-if="!marks?.intro && marks?.suggested?.intro" class="skip-action primary" type="button" :disabled="marksBusy" @click="adoptSuggestion('intro')">采纳推荐</button>
-                  <button v-if="marks?.intro" class="skip-action" type="button" :disabled="marksBusy" @click="clearMark('intro')">清除</button>
+                  <button class="skip-action" type="button" @click="recordMarkStart('intro')">{{ t('记录起点') }}</button>
+                  <button class="skip-action primary" type="button" :disabled="marksBusy" @click="recordMarkEnd('intro')">{{ t('记录终点并保存') }}</button>
+                  <button v-if="!marks?.intro && marks?.suggested?.intro" class="skip-action primary" type="button" :disabled="marksBusy" @click="adoptSuggestion('intro')">{{ t('采纳推荐') }}</button>
+                  <button v-if="marks?.intro" class="skip-action" type="button" :disabled="marksBusy" @click="clearMark('intro')">{{ t('清除') }}</button>
                 </div>
               </div>
               <div class="skip-block">
                 <div class="skip-block__status">
-                  <strong>片尾</strong>
-                  <small v-if="marks?.outro">已保存 {{ formatDuration(marks.outro.startMs) }} – {{ formatDuration(marks.outro.endMs) }}</small>
+                  <strong>{{ t('片尾') }}</strong>
+                  <small v-if="marks?.outro">{{ t('已保存 {start} – {end}', { start: formatDuration(marks.outro.startMs), end: formatDuration(marks.outro.endMs) }) }}</small>
                   <small v-else-if="marks?.suggested?.outro" class="suggested">
-                    同好推荐 {{ formatDuration(marks.suggested.outro.startMs) }} – {{ formatDuration(marks.suggested.outro.endMs) }} · {{ marks.suggested.outro.count }} 人
+                    {{ suggestionText(marks.suggested.outro) }}
                   </small>
-                  <small v-else>尚未标记</small>
+                  <small v-else>{{ t('尚未标记') }}</small>
                 </div>
-                <p v-if="pendingOutroStart !== null" class="skip-block__pending">起点 {{ formatDuration(pendingOutroStart) }} → 等待终点</p>
+                <p v-if="pendingOutroStart !== null" class="skip-block__pending">{{ t('起点 {time} → 等待终点', { time: formatDuration(pendingOutroStart) }) }}</p>
                 <div class="skip-block__actions">
-                  <button class="skip-action" type="button" @click="recordMarkStart('outro')">记录起点</button>
-                  <button class="skip-action primary" type="button" :disabled="marksBusy" @click="recordMarkEnd('outro')">记录终点并保存</button>
-                  <button v-if="!marks?.outro && marks?.suggested?.outro" class="skip-action primary" type="button" :disabled="marksBusy" @click="adoptSuggestion('outro')">采纳推荐</button>
-                  <button v-if="marks?.outro" class="skip-action" type="button" :disabled="marksBusy" @click="clearMark('outro')">清除</button>
+                  <button class="skip-action" type="button" @click="recordMarkStart('outro')">{{ t('记录起点') }}</button>
+                  <button class="skip-action primary" type="button" :disabled="marksBusy" @click="recordMarkEnd('outro')">{{ t('记录终点并保存') }}</button>
+                  <button v-if="!marks?.outro && marks?.suggested?.outro" class="skip-action primary" type="button" :disabled="marksBusy" @click="adoptSuggestion('outro')">{{ t('采纳推荐') }}</button>
+                  <button v-if="marks?.outro" class="skip-action" type="button" :disabled="marksBusy" @click="clearMark('outro')">{{ t('清除') }}</button>
                 </div>
               </div>
             </div>
@@ -1152,35 +1233,35 @@ function playNext() {
 
           <!-- 弹幕 -->
           <div class="player-pop">
-            <button class="player-pill" :class="{ on: danmakuSettings.enabled && danmakuCount > 0 }" type="button" aria-label="弹幕" @click="toggleDanmakuSettings">
+            <button class="player-pill" :class="{ on: danmakuSettings.enabled && danmakuCount > 0 }" type="button" :aria-label="t('弹幕')" @click="toggleDanmakuSettings">
               <MessageSquare :size="16" />
-              <span class="hide-xs">弹幕</span>
+              <span class="hide-xs">{{ t('弹幕') }}</span>
             </button>
             <div v-if="showDanmaku" class="player-menu danmaku-menu">
               <p class="player-menu__label">
-                弹幕{{ danmakuLoading ? ' · 加载中…' : ` · ${danmakuCount} 条` }}
+                {{ danmakuLoading ? t('弹幕 · 加载中…') : t('弹幕 · {count} 条', { count: danmakuCount }) }}
               </p>
               <label class="danmaku-toggle">
                 <input v-model="danmakuSettings.enabled" type="checkbox" @change="applyDanmakuSettings" />
-                <span>显示弹幕</span>
+                <span>{{ t('显示弹幕') }}</span>
               </label>
               <label class="danmaku-slider">
-                <span>不透明度 {{ Math.round(danmakuSettings.opacity * 100) }}%</span>
+                <span>{{ t('不透明度 {percent}%', { percent: Math.round(danmakuSettings.opacity * 100) }) }}</span>
                 <input v-model.number="danmakuSettings.opacity" type="range" min="0.2" max="1" step="0.05" @input="applyDanmakuSettings" />
               </label>
               <label class="danmaku-slider">
-                <span>速度 {{ danmakuSettings.speed }}×</span>
+                <span>{{ t('速度 {speed}×', { speed: danmakuSettings.speed }) }}</span>
                 <input v-model.number="danmakuSettings.speed" type="range" min="0.5" max="2" step="0.25" @input="applyDanmakuSettings" />
               </label>
               <label class="danmaku-slider">
-                <span>字号 {{ danmakuSettings.fontSize }}px</span>
+                <span>{{ t('字号 {size}px', { size: danmakuSettings.fontSize }) }}</span>
                 <input v-model.number="danmakuSettings.fontSize" type="range" min="14" max="40" step="2" @input="applyDanmakuSettings" />
               </label>
               <label class="danmaku-words">
-                <span>屏蔽词（逗号或换行分隔）</span>
-                <input v-model="danmakuSettings.blockWords" type="text" placeholder="剧透, 广告" aria-label="弹幕屏蔽词" @change="applyDanmakuSettings" />
+                <span>{{ t('屏蔽词（逗号或换行分隔）') }}</span>
+                <input v-model="danmakuSettings.blockWords" type="text" :placeholder="t('剧透, 广告')" :aria-label="t('弹幕屏蔽词')" @change="applyDanmakuSettings" />
               </label>
-              <p v-if="!danmakuCount && !danmakuLoading" class="player-menu__empty">暂无弹幕，可在插件中心启用弹幕提供方</p>
+              <p v-if="!danmakuCount && !danmakuLoading" class="player-menu__empty">{{ t('暂无弹幕，可在插件中心启用弹幕提供方') }}</p>
             </div>
           </div>
 
@@ -1188,12 +1269,12 @@ function playNext() {
           <div class="player-pop">
             <button class="player-pill" :class="{ on: activeSub !== 'off' }" type="button" @click="toggleSubs">
               <Subtitles :size="16" />
-              <span class="hide-xs">字幕</span>
+              <span class="hide-xs">{{ t('字幕') }}</span>
             </button>
             <div v-if="showSubs" class="player-menu">
-              <p class="player-menu__label">字幕轨道</p>
+              <p class="player-menu__label">{{ t('字幕轨道') }}</p>
               <button class="player-menu__item" :class="{ active: activeSub === 'off' }" type="button" @click="pickSubtitle('off')">
-                关闭字幕
+                {{ t('关闭字幕') }}
                 <Check v-if="activeSub === 'off'" :size="14" />
               </button>
               <button
@@ -1204,43 +1285,45 @@ function playNext() {
                 type="button"
                 @click="pickSubtitle(sub.id)"
               >
-                {{ sub.title }}
+                <span class="sub-label">{{ sub.title }}</span>
+                <span v-if="sub.ass" class="sub-tag">ASS</span>
                 <Check v-if="activeSub === sub.id" :size="14" />
               </button>
-              <p v-if="!decision?.subtitles?.length" class="player-menu__empty">没有检测到字幕轨道</p>
+              <p v-if="assActive" class="player-menu__note">{{ t('ASS 特效字幕已由 JASSUB 渲染（保留字体与特效）') }}</p>
+              <p v-if="!decision?.subtitles?.length" class="player-menu__empty">{{ t('没有检测到字幕轨道') }}</p>
 
               <div class="sub-online">
-                <p class="player-menu__label">在线字幕搜索</p>
+                <p class="player-menu__label">{{ t('在线字幕搜索') }}</p>
                 <form class="sub-online__search" @submit.prevent="searchOnlineSubtitles">
-                  <input v-model="onlineSubQuery" type="search" placeholder="关键词（默认片名）" aria-label="字幕关键词" />
-                  <button type="submit" :disabled="onlineSubSearching">{{ onlineSubSearching ? '搜索中…' : '搜索' }}</button>
+                  <input v-model="onlineSubQuery" type="search" :placeholder="t('关键词（默认片名）')" :aria-label="t('字幕关键词')" />
+                  <button type="submit" :disabled="onlineSubSearching">{{ onlineSubSearching ? t('搜索中…') : t('搜索') }}</button>
                 </form>
                 <ul v-if="onlineSubs.length" class="sub-online__list">
                   <li v-for="sub in onlineSubs" :key="`${sub.provider}:${sub.id}`">
                     <div>
                       <strong class="clamp-1">{{ sub.title }}</strong>
-                      <small>{{ sub.provider }} · {{ sub.language || '未知语言' }} · ↓{{ sub.downloads }}</small>
+                      <small>{{ sub.provider }} · {{ sub.language || t('未知语言') }} · ↓{{ sub.downloads }}</small>
                     </div>
                     <button
                       type="button"
                       :disabled="onlineSubBusy === `${sub.provider}:${sub.id}`"
                       @click="downloadOnlineSub(sub)"
                     >
-                      {{ onlineSubBusy === `${sub.provider}:${sub.id}` ? '下载中…' : '下载' }}
+                      {{ onlineSubBusy === `${sub.provider}:${sub.id}` ? t('下载中…') : t('下载') }}
                     </button>
                   </li>
                 </ul>
-                <p v-else-if="onlineSubSearched && !onlineSubSearching" class="player-menu__empty">没有找到字幕，试试更短的关键词</p>
+                <p v-else-if="onlineSubSearched && !onlineSubSearching" class="player-menu__empty">{{ t('没有找到字幕，试试更短的关键词') }}</p>
                 <div v-if="decision?.subtitles?.length" class="sub-ai">
-                  <select v-model="translateLang" aria-label="翻译目标语言">
-                    <option value="zh-Hans">简体中文</option>
-                    <option value="zh-Hant">繁體中文</option>
+                  <select v-model="translateLang" :aria-label="t('翻译目标语言')">
+                    <option value="zh-Hans">{{ t('简体中文') }}</option>
+                    <option value="zh-Hant">{{ t('繁體中文') }}</option>
                     <option value="en">English</option>
                     <option value="ja">日本語</option>
                   </select>
                   <button type="button" :disabled="translatingSub" @click="translateActiveSubtitle">
                     <Languages :size="14" />
-                    {{ translatingSub ? '翻译中…' : 'AI 翻译当前字幕' }}
+                    {{ translatingSub ? t('翻译中…') : t('AI 翻译当前字幕') }}
                   </button>
                 </div>
               </div>
@@ -1249,33 +1332,33 @@ function playNext() {
 
           <!-- 投屏 -->
           <div class="player-pop">
-            <button class="player-pill" :class="{ on: showCast }" type="button" aria-label="投屏" @click="toggleCast">
+            <button class="player-pill" :class="{ on: showCast }" type="button" :aria-label="t('投屏')" @click="toggleCast">
               <Cast :size="16" />
-              <span class="hide-xs">投屏</span>
+              <span class="hide-xs">{{ t('投屏') }}</span>
             </button>
             <div v-if="showCast" class="player-menu cast-menu">
-              <p class="player-menu__label">投屏到 DLNA 设备</p>
-              <p v-if="castLoading" class="player-menu__empty">正在搜索局域网设备…</p>
+              <p class="player-menu__label">{{ t('投屏到 DLNA 设备') }}</p>
+              <p v-if="castLoading" class="player-menu__empty">{{ t('正在搜索局域网设备…') }}</p>
               <ul v-else-if="castDevices.length" class="cast-list">
                 <li v-for="device in castDevices" :key="device.id">
                   <span class="cast-list__name">{{ device.name }}</span>
                   <button type="button" :disabled="castBusy === device.id" @click="castTo(device)">
-                    {{ castBusy === device.id ? '连接中…' : '播放' }}
+                    {{ castBusy === device.id ? t('连接中…') : t('播放') }}
                   </button>
                 </li>
               </ul>
-              <p v-else class="player-menu__empty">未发现支持 DLNA 的播放设备</p>
-              <button class="cast-refresh" type="button" :disabled="castLoading" @click="loadCastDevices(true)">重新搜索</button>
+              <p v-else class="player-menu__empty">{{ t('未发现支持 DLNA 的播放设备') }}</p>
+              <button class="cast-refresh" type="button" :disabled="castLoading" @click="loadCastDevices(true)">{{ t('重新搜索') }}</button>
             </div>
           </div>
 
           <button class="player-pill" :class="{ on: showInfo }" type="button" @click="toggleInfo">
             <Info :size="16" />
-            <span class="hide-xs">播放信息</span>
+            <span class="hide-xs">{{ t('播放信息') }}</span>
           </button>
           <button v-if="decision?.next && !party.active" class="player-pill player-pill--next" type="button" @click="playNext">
             <SkipForward :size="16" />
-            <span class="hide-xs">下一集</span>
+            <span class="hide-xs">{{ t('下一集') }}</span>
           </button>
         </div>
       </header>
@@ -1284,17 +1367,17 @@ function playNext() {
       <transition name="info">
         <aside v-if="showInfo && decision" class="player-info">
           <header class="player-info__head">
-            <h3><Info :size="16" /> 播放信息</h3>
-            <button class="player-info__close" type="button" aria-label="关闭" @click="showInfo = false"><X :size="16" /></button>
+            <h3><Info :size="16" /> {{ t('播放信息') }}</h3>
+            <button class="player-info__close" type="button" :aria-label="t('关闭')" @click="showInfo = false"><X :size="16" /></button>
           </header>
 
           <div class="player-info__mode">
             <span class="mode-badge" :class="decision.mode">{{ modeLabel }}</span>
-            <strong v-if="decision.profile">{{ decision.profile.label }} · 上限 {{ decision.profile.maxrateKbps }} kbps</strong>
+            <strong v-if="decision.profile">{{ decision.profile.label }} · {{ t('上限 {rate} kbps', { rate: decision.profile.maxrateKbps }) }}</strong>
             <small>{{ formatDuration(playbackTime * 1000) }} / {{ formatDuration(durationForDisplay) }}</small>
           </div>
 
-          <p class="player-info__why">播放决策引擎给出的原因 —— 每一次转码都有据可查：</p>
+          <p class="player-info__why">{{ t('播放决策引擎给出的原因 —— 每一次转码都有据可查：') }}</p>
           <ul class="player-info__reasons">
             <li v-for="reason in decision.reasons" :key="reason.code">
               <code>{{ reason.code }}</code>
@@ -1303,29 +1386,29 @@ function playNext() {
           </ul>
 
           <dl class="player-info__grid">
-            <div><dt>传输方式</dt><dd>{{ decision.mode === 'direct' ? 'HTTP Range 直链' : 'HLS · fMP4 分片' }}</dd></div>
-            <div><dt>源容器</dt><dd>{{ decision.source.container || '—' }}</dd></div>
-            <div><dt>视频编码</dt><dd>{{ decision.source.videoCodec || '—' }}</dd></div>
-            <div><dt>音频编码</dt><dd>{{ decision.source.audioCodec || '—' }}</dd></div>
-            <div><dt>字幕轨道</dt><dd>{{ decision.subtitles.length }} 条</dd></div>
-            <div><dt>播放模式</dt><dd>{{ decision.mode.toUpperCase() }}</dd></div>
+            <div><dt>{{ t('传输方式') }}</dt><dd>{{ decision.mode === 'direct' ? t('HTTP Range 直链') : t('HLS · fMP4 分片') }}</dd></div>
+            <div><dt>{{ t('源容器') }}</dt><dd>{{ decision.source.container || '—' }}</dd></div>
+            <div><dt>{{ t('视频编码') }}</dt><dd>{{ decision.source.videoCodec || '—' }}</dd></div>
+            <div><dt>{{ t('音频编码') }}</dt><dd>{{ decision.source.audioCodec || '—' }}</dd></div>
+            <div><dt>{{ t('字幕轨道') }}</dt><dd>{{ t('{count} 条', { count: decision.subtitles.length }) }}</dd></div>
+            <div><dt>{{ t('播放模式') }}</dt><dd>{{ decision.mode.toUpperCase() }}</dd></div>
           </dl>
 
           <p class="player-info__tip">
-            直链秒开、不占 CPU；当容器或编码不被浏览器支持时，服务端会自动选择重封装或 H.264 / AAC 实时转码。触屏设备上：左半屏上下滑调亮度，右半屏上下滑调音量，横滑快进快退，长按 2× 倍速。
+            {{ t('直链秒开、不占 CPU；当容器或编码不被浏览器支持时，服务端会自动选择重封装或 H.264 / AAC 实时转码。触屏设备上：左半屏上下滑调亮度，右半屏上下滑调音量，横滑快进快退，长按 2× 倍速。') }}
           </p>
         </aside>
       </transition>
 
       <!-- Watch party panel -->
       <transition name="info">
-        <aside v-if="showParty && party.active" class="player-party" aria-label="一起看放映厅">
+        <aside v-if="showParty && party.active" class="player-party" :aria-label="t('一起看放映厅')">
           <header class="party-head">
             <div>
-              <h3><Users :size="16" /> 一起看 · 放映厅</h3>
-              <p class="party-code">房间号 <strong>{{ party.roomId }}</strong> · {{ party.isHost ? '你是房主' : '跟随房主播放' }}</p>
+              <h3><Users :size="16" /> {{ t('一起看 · 放映厅') }}</h3>
+              <p class="party-code">{{ t('房间号') }} <strong>{{ party.roomId }}</strong> · {{ party.isHost ? t('你是房主') : t('跟随房主播放') }}</p>
             </div>
-            <button class="player-info__close" type="button" aria-label="收起放映厅" @click="showParty = false"><X :size="16" /></button>
+            <button class="player-info__close" type="button" :aria-label="t('收起放映厅')" @click="showParty = false"><X :size="16" /></button>
           </header>
 
           <div class="party-invite">
@@ -1333,20 +1416,20 @@ function playNext() {
             <button class="party-copy" type="button" @click="copyInvite">
               <Check v-if="copyState" :size="14" />
               <Copy v-else :size="14" />
-              {{ copyState ? '已复制' : '复制链接' }}
+              {{ copyState ? t('已复制') : t('复制链接') }}
             </button>
           </div>
 
           <div class="party-members">
             <span v-for="member in party.members" :key="member.userId" class="party-member" :class="{ host: member.isHost }">
               <Crown v-if="member.isHost" :size="12" />
-              {{ member.name }}<small v-if="member.userId === auth.user?.id">（我）</small>
+              {{ member.name }}<small v-if="member.userId === auth.user?.id">{{ t('（我）') }}</small>
             </span>
-            <span class="party-conn" :class="{ on: party.connected }">{{ party.connected ? '已同步' : '连接中…' }}</span>
+            <span class="party-conn" :class="{ on: party.connected }">{{ party.connected ? t('已同步') : t('连接中…') }}</span>
           </div>
 
           <div ref="chatList" class="party-chat">
-            <p v-if="!partyMessages.length" class="party-chat__empty">还没有消息，和朋友打个招呼吧。</p>
+            <p v-if="!partyMessages.length" class="party-chat__empty">{{ t('还没有消息，和朋友打个招呼吧。') }}</p>
             <div v-for="(message, index) in partyMessages" :key="index" class="party-msg" :class="{ mine: message.userId === auth.user?.id }">
               <strong>{{ message.name }}</strong>
               <span>{{ message.text }}</span>
@@ -1354,20 +1437,20 @@ function playNext() {
           </div>
 
           <form class="party-form" @submit.prevent="sendChat">
-            <input v-model="chatDraft" type="text" maxlength="300" placeholder="说点什么…" aria-label="聊天消息" />
-            <button class="party-send" type="submit" :disabled="!chatDraft.trim()" aria-label="发送"><Send :size="16" /></button>
+            <input v-model="chatDraft" type="text" maxlength="300" :placeholder="t('说点什么…')" :aria-label="t('聊天消息')" />
+            <button class="party-send" type="submit" :disabled="!chatDraft.trim()" :aria-label="t('发送')"><Send :size="16" /></button>
           </form>
           <p class="party-note">
-            {{ party.isHost ? '你是房主，播放、暂停与拖动进度都会同步给所有人。' : '只有房主可以控制播放；你的播放进度会自动跟随房主。' }}
+            {{ party.isHost ? t('你是房主，播放、暂停与拖动进度都会同步给所有人。') : t('只有房主可以控制播放；你的播放进度会自动跟随房主。') }}
           </p>
-          <button class="party-leave" type="button" @click="leaveParty(true)">{{ party.isHost ? '结束放映厅' : '离开放映厅' }}</button>
+          <button class="party-leave" type="button" @click="leaveParty(true)">{{ party.isHost ? t('结束放映厅') : t('离开放映厅') }}</button>
         </aside>
       </transition>
 
       <!-- Bottom hint -->
       <footer class="player-hint" :class="{ visible: controlsVisible }">
-        <span class="hide-sm">空格 播放 / 暂停 · ← → 快退快进 · F 全屏 · P 画中画 · 双击全屏</span>
-        <span v-if="decision?.next" class="player-hint__next">下一集：{{ decision.next.title }}</span>
+        <span class="hide-sm">{{ t('空格 播放 / 暂停 · ← → 快退快进 · F 全屏 · P 画中画 · 双击全屏') }}</span>
+        <span v-if="decision?.next" class="player-hint__next">{{ t('下一集：{title}', { title: decision.next.title }) }}</span>
       </footer>
     </template>
   </div>
@@ -1671,8 +1754,53 @@ function playNext() {
   font-size: 12.5px;
   color: rgba(255, 255, 255, 0.45);
 }
+.player-menu__note {
+  margin: 4px 0 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #ffd98f;
+  background: rgba(246, 182, 75, 0.12);
+}
+.sub-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sub-tag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #0b0d18;
+  background: var(--sol-gold);
+}
 
 /* Skip menu blocks */
+.skip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.skip-detect {
+  border: 1px solid rgba(246, 182, 75, 0.34);
+  background: rgba(246, 182, 75, 0.12);
+  color: var(--sol-gold-soft);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.skip-detect:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .skip-block {
   display: grid;
   gap: 6px;

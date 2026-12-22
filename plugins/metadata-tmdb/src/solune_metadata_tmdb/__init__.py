@@ -1,8 +1,12 @@
-"""TMDB metadata provider (movies & TV, Chinese metadata by default)."""
+"""TMDB metadata provider (movies & TV, Chinese metadata by default).
+
+Enriches items with cast/crew (including profile avatars), multilingual logos, season
+posters/overviews, keywords, networks, production companies, homepage/tagline/status,
+TMDB/IMDb/TVDB external IDs and a mapped age rating (content ratings).
+"""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +24,62 @@ IMAGE_BASE = "https://image.tmdb.org/t/p"
 _CACHE_TTL = 7 * 86400
 _SUPPORTED_KINDS = {"movie", "series", "variety", "short_drama"}
 
+_AGE_RATINGS = {
+    "G": 0,
+    "TV-G": 0,
+    "TV-Y": 0,
+    "TV-Y7": 0,
+    "PG": 6,
+    "TV-PG": 6,
+    "PG-13": 12,
+    "TV-14": 12,
+    "12": 12,
+    "12A": 12,
+    "15": 16,
+    "16": 16,
+    "R": 18,
+    "TV-MA": 18,
+    "NC-17": 18,
+    "18": 18,
+}
+_CREW_ROLES = {
+    "Director": "director",
+    "Screenplay": "writer",
+    "Writer": "writer",
+    "Story": "writer",
+    "Producer": "producer",
+    "Executive Producer": "producer",
+    "Original Music Composer": "composer",
+    "Director of Photography": "cinematographer",
+}
+
 
 def _year_of(date_text: str | None) -> int | None:
     if date_text and len(date_text) >= 4 and date_text[:4].isdigit():
         return int(date_text[:4])
+    return None
+
+
+def map_age_rating(data: dict[str, Any]) -> int | None:
+    """Map TMDB content ratings to a Chinese-style age hint (0/6/12/16/18)."""
+
+    results = (data.get("content_ratings") or {}).get("results") or []
+    if not isinstance(results, list):
+        return None
+    ordered = sorted(
+        (entry for entry in results if isinstance(entry, dict)),
+        key=lambda entry: (
+            0
+            if str(entry.get("iso_3166_1") or "") in {"CN", "HK", "TW"}
+            else 1
+            if str(entry.get("iso_3166_1") or "") == "US"
+            else 2
+        ),
+    )
+    for entry in ordered:
+        rating = str(entry.get("rating") or "").strip().upper()
+        if rating in _AGE_RATINGS:
+            return _AGE_RATINGS[rating]
     return None
 
 
@@ -38,6 +94,10 @@ class TmdbProvider:
     @property
     def language(self) -> str:
         return str(self.ctx.config.get("language") or "zh-CN")
+
+    @property
+    def language_code(self) -> str:
+        return self.language.split("-")[0].lower()
 
     def _auth(self) -> tuple[dict[str, str], dict[str, str]]:
         params: dict[str, str] = {}
@@ -79,6 +139,22 @@ class TmdbProvider:
         if path.startswith("http"):
             return path
         return f"{IMAGE_BASE}/{size}{path}"
+
+    def _pick_logo(self, logos: list[dict[str, Any]]) -> str | None:
+        best: tuple[int, float] | None = None
+        best_path: str | None = None
+        lang = self.language_code
+        for logo in logos:
+            if not isinstance(logo, dict) or not logo.get("file_path"):
+                continue
+            iso = str(logo.get("iso_639_1") or "").lower()
+            score = 2 if iso == lang else 1 if iso == "en" else 0
+            vote = float(logo.get("vote_average") or 0)
+            rank = (score, vote)
+            if best is None or rank > best:
+                best = rank
+                best_path = str(logo["file_path"])
+        return self._image(best_path, "w500")
 
     # -- provider interface --------------------------------------------------------
 
@@ -126,7 +202,11 @@ class TmdbProvider:
         media = str(candidate.payload.get("media_type") or "movie")
         data = await self._get(
             f"/{media}/{candidate.external_id}",
-            {"language": self.language, "append_to_response": "credits,external_ids"},
+            {
+                "language": self.language,
+                "append_to_response": "credits,external_ids,images,keywords,content_ratings",
+                "include_image_language": f"{self.language_code},en,null",
+            },
         )
         if not data:
             return None
@@ -145,47 +225,74 @@ class TmdbProvider:
 
         cast: list[dict[str, str]] = []
         credits = data.get("credits") or {}
-        for member in (credits.get("cast") or [])[:15]:
-            if member.get("name"):
-                cast.append(
+        for member in (credits.get("cast") or [])[:20]:
+            if not member.get("name"):
+                continue
+            entry = {
+                "name": str(member["name"]),
+                "role": "actor",
+                "character": str(member.get("character") or ""),
+            }
+            avatar = self._image(member.get("profile_path"), "w185")
+            if avatar:
+                entry["avatar"] = avatar
+            cast.append(entry)
+        for member in credits.get("crew") or []:
+            role = _CREW_ROLES.get(str(member.get("job") or ""))
+            if not role or not member.get("name"):
+                continue
+            if any(c["name"] == member["name"] and c["role"] == role for c in cast):
+                continue
+            entry = {"name": str(member["name"]), "role": role, "character": ""}
+            avatar = self._image(member.get("profile_path"), "w185")
+            if avatar:
+                entry["avatar"] = avatar
+            cast.append(entry)
+            if len(cast) >= 32:
+                break
+
+        season_rows = data.get("seasons") or []
+        seasons: list[dict[str, Any]] = []
+        if media == "tv":
+            for season in season_rows:
+                season_number = season.get("season_number")
+                if season_number is None:
+                    continue
+                seasons.append(
                     {
-                        "name": str(member["name"]),
-                        "role": "actor",
-                        "character": str(member.get("character") or ""),
+                        "season_number": int(season_number),
+                        "name": str(season.get("name") or ""),
+                        "overview": str(season.get("overview") or ""),
+                        "air_date": season.get("air_date") or None,
+                        "poster_url": self._image(season.get("poster_path"), "w780"),
+                        "backdrop_url": self._image(season.get("poster_path"), "w1280"),
+                        "episode_count": season.get("episode_count"),
                     }
                 )
-        for member in credits.get("crew") or []:
-            job = member.get("job")
-            if job in {"Director", "Writer", "Screenplay"} and member.get("name"):
-                role = "director" if job == "Director" else "writer"
-                if not any(c["name"] == member["name"] and c["role"] == role for c in cast):
-                    cast.append({"name": str(member["name"]), "role": role, "character": ""})
 
         episodes: list[EpisodeInfo] = []
-        if media == "tv":
-            seasons = data.get("seasons") or []
-            if 0 < len(seasons) <= 12:
-                for season in seasons:
-                    season_number = season.get("season_number")
-                    if season_number is None:
+        if media == "tv" and 0 < len(season_rows) <= 12:
+            for season in season_rows:
+                season_number = season.get("season_number")
+                if season_number is None:
+                    continue
+                season_data = await self._get(
+                    f"/tv/{candidate.external_id}/season/{season_number}", {"language": self.language}
+                )
+                for episode in (season_data or {}).get("episodes") or []:
+                    number = episode.get("episode_number")
+                    if number is None:
                         continue
-                    season_data = await self._get(
-                        f"/tv/{candidate.external_id}/season/{season_number}", {"language": self.language}
-                    )
-                    for episode in (season_data or {}).get("episodes") or []:
-                        number = episode.get("episode_number")
-                        if number is None:
-                            continue
-                        episodes.append(
-                            EpisodeInfo(
-                                season_number=int(season_number),
-                                episode_number=int(number),
-                                title=str(episode.get("name") or ""),
-                                overview=str(episode.get("overview") or ""),
-                                air_date=episode.get("air_date") or None,
-                                still_url=self._image(episode.get("still_path"), "w780"),
-                            )
+                    episodes.append(
+                        EpisodeInfo(
+                            season_number=int(season_number),
+                            episode_number=int(number),
+                            title=str(episode.get("name") or ""),
+                            overview=str(episode.get("overview") or ""),
+                            air_date=episode.get("air_date") or None,
+                            still_url=self._image(episode.get("still_path"), "w780"),
                         )
+                    )
 
         external_ids = {
             key: str(value)
@@ -202,6 +309,49 @@ class TmdbProvider:
             run_times = data.get("episode_run_time") or []
             runtime = run_times[0] if run_times else None
 
+        images = data.get("images") or {}
+        logo_url = self._pick_logo(images.get("logos") or []) if isinstance(images, dict) else None
+
+        extra: dict[str, Any] = {}
+        if external_ids:
+            extra["external_ids"] = external_ids
+        tagline = str(data.get("tagline") or "").strip()
+        if tagline:
+            extra["tagline"] = tagline
+        if data.get("homepage"):
+            extra["homepage"] = str(data["homepage"])
+        if data.get("status"):
+            extra["status"] = str(data["status"])
+        networks = [str(n.get("name")) for n in (data.get("networks") or []) if n.get("name")]
+        if networks:
+            extra["networks"] = networks
+        companies = [str(c.get("name")) for c in (data.get("production_companies") or []) if c.get("name")]
+        if companies:
+            extra["productionCompanies"] = companies
+        languages = [
+            str(lang.get("english_name") or lang.get("name"))
+            for lang in (data.get("spoken_languages") or [])
+            if lang.get("english_name") or lang.get("name")
+        ]
+        if languages:
+            extra["languages"] = languages
+        keywords = [
+            str(k.get("name")) for k in ((data.get("keywords") or {}).get("keywords") or []) if k.get("name")
+        ]
+        if keywords:
+            extra["keywords"] = keywords
+        for key in ("budget", "revenue", "number_of_seasons", "number_of_episodes"):
+            value = data.get(key)
+            if value:
+                camel = {
+                    "number_of_seasons": "seasonCount",
+                    "number_of_episodes": "episodeCount",
+                }.get(key, key)
+                extra[camel] = int(value)
+        if data.get("last_air_date"):
+            extra["lastAirDate"] = str(data["last_air_date"])
+        age_rating = map_age_rating(data)
+
         return MetadataResult(
             provider="tmdb",
             external_id=str(candidate.external_id),
@@ -211,14 +361,17 @@ class TmdbProvider:
             overview=str(data.get("overview") or ""),
             poster_url=self._image(data.get("poster_path"), "w780"),
             backdrop_url=self._image(data.get("backdrop_path"), "w1280"),
+            logo_url=logo_url,
             ratings=ratings,
             genres=genres,
             countries=countries,
             premiere_date=date or None,
             runtime_ms=int(runtime) * 60_000 if runtime else None,
+            age_rating=age_rating,
             cast=cast,
+            seasons=seasons,
             episodes=episodes,
-            extra={"external_ids": external_ids} if external_ids else {},
+            extra=extra,
         )
 
 
@@ -237,5 +390,3 @@ class TmdbPlugin(Plugin):
 
 
 plugin = TmdbPlugin()
-
-_ = re

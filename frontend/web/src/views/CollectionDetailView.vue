@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { Check, ChevronLeft, Copy, Download, Link2, ListVideo, Play, Share2, Trash2, UserPlus, X } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
+import { t } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 import { topKind } from '@/lib/media'
 import type { Collection } from '@/lib/types'
 import { useUiStore } from '@/stores/ui'
@@ -24,7 +26,9 @@ const copyState = ref(false)
 
 const isOwner = computed(() => (collection.value?.role || 'owner') === 'owner')
 const shareLink = computed(() =>
-  collection.value?.sharePath && typeof window !== 'undefined' ? `${window.location.origin}${collection.value.sharePath}` : '',
+  collection.value?.sharePath && typeof window !== 'undefined'
+    ? `${window.location.origin}${withBase(collection.value.sharePath)}`
+    : '',
 )
 const playableFirst = computed(() => collection.value?.items.find((item) => item.kind !== 'photo' && item.kind !== 'photo.image'))
 
@@ -49,7 +53,7 @@ async function removeItem(itemId: string, title: string) {
   try {
     const res = await api(`/me/collections/${collection.value.id}/items/${itemId}`, { method: 'DELETE' })
     collection.value = res.collection
-    ui.toast(`已从片单移除「${title}」`, 'success', 1800)
+    ui.toast(t('已从片单移除「{title}」', { title }), 'success', 1800)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -60,10 +64,10 @@ async function removeItem(itemId: string, title: string) {
 async function removeCollection() {
   const current = collection.value
   if (!current) return
-  if (!window.confirm(`确定删除片单「${current.name}」吗？（不会删除作品本身）`)) return
+  if (!window.confirm(t('确定删除片单「{name}」吗？（不会删除作品本身）', { name: current.name }))) return
   try {
     await api(`/me/collections/${current.id}`, { method: 'DELETE' })
-    ui.toast('片单已删除', 'success')
+    ui.toast(t('片单已删除'), 'success')
     await router.push('/collections')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -87,7 +91,7 @@ async function toggleShare() {
       ? await api(`/me/collections/${current.id}/share`, { method: 'DELETE' })
       : await api(`/me/collections/${current.id}/share`, { method: 'POST' })
     mergeCollection(res.collection)
-    ui.toast(current.shared ? '已关闭分享链接' : '分享链接已开启，复制发给朋友吧', 'success', 2200)
+    ui.toast(t(current.shared ? '已关闭分享链接' : '分享链接已开启，复制发给朋友吧'), 'success', 2200)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -101,9 +105,9 @@ async function copyShareLink() {
     await navigator.clipboard.writeText(shareLink.value)
     copyState.value = true
     window.setTimeout(() => (copyState.value = false), 1800)
-    ui.toast('分享链接已复制', 'success', 1600)
+    ui.toast(t('分享链接已复制'), 'success', 1600)
   } catch {
-    ui.toast('复制失败，请手动复制链接', 'error')
+    ui.toast(t('复制失败，请手动复制链接'), 'error')
   }
 }
 
@@ -119,7 +123,7 @@ async function addCollaborator() {
     })
     mergeCollection(res.collection)
     collabName.value = ''
-    ui.toast(`已邀请 @${username} 协作`, 'success', 2000)
+    ui.toast(t('已邀请 @{username} 协作', { username }), 'success', 2000)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -133,7 +137,7 @@ async function removeCollaborator(userId: string) {
   try {
     const res = await api(`/me/collections/${current.id}/collaborators/${userId}`, { method: 'DELETE' })
     mergeCollection(res.collection)
-    ui.toast('已移除协作者', 'info', 1600)
+    ui.toast(t('已移除协作者'), 'info', 1600)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   }
@@ -154,7 +158,7 @@ async function exportCollection() {
     anchor.click()
     anchor.remove()
     URL.revokeObjectURL(url)
-    ui.toast('片单已导出为 JSON', 'success', 2000)
+    ui.toast(t('片单已导出为 JSON'), 'success', 2000)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -166,7 +170,7 @@ async function exportCollection() {
 <template>
   <div class="container collection-detail">
     <button class="back-btn" type="button" @click="router.push('/collections')">
-      <ChevronLeft :size="17" /> 我的片单
+      <ChevronLeft :size="17" /> {{ t('我的片单') }}
     </button>
 
     <div v-if="loading" class="detail-skeleton">
@@ -175,67 +179,67 @@ async function exportCollection() {
     </div>
 
     <div v-else-if="error || !collection" class="collection-empty glass">
-      <h3>片单不存在</h3>
-      <p>{{ error || '这个片单可能已被删除。' }}</p>
-      <router-link to="/collections" class="btn btn-primary btn-sm">返回我的片单</router-link>
+      <h3>{{ t('片单不存在') }}</h3>
+      <p>{{ error || t('这个片单可能已被删除。') }}</p>
+      <router-link to="/collections" class="btn btn-primary btn-sm">{{ t('返回我的片单') }}</router-link>
     </div>
 
     <template v-else>
       <header class="collection-hero glass">
         <span class="collection-hero__icon"><ListVideo :size="28" /></span>
         <div class="collection-hero__text">
-          <p class="collection-hero__eyebrow">片单 · {{ collection.itemCount }} 部作品</p>
+          <p class="collection-hero__eyebrow">{{ t('片单 · {count} 部作品', { count: collection.itemCount }) }}</p>
           <h1>{{ collection.name }}</h1>
-          <p class="collection-hero__desc">{{ collection.description || '这个片单还没有描述。' }}</p>
+          <p class="collection-hero__desc">{{ collection.description || t('这个片单还没有描述。') }}</p>
         </div>
         <div class="collection-hero__actions">
           <button v-if="playableFirst" class="btn btn-primary" type="button" @click="playAll">
-            <Play :size="17" fill="currentColor" stroke-width="0" /> 播放全部
+            <Play :size="17" fill="currentColor" stroke-width="0" /> {{ t('播放全部') }}
           </button>
           <button v-if="isOwner" class="btn btn-ghost" type="button" :disabled="shareBusy" @click="toggleShare">
-            <Link2 :size="16" /> {{ collection.shared ? '关闭分享' : '生成分享链接' }}
+            <Link2 :size="16" /> {{ collection.shared ? t('关闭分享') : t('生成分享链接') }}
           </button>
           <button class="btn btn-ghost" type="button" :disabled="exportBusy" @click="exportCollection">
-            <Download :size="16" /> {{ exportBusy ? '导出中…' : '导出 JSON' }}
+            <Download :size="16" /> {{ exportBusy ? t('导出中…') : t('导出 JSON') }}
           </button>
           <button v-if="isOwner" class="btn btn-ghost" type="button" @click="removeCollection">
-            <Trash2 :size="16" /> 删除片单
+            <Trash2 :size="16" /> {{ t('删除片单') }}
           </button>
         </div>
       </header>
 
       <section class="share-panel glass">
         <div v-if="collection.shared && shareLink" class="share-row">
-          <span class="share-row__label"><Share2 :size="15" /> 公开分享链接（无需登录即可查看）</span>
+          <span class="share-row__label"><Share2 :size="15" /> {{ t('公开分享链接（无需登录即可查看）') }}</span>
           <code class="share-row__link">{{ shareLink }}</code>
           <button class="btn btn-ghost btn-sm" type="button" @click="copyShareLink">
             <Check v-if="copyState" :size="14" /><Copy v-else :size="14" />
-            {{ copyState ? '已复制' : '复制链接' }}
+            {{ copyState ? t('已复制') : t('复制链接') }}
           </button>
         </div>
         <div v-if="collection.collaborators?.length || isOwner" class="collab-row">
-          <span class="share-row__label"><UserPlus :size="15" /> 协作者</span>
+          <span class="share-row__label"><UserPlus :size="15" /> {{ t('协作者') }}</span>
           <div class="collab-chips">
             <span v-for="member in collection.collaborators || []" :key="member.id" class="collab-chip">
               {{ member.displayName || member.username }}
-              <button v-if="isOwner" type="button" :aria-label="`移除协作者 ${member.username}`" @click="removeCollaborator(member.id)">
+              <button v-if="isOwner" type="button" :aria-label="t('移除协作者 {username}', { username: member.username })" @click="removeCollaborator(member.id)">
                 <X :size="12" />
               </button>
             </span>
-            <span v-if="!collection.collaborators?.length" class="muted">还没有协作者，邀请朋友一起维护片单</span>
+            <span v-if="!collection.collaborators?.length" class="muted">{{ t('还没有协作者，邀请朋友一起维护片单') }}</span>
           </div>
           <form v-if="isOwner" class="collab-form" @submit.prevent="addCollaborator">
-            <input v-model="collabName" type="text" placeholder="输入对方用户名" aria-label="协作者用户名" maxlength="64" />
-            <button class="btn btn-ghost btn-sm" type="submit" :disabled="!collabName.trim() || collabBusy">邀请协作</button>
+            <input v-model="collabName" type="text" :placeholder="t('输入对方用户名')" :aria-label="t('协作者用户名')" maxlength="64" />
+            <button class="btn btn-ghost btn-sm" type="submit" :disabled="!collabName.trim() || collabBusy">{{ t('邀请协作') }}</button>
           </form>
         </div>
       </section>
 
       <div v-if="!collection.items.length" class="collection-empty glass">
         <span class="collection-empty__icon"><ListVideo :size="26" /></span>
-        <h3>这个片单还是空的</h3>
-        <p>去首页或搜索页找到喜欢的作品，在详情页点击「加入片单」就能把它放进来。</p>
-        <router-link to="/" class="btn btn-primary btn-sm">去发现作品</router-link>
+        <h3>{{ t('这个片单还是空的') }}</h3>
+        <p>{{ t('去首页或搜索页找到喜欢的作品，在详情页点击「加入片单」就能把它放进来。') }}</p>
+        <router-link to="/" class="btn btn-primary btn-sm">{{ t('去发现作品') }}</router-link>
       </div>
 
       <div v-else class="collection-grid">
@@ -248,8 +252,8 @@ async function exportCollection() {
           <button
             class="collection-item__remove"
             type="button"
-            :title="`从片单移除 ${entry.title}`"
-            :aria-label="`从片单移除 ${entry.title}`"
+            :title="t('从片单移除 {title}', { title: entry.title })"
+            :aria-label="t('从片单移除 {title}', { title: entry.title })"
             :disabled="busy === entry.id"
             @click="removeItem(entry.id, entry.title)"
           >

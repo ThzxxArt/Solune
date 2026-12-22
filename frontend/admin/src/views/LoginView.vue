@@ -3,6 +3,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { NAlert, NButton, NForm, NFormItem, NInput, NSpin } from 'naive-ui'
 import { api, errorText } from '@/lib/api'
+import { t } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/auth'
 import logoMark from '@/assets/logo-mark.svg'
 
@@ -30,16 +31,16 @@ async function submit() {
   error.value = ''
   const username = form.username.trim()
   if (!username || !form.password) {
-    error.value = '请填写用户名与密码'
+    error.value = t('请填写用户名与密码')
     return
   }
   if (setupRequired.value) {
     if (form.password.length < 8) {
-      error.value = '密码至少 8 位'
+      error.value = t('密码至少 8 位')
       return
     }
     if (form.password !== form.confirm) {
-      error.value = '两次输入的密码不一致'
+      error.value = t('两次输入的密码不一致')
       return
     }
   }
@@ -50,7 +51,7 @@ async function submit() {
     else user = await auth.login(username, form.password)
     if (user.role !== 'admin') {
       await auth.logout()
-      error.value = '该账号不是管理员，无法进入管理后台'
+      error.value = t('该账号不是管理员，无法进入管理后台')
       return
     }
     await router.push('/')
@@ -68,38 +69,38 @@ async function submit() {
       <div class="login-brand">
         <img :src="logoMark" alt="Solune" />
         <div>
-          <strong>Solune <em>拾光</em></strong>
-          <span>管理后台 · Admin Console</span>
+          <strong>Solune <em>{{ t('拾光') }}</em></strong>
+          <span>{{ t('管理后台 · Admin Console') }}</span>
         </div>
       </div>
 
-      <div v-if="checking" class="login-checking"><n-spin size="small" /> 正在连接服务…</div>
+      <div v-if="checking" class="login-checking"><n-spin size="small" /> {{ t('正在连接服务…') }}</div>
 
       <template v-else>
-        <h1>{{ setupRequired ? '初始化管理员' : '登录管理后台' }}</h1>
+        <h1>{{ setupRequired ? t('初始化管理员') : t('登录管理后台') }}</h1>
         <p class="login-sub">
-          {{ setupRequired ? '首次使用，先创建管理员账号。' : '使用管理员账号登录。普通用户请前往用户侧。' }}
+          {{ setupRequired ? t('首次使用，先创建管理员账号。') : t('使用管理员账号登录。普通用户请前往用户侧。') }}
         </p>
         <n-alert v-if="error" type="error" :show-icon="false" style="margin-bottom: 14px">{{ error }}</n-alert>
         <n-form label-placement="top" @submit.prevent="submit">
-          <n-form-item v-if="setupRequired" label="昵称">
-            <n-input v-model:value="form.displayName" placeholder="可选" />
+          <n-form-item v-if="setupRequired" :label="t('昵称')">
+            <n-input v-model:value="form.displayName" :placeholder="t('可选')" />
           </n-form-item>
-          <n-form-item label="用户名">
-            <n-input v-model:value="form.username" placeholder="管理员用户名" autocomplete="username" />
+          <n-form-item :label="t('用户名')">
+            <n-input v-model:value="form.username" :placeholder="t('管理员用户名')" autocomplete="username" />
           </n-form-item>
-          <n-form-item label="密码">
-            <n-input v-model:value="form.password" type="password" show-password-on="click" :placeholder="setupRequired ? '至少 8 位' : '密码'" autocomplete="current-password" @keyup.enter="submit" />
+          <n-form-item :label="t('密码')">
+            <n-input v-model:value="form.password" type="password" show-password-on="click" :placeholder="setupRequired ? t('至少 8 位') : t('密码')" autocomplete="current-password" @keyup.enter="submit" />
           </n-form-item>
-          <n-form-item v-if="setupRequired" label="确认密码">
-            <n-input v-model:value="form.confirm" type="password" show-password-on="click" placeholder="再输入一次" @keyup.enter="submit" />
+          <n-form-item v-if="setupRequired" :label="t('确认密码')">
+            <n-input v-model:value="form.confirm" type="password" show-password-on="click" :placeholder="t('再输入一次')" @keyup.enter="submit" />
           </n-form-item>
           <n-button type="primary" size="large" block :loading="submitting" style="margin-top: 6px" @click="submit">
-            {{ setupRequired ? '创建管理员并登录' : '登录' }}
+            {{ setupRequired ? t('创建管理员并登录') : t('登录') }}
           </n-button>
         </n-form>
         <p class="login-foot">
-          <a href="/">← 返回用户侧</a>
+          <a href="/">{{ t('← 返回用户侧') }}</a>
           <span>v0.1.0 · MIT</span>
         </p>
       </template>

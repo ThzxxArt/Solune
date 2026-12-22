@@ -941,6 +941,18 @@ describe('DetailView', () => {
     expect(download.attributes('href')).toBe(expectedUrl)
     expect(download.attributes('download')).toBe('solune-电影标题-poster.jpg')
     expect(download.text()).toContain('下载海报')
+    // template and accent switches update the preview/download URL
+    const templates = wrapper.findAll('.poster-template')
+    expect(templates).toHaveLength(4)
+    await templates[1].trigger('click')
+    const cinemaUrl = '/api/v1/items/it1/share-poster?token=abc%2Bdef&template=cinema'
+    expect(wrapper.find('.poster-preview img').attributes('src')).toBe(cinemaUrl)
+    await wrapper.find('[aria-label="强调色 #5B8CFF"]').trigger('click')
+    const accentUrl = `${cinemaUrl}&accent=%235B8CFF`
+    expect(wrapper.find('.poster-preview img').attributes('src')).toBe(accentUrl)
+    expect(wrapper.find('.poster-actions a').attributes('href')).toBe(accentUrl)
+    await wrapper.find('.poster-accent').trigger('click')
+    expect(wrapper.find('.poster-preview img').attributes('src')).toBe(cinemaUrl)
 
     // Inner modal click does not dismiss (mask self only)
     await wrapper.find('.poster-modal').trigger('mousedown')

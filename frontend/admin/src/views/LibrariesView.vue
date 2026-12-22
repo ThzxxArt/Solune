@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { NButton, NForm, NFormItem, NInput, NModal, NPopconfirm, NProgress, NSelect, NTag } from 'naive-ui'
 import { FolderOpen, FolderPlus, Plus, RefreshCw, ScanLine, SquarePen, Trash2, X } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
+import { t } from '@/lib/i18n'
 import { message } from '@/ui'
 
 interface LibraryItem {
@@ -12,7 +13,7 @@ interface LibraryItem {
   kindInfo?: { label?: string; icon?: string; accent?: string; description?: string } | null
   itemCount: number
   fileCount?: number
-  paths?: { id: string; rootPath: string; exclude: string[] }[]
+  paths?: { id: string; rootPath: string; exclude: string[]; storageId?: string }[]
   scanJob?: any
   updatedAt?: string
   visibility?: string
@@ -21,12 +22,19 @@ interface LibraryItem {
 
 const items = ref<LibraryItem[]>([])
 const kinds = ref<any[]>([])
+const storages = ref<{ id: string; pluginId: string; name: string; enabled: boolean }[]>([])
 const loading = ref(true)
 const error = ref('')
 const modalOpen = ref(false)
 const editingId = ref<string | null>(null)
 const saving = ref(false)
-const form = reactive<{ name: string; kind: string; paths: { rootPath: string }[]; visibility: string; allowedUserIds: string }>({
+const form = reactive<{
+  name: string
+  kind: string
+  paths: { rootPath: string; storageId?: string }[]
+  visibility: string
+  allowedUserIds: string
+}>({
   name: '',
   kind: 'movie',
   paths: [{ rootPath: '' }],
@@ -36,11 +44,17 @@ const form = reactive<{ name: string; kind: string; paths: { rootPath: string }[
 let timer: number | undefined
 
 const kindOptions = computed(() => kinds.value.map((k) => ({ label: `${k.label} · ${k.description || k.kind}`, value: k.kind })))
-const visibilityOptions = [
-  { label: '公开 · 所有用户可见', value: 'public' },
-  { label: '受限 · 仅管理员与白名单用户可见', value: 'restricted' },
-]
-const modalTitle = computed(() => (editingId.value ? '编辑媒体库' : '新建媒体库'))
+const storageOptions = computed(() =>
+  storages.value.map((s) => ({
+    label: s.pluginId === 'local' ? t('{name}（本地）', { name: s.name }) : `${s.name} · ${s.pluginId}`,
+    value: s.id,
+  })),
+)
+const visibilityOptions = computed(() => [
+  { label: t('公开 · 所有用户可见'), value: 'public' },
+  { label: t('受限 · 仅管理员与白名单用户可见'), value: 'restricted' },
+])
+const modalTitle = computed(() => (editingId.value ? t('编辑媒体库') : t('新建媒体库')))
 
 async function load(silent = false) {
   if (!silent) loading.value = true
@@ -48,6 +62,7 @@ async function load(silent = false) {
     const res = await api('/admin/libraries')
     items.value = res.items
     kinds.value = res.kinds
+    storages.value = res.storages || []
     error.value = ''
   } catch (e) {
     error.value = errorText(e)
@@ -82,8 +97,8 @@ function openEdit(lib: LibraryItem) {
   form.kind = lib.kind
   form.visibility = lib.visibility || 'public'
   form.allowedUserIds = (lib.allowedUserIds || []).join(', ')
-  form.paths = (lib.paths || []).map((p) => ({ rootPath: p.rootPath }))
-  if (!form.paths.length) form.paths = [{ rootPath: '' }]
+  form.paths = (lib.paths || []).map((p) => ({ rootPath: p.rootPath, storageId: p.storageId || 'local' }))
+  if (!form.paths.length) form.paths = [{ rootPath: '', storageId: 'local' }]
   modalOpen.value = true
 }
 
@@ -96,13 +111,18 @@ function removePath(index: number) {
 
 async function save() {
   const name = form.name.trim()
-  const paths = form.paths.map((p) => ({ rootPath: p.rootPath.trim() })).filter((p) => p.rootPath)
+  const paths = form.paths
+    .map((p) => ({
+      rootPath: p.rootPath.trim(),
+      ...(p.storageId && p.storageId !== 'local' ? { storageId: p.storageId } : {}),
+    }))
+    .filter((p) => p.rootPath)
   if (!name) {
-    message.warning('请填写媒体库名称')
+    message.warning(t('请填写媒体库名称'))
     return
   }
   if (!paths.length) {
-    message.warning('至少填写一个媒体目录（服务器上的绝对路径）')
+    message.warning(t('至少填写一个媒体目录（服务器上的绝对路径或远程存储路径）'))
     return
   }
   saving.value = true
@@ -116,7 +136,7 @@ async function save() {
         method: 'PATCH',
         body: { name, paths, visibility: form.visibility, allowedUserIds },
       })
-      message.success('媒体库已更新')
+      message.success(t('媒体库已更新'))
       modalOpen.value = false
       await load(true)
     } else {
@@ -124,7 +144,7 @@ async function save() {
         method: 'POST',
         body: { name, kind: form.kind, paths, visibility: form.visibility, allowedUserIds },
       })
-      message.success('媒体库已创建，正在开始首次扫描')
+      message.success(t('媒体库已创建，正在开始首次扫描'))
       modalOpen.value = false
       await load(true)
       await scan(res.library.id)
@@ -139,7 +159,7 @@ async function save() {
 async function scan(id: string) {
   try {
     await api(`/admin/libraries/${id}/scan`, { method: 'POST', body: { full: false } })
-    message.success('已提交扫描任务')
+    message.success(t('已提交扫描任务'))
     await load(true)
   } catch (e) {
     message.error(errorText(e))
@@ -149,7 +169,7 @@ async function scan(id: string) {
 async function remove(lib: LibraryItem) {
   try {
     await api(`/admin/libraries/${lib.id}`, { method: 'DELETE' })
-    message.success(`已删除媒体库「${lib.name}」`)
+    message.success(t('已删除媒体库「{name}」', { name: lib.name }))
     await load(true)
   } catch (e) {
     message.error(errorText(e))
@@ -165,25 +185,25 @@ function scanPercent(job: any): number {
   <div class="admin-page">
     <div class="page-head">
       <div>
-        <h1>媒体库</h1>
-        <p>媒体库描述「文件放在哪里、属于哪种媒体类型」。类型由插件定义，共 {{ kinds.length }} 种可用。</p>
+        <h1>{{ t('媒体库') }}</h1>
+        <p>{{ t('媒体库描述「文件放在哪里、属于哪种媒体类型」。类型由插件定义，共 {count} 种可用。', { count: kinds.length }) }}</p>
       </div>
       <div class="page-head__actions">
-        <n-button secondary :loading="loading" @click="load()"><template #icon><RefreshCw :size="15" /></template>刷新</n-button>
-        <n-button type="primary" @click="openCreate"><template #icon><FolderPlus :size="16" /></template>新建媒体库</n-button>
+        <n-button secondary :loading="loading" @click="load()"><template #icon><RefreshCw :size="15" /></template>{{ t('刷新') }}</n-button>
+        <n-button type="primary" @click="openCreate"><template #icon><FolderPlus :size="16" /></template>{{ t('新建媒体库') }}</n-button>
       </div>
     </div>
 
     <div v-if="error" class="panel" style="text-align: center">
       <p style="margin-bottom: 10px">{{ error }}</p>
-      <n-button @click="load()">重试</n-button>
+      <n-button @click="load()">{{ t('重试') }}</n-button>
     </div>
 
     <div v-else-if="!loading && !items.length" class="panel empty-libs">
       <span class="empty-libs__icon"><FolderOpen :size="28" /></span>
-      <h3>还没有媒体库</h3>
-      <p>选择一个服务器上的媒体目录，并指定它的媒体类型。拾光会自动扫描文件、识别标题并刮削元数据。</p>
-      <n-button type="primary" @click="openCreate"><template #icon><Plus :size="16" /></template>创建第一个媒体库</n-button>
+      <h3>{{ t('还没有媒体库') }}</h3>
+      <p>{{ t('选择一个服务器上的媒体目录，并指定它的媒体类型。拾光会自动扫描文件、识别标题并刮削元数据。') }}</p>
+      <n-button type="primary" @click="openCreate"><template #icon><Plus :size="16" /></template>{{ t('创建第一个媒体库') }}</n-button>
     </div>
 
     <div v-else class="lib-grid">
@@ -196,7 +216,7 @@ function scanPercent(job: any): number {
             <h3>{{ lib.name }}</h3>
             <div class="lib-card__tags">
               <n-tag size="small" :bordered="false" :color="{ color: 'rgba(246,182,75,0.14)', textColor: '#ffd98f' }">{{ lib.kindInfo?.label || lib.kind }}</n-tag>
-              <span class="muted">{{ lib.itemCount }} 部作品 · {{ lib.fileCount || 0 }} 个文件</span>
+              <span class="muted">{{ t('{count} 部作品 · {files} 个文件', { count: lib.itemCount, files: lib.fileCount || 0 }) }}</span>
             </div>
           </div>
         </header>
@@ -210,7 +230,7 @@ function scanPercent(job: any): number {
 
         <div v-if="lib.scanJob" class="lib-card__scan">
           <div class="lib-card__scan-top">
-            <span>扫描中：{{ lib.scanJob.message || '准备中…' }}</span>
+            <span>{{ t('扫描中：{message}', { message: lib.scanJob.message || t('准备中…') }) }}</span>
             <strong>{{ scanPercent(lib.scanJob) }}%</strong>
           </div>
           <n-progress type="line" :percentage="scanPercent(lib.scanJob)" :height="6" :show-indicator="false" color="#f6b64b" rail-color="rgba(255,255,255,0.08)" />
@@ -218,14 +238,14 @@ function scanPercent(job: any): number {
 
         <footer class="lib-card__foot">
           <n-button size="small" type="primary" secondary :disabled="!!lib.scanJob" @click="scan(lib.id)">
-            <template #icon><ScanLine :size="15" /></template>{{ lib.scanJob ? '扫描中…' : '扫描' }}
+            <template #icon><ScanLine :size="15" /></template>{{ lib.scanJob ? t('扫描中…') : t('扫描') }}
           </n-button>
-          <n-button size="small" secondary @click="openEdit(lib)"><template #icon><SquarePen :size="14" /></template>编辑</n-button>
+          <n-button size="small" secondary @click="openEdit(lib)"><template #icon><SquarePen :size="14" /></template>{{ t('编辑') }}</n-button>
           <n-popconfirm @positive-click="remove(lib)">
             <template #trigger>
-              <n-button size="small" quaternary type="error"><template #icon><Trash2 :size="14" /></template>删除</n-button>
+              <n-button size="small" quaternary type="error"><template #icon><Trash2 :size="14" /></template>{{ t('删除') }}</n-button>
             </template>
-            删除媒体库「{{ lib.name }}」将移除它在拾光中的所有条目与观看进度（不会删除磁盘上的文件）。确定继续吗？
+            {{ t('删除媒体库「{name}」将移除它在拾光中的所有条目与观看进度（不会删除磁盘上的文件）。确定继续吗？', { name: lib.name }) }}
           </n-popconfirm>
         </footer>
       </article>
@@ -233,35 +253,42 @@ function scanPercent(job: any): number {
 
     <n-modal v-model:show="modalOpen" preset="card" :title="modalTitle" style="width: min(600px, 94vw)" :bordered="false">
       <n-form label-placement="top">
-        <n-form-item label="名称">
-          <n-input v-model:value="form.name" placeholder="例如：我的电影、国产剧、演唱会" maxlength="120" />
+        <n-form-item :label="t('名称')">
+          <n-input v-model:value="form.name" :placeholder="t('例如：我的电影、国产剧、演唱会')" maxlength="120" />
         </n-form-item>
-        <n-form-item label="媒体类型（由「媒体类型插件」提供）">
+        <n-form-item :label="t('媒体类型（由「媒体类型插件」提供）')">
           <n-select v-model:value="form.kind" :options="kindOptions" :disabled="!!editingId" />
         </n-form-item>
-        <n-form-item label="可见性（受控媒体库只会出现在管理员与白名单用户的列表中）">
+        <n-form-item :label="t('可见性（受控媒体库只会出现在管理员与白名单用户的列表中）')">
           <n-select v-model:value="form.visibility" :options="visibilityOptions" />
         </n-form-item>
-        <n-form-item v-if="form.visibility === 'restricted'" label="允许访问的用户 ID（逗号分隔，可在用户管理页查看）">
-          <n-input v-model:value="form.allowedUserIds" placeholder="用户 ID，例如 01a29...，留空则仅管理员可见" />
+        <n-form-item v-if="form.visibility === 'restricted'" :label="t('允许访问的用户 ID（逗号分隔，可在用户管理页查看）')">
+          <n-input v-model:value="form.allowedUserIds" :placeholder="t('用户 ID，例如 01a29...，留空则仅管理员可见')" />
         </n-form-item>
-        <n-form-item label="媒体目录（服务器上的绝对路径）">
+        <n-form-item :label="t('媒体目录（服务器上的绝对路径）')">
           <div class="path-editor">
             <div v-for="(path, index) in form.paths" :key="index" class="path-editor__row">
-              <n-input v-model:value="path.rootPath" placeholder="/mnt/media/movies 或 D:\\Media\\Movies" />
+              <n-select
+                v-if="storages.length > 1"
+                v-model:value="path.storageId"
+                :options="storageOptions"
+                style="width: 190px; flex: 0 0 auto"
+                size="small"
+              />
+              <n-input v-model:value="path.rootPath" :placeholder="path.storageId && path.storageId !== 'local' ? t('/Movies 或 电影/2024') : t('/mnt/media/movies 或 D:\\Media\\Movies')" />
               <n-button quaternary circle :disabled="form.paths.length <= 1" @click="removePath(index)"><template #icon><X :size="15" /></template></n-button>
             </div>
-            <n-button dashed size="small" @click="addPath"><template #icon><Plus :size="14" /></template>添加目录</n-button>
+            <n-button dashed size="small" @click="addPath"><template #icon><Plus :size="14" /></template>{{ t('添加目录') }}</n-button>
           </div>
         </n-form-item>
         <p class="muted" style="font-size: 12.5px; margin-bottom: 8px">
-          创建后会自动提交一次扫描任务。电影/剧集目录示例：<code>让子弹飞 (2010)/movie.nfo</code>、<code>庆余年/Season 1/庆余年.S01E01.mkv</code>。
+          {{ t('创建后会自动提交一次扫描任务。电影/剧集目录示例：') }}<code>{{ t('让子弹飞 (2010)/movie.nfo') }}</code>{{ t('、') }}<code>{{ t('庆余年/Season 1/庆余年.S01E01.mkv') }}</code>{{ t('。') }}
         </p>
       </n-form>
       <template #footer>
         <div style="display: flex; justify-content: flex-end; gap: 8px">
-          <n-button @click="modalOpen = false">取消</n-button>
-          <n-button type="primary" :loading="saving" @click="save">{{ editingId ? '保存修改' : '创建并扫描' }}</n-button>
+          <n-button @click="modalOpen = false">{{ t('取消') }}</n-button>
+          <n-button type="primary" :loading="saving" @click="save">{{ editingId ? t('保存修改') : t('创建并扫描') }}</n-button>
         </div>
       </template>
     </n-modal>

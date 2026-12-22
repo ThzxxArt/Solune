@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowRight, Clapperboard, Eye, EyeOff, Globe2, Loader2, Puzzle, Sparkles, Zap } from 'lucide-vue-next'
 import AuroraBg from '@/components/AuroraBg.vue'
 import { api, errorMessage } from '@/lib/api'
+import { t } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
 import { useUiStore } from '@/stores/ui'
@@ -24,12 +26,28 @@ const showPassword = ref(false)
 
 const form = reactive({ username: '', displayName: '', password: '', confirm: '' })
 
-const FEATURES = [
-  { icon: Puzzle, title: '一切皆插件', text: '媒体类型、刮削源、转码档位与首页模块，全部可以插拔扩展。' },
-  { icon: Globe2, title: '为中文而生', text: '豆瓣与 TMDB 中文元数据、拼音首字母搜索、繁简互通、ASS 字幕。' },
-  { icon: Zap, title: '可解释的播放', text: '直链优先，必要时自动重封装或实时转码，并告诉你每一步的原因。' },
-  { icon: Clapperboard, title: '七种媒体，一个家', text: '电影、剧集、综艺、短剧、短视频、音乐与图片，统一收藏与续播。' },
-]
+const FEATURES = computed(() => [
+  {
+    icon: Puzzle,
+    title: t('一切皆插件'),
+    text: t('媒体类型、刮削源、转码档位与首页模块，全部可以插拔扩展。'),
+  },
+  {
+    icon: Globe2,
+    title: t('为中文而生'),
+    text: t('豆瓣与 TMDB 中文元数据、拼音首字母搜索、繁简互通、ASS 字幕。'),
+  },
+  {
+    icon: Zap,
+    title: t('可解释的播放'),
+    text: t('直链优先，必要时自动重封装或实时转码，并告诉你每一步的原因。'),
+  },
+  {
+    icon: Clapperboard,
+    title: t('七种媒体，一个家'),
+    text: t('电影、剧集、综艺、短剧、短视频、音乐与图片，统一收藏与续播。'),
+  },
+])
 
 onMounted(async () => {
   try {
@@ -44,22 +62,22 @@ onMounted(async () => {
   }
 })
 
-const heading = computed(() => (setupRequired.value ? '欢迎回家，先创建一个管理员' : '欢迎回来'))
+const heading = computed(() => (setupRequired.value ? t('欢迎回家，先创建一个管理员') : t('欢迎回来')))
 
 async function submit() {
   error.value = ''
   const username = form.username.trim()
   if (!username || !form.password) {
-    error.value = '请填写用户名和密码'
+    error.value = t('请填写用户名和密码')
     return
   }
   if (setupRequired.value) {
     if (form.password.length < 8) {
-      error.value = '密码至少需要 8 位'
+      error.value = t('密码至少需要 8 位')
       return
     }
     if (form.password !== form.confirm) {
-      error.value = '两次输入的密码不一致'
+      error.value = t('两次输入的密码不一致')
       return
     }
   }
@@ -67,10 +85,10 @@ async function submit() {
   try {
     if (setupRequired.value) {
       await auth.setup(username, form.password, form.displayName.trim() || username)
-      ui.toast('初始化完成，欢迎来到拾光', 'success')
+      ui.toast(t('初始化完成，欢迎来到拾光'), 'success')
     } else {
       await auth.login(username, form.password)
-      ui.toast('登录成功', 'success')
+      ui.toast(t('登录成功'), 'success')
     }
     libraryStore.reset()
     const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') ? route.query.redirect : '/'
@@ -92,14 +110,14 @@ async function submit() {
     <div class="login__wrap">
       <section class="showcase">
         <div class="showcase__brand">
-          <img src="/branding/logo-mark.svg" alt="Solune" class="showcase__mark" />
+          <img :src="withBase('/branding/logo-mark.svg')" alt="Solune" class="showcase__mark" />
           <span class="showcase__name">Solune</span>
           <span class="showcase__cn">拾光</span>
         </div>
         <h1 class="showcase__slogan">
-          把<span class="text-gradient">光影与旋律</span>，<br />收进一个家。
+          {{ t('把') }}<span class="text-gradient">{{ t('光影与旋律') }}</span>{{ t('，') }}<br />{{ t('收进一个家。') }}
         </h1>
-        <p class="showcase__sub">Sol + Lune · 拾取时光 · 面向中文用户的现代化自托管媒体中心</p>
+        <p class="showcase__sub">{{ t('Sol + Lune · 拾取时光 · 面向中文用户的现代化自托管媒体中心') }}</p>
 
         <ul class="showcase__features">
           <li v-for="feature in FEATURES" :key="feature.title">
@@ -114,7 +132,7 @@ async function submit() {
         <div class="showcase__foot">
           <span>v{{ version }}</span>
           <span class="dot">·</span>
-          <span>MIT 开源</span>
+          <span>{{ t('MIT 开源') }}</span>
           <span class="dot">·</span>
           <span>github.com/ThzxxArt/Solune</span>
         </div>
@@ -122,29 +140,29 @@ async function submit() {
 
       <section class="panel glass">
         <div class="panel__head">
-          <span class="panel__badge"><Sparkles :size="13" /> {{ setupRequired ? '初次设置' : '登录' }}</span>
+          <span class="panel__badge"><Sparkles :size="13" /> {{ setupRequired ? t('初次设置') : t('登录') }}</span>
           <h2>{{ heading }}</h2>
-          <p v-if="setupRequired">创建第一个管理员账号，之后可以在管理后台添加媒体库、用户与插件。</p>
-          <p v-else>登录你的 {{ siteName }}，继续上次的故事。</p>
+          <p v-if="setupRequired">{{ t('创建第一个管理员账号，之后可以在管理后台添加媒体库、用户与插件。') }}</p>
+          <p v-else>{{ t('登录你的 {site}，继续上次的故事。', { site: siteName }) }}</p>
         </div>
 
         <div v-if="checking" class="panel__checking">
           <Loader2 :size="20" class="spin" />
-          <span>正在连接 Solune 服务…</span>
+          <span>{{ t('正在连接 Solune 服务…') }}</span>
         </div>
 
         <form v-else class="form" @submit.prevent="submit">
           <label v-if="setupRequired" class="field">
-            <span>昵称</span>
-            <input v-model="form.displayName" type="text" placeholder="怎么称呼你（可选）" maxlength="64" autocomplete="nickname" />
+            <span>{{ t('昵称') }}</span>
+            <input v-model="form.displayName" type="text" :placeholder="t('怎么称呼你（可选）')" maxlength="64" autocomplete="nickname" />
           </label>
 
           <label class="field">
-            <span>用户名</span>
+            <span>{{ t('用户名') }}</span>
             <input
               v-model="form.username"
               type="text"
-              placeholder="3–32 位字母、数字、下划线"
+              :placeholder="t('3–32 位字母、数字、下划线')"
               maxlength="32"
               autocomplete="username"
               autocapitalize="off"
@@ -153,16 +171,16 @@ async function submit() {
           </label>
 
           <label class="field">
-            <span>密码</span>
+            <span>{{ t('密码') }}</span>
             <div class="field__password">
               <input
                 v-model="form.password"
                 :type="showPassword ? 'text' : 'password'"
-                :placeholder="setupRequired ? '至少 8 位，请妥善保管' : '输入密码'"
+                :placeholder="setupRequired ? t('至少 8 位，请妥善保管') : t('输入密码')"
                 maxlength="128"
                 :autocomplete="setupRequired ? 'new-password' : 'current-password'"
               />
-              <button type="button" class="field__eye" :aria-label="showPassword ? '隐藏密码' : '显示密码'" @click="showPassword = !showPassword">
+              <button type="button" class="field__eye" :aria-label="showPassword ? t('隐藏密码') : t('显示密码')" @click="showPassword = !showPassword">
                 <EyeOff v-if="showPassword" :size="17" />
                 <Eye v-else :size="17" />
               </button>
@@ -170,8 +188,8 @@ async function submit() {
           </label>
 
           <label v-if="setupRequired" class="field">
-            <span>确认密码</span>
-            <input v-model="form.confirm" :type="showPassword ? 'text' : 'password'" placeholder="再输入一次密码" maxlength="128" autocomplete="new-password" />
+            <span>{{ t('确认密码') }}</span>
+            <input v-model="form.confirm" :type="showPassword ? 'text' : 'password'" :placeholder="t('再输入一次密码')" maxlength="128" autocomplete="new-password" />
           </label>
 
           <transition name="fade">
@@ -180,13 +198,13 @@ async function submit() {
 
           <button class="btn btn-primary form__submit" type="submit" :disabled="submitting || checking">
             <Loader2 v-if="submitting" :size="18" class="spin" />
-            <span>{{ setupRequired ? '创建管理员并进入拾光' : '进入拾光' }}</span>
+            <span>{{ setupRequired ? t('创建管理员并进入拾光') : t('进入拾光') }}</span>
             <ArrowRight v-if="!submitting" :size="18" />
           </button>
 
           <p class="form__hint">
-            <template v-if="setupRequired">所有数据都保存在你自己的服务器上，不会上传到任何第三方。</template>
-            <template v-else>忘记了密码？可在服务器上运行 <code>solune create-admin --username 你的用户名</code> 重置。</template>
+            <template v-if="setupRequired">{{ t('所有数据都保存在你自己的服务器上，不会上传到任何第三方。') }}</template>
+            <template v-else>{{ t('忘记了密码？可在服务器上运行') }} <code>{{ t('solune create-admin --username 你的用户名') }}</code> {{ t('重置。') }}</template>
           </p>
         </form>
       </section>

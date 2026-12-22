@@ -36,6 +36,36 @@ const system = {
   imageCacheBytes: 1536,
   jobTypes: ['scan.library', 'enrich'],
   extensionPoints: ['media.kind', 'metadata.provider'],
+  pluginSandbox: { bubblewrap: true, rlimit: true, defaultBackend: 'bwrap' },
+  transcode: {
+    maxConcurrent: 2,
+    active: 1,
+    queued: 1,
+    sessions: [
+      {
+        sessionId: 'session-abcdef123456',
+        state: 'active',
+        mode: 'transcode',
+        encoder: 'h264_vaapi',
+        profileId: '1080p',
+        cpuSeconds: 12.5,
+        segments: 8,
+        bytes: 2048,
+        elapsedSeconds: 9.5,
+      },
+      {
+        sessionId: 'session-queued123456',
+        state: 'queued',
+        mode: 'remux',
+        encoder: 'copy',
+        profileId: 'auto',
+        cpuSeconds: null,
+        segments: 0,
+        bytes: 0,
+        elapsedSeconds: 0.5,
+      },
+    ],
+  },
 }
 
 const logs = [
@@ -89,6 +119,12 @@ describe('SystemView.vue', () => {
     expect(wrapper.text()).toContain('2 个扩展点正在被插件使用')
     expect(wrapper.text()).toContain('media.kind')
     expect(wrapper.text()).toContain('metadata.provider')
+    expect(wrapper.text()).toContain('Bubblewrap')
+    expect(wrapper.text()).toContain('1 / 2 使用中 · 排队 1')
+    expect(wrapper.text()).toContain('h264_vaapi · transcode')
+    expect(wrapper.text()).toContain('12.5s')
+    expect(wrapper.text()).toContain('2.0 KB')
+    expect(wrapper.text()).toContain('排队中')
     expect(wrapper.text()).toContain('共 40 条')
     expect(wrapper.findAll('.n-data-table-row')).toHaveLength(3)
     expect(wrapper.text()).toContain('user.login')

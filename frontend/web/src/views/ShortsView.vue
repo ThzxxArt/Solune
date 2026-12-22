@@ -5,7 +5,9 @@ import Hls from 'hls.js'
 import { ChevronDown, ChevronUp, Clapperboard, Heart, Info, Play, Volume2, VolumeX } from 'lucide-vue-next'
 import { api, errorMessage } from '@/lib/api'
 import { detectCapabilities } from '@/lib/capabilities'
+import { t } from '@/lib/i18n'
 import { gradientFor } from '@/lib/media'
+import { withBase } from '@/lib/runtime'
 import type { Item, PlaybackDecision } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
 import { useUiStore } from '@/stores/ui'
@@ -170,7 +172,7 @@ async function like(item: Item | null) {
     if (active) nextSet.delete(item.id)
     else nextSet.add(item.id)
     liked.value = nextSet
-    ui.toast(active ? '已取消收藏' : '已收藏', 'success', 1600)
+    ui.toast(active ? t('已取消收藏') : t('已收藏'), 'success', 1600)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   }
@@ -237,27 +239,27 @@ function retry() {
 
     <div v-if="loading" class="shorts-state">
       <span class="spinner"></span>
-      <p>正在准备短视频流…</p>
+      <p>{{ t('正在准备短视频流…') }}</p>
     </div>
 
     <div v-else-if="error" class="shorts-state">
-      <h2>加载失败</h2>
+      <h2>{{ t('加载失败') }}</h2>
       <p>{{ error }}</p>
-      <button class="btn btn-primary btn-sm" type="button" @click="retry">重试</button>
+      <button class="btn btn-primary btn-sm" type="button" @click="retry">{{ t('重试') }}</button>
     </div>
 
     <div v-else-if="!hasLibrary" class="shorts-state glass">
       <span class="shorts-state__icon"><Clapperboard :size="26" /></span>
-      <h2>还没有短视频库</h2>
-      <p>前往管理后台新建一个类型为「短视频」的媒体库，竖屏视频会自动出现在这里。</p>
-      <a class="btn btn-primary btn-sm" href="/admin/">前往管理后台</a>
+      <h2>{{ t('还没有短视频库') }}</h2>
+      <p>{{ t('前往管理后台新建一个类型为「短视频」的媒体库，竖屏视频会自动出现在这里。') }}</p>
+      <a class="btn btn-primary btn-sm" :href="withBase('/admin/')">{{ t('前往管理后台') }}</a>
     </div>
 
     <div v-else-if="!items.length" class="shorts-state glass">
       <span class="shorts-state__icon"><Clapperboard :size="26" /></span>
-      <h2>短视频库还是空的</h2>
-      <p>把竖屏视频放进短视频库目录，然后在管理侧点击扫描。</p>
-      <button class="btn btn-ghost btn-sm" type="button" @click="load">刷新</button>
+      <h2>{{ t('短视频库还是空的') }}</h2>
+      <p>{{ t('把竖屏视频放进短视频库目录，然后在管理侧点击扫描。') }}</p>
+      <button class="btn btn-ghost btn-sm" type="button" @click="load">{{ t('刷新') }}</button>
     </div>
 
     <template v-else-if="current">
@@ -276,33 +278,33 @@ function retry() {
         ></video>
         <div class="shorts-shade"></div>
 
-        <button v-if="paused" class="shorts-bigplay" type="button" aria-label="播放" @click="togglePlay">
+        <button v-if="paused" class="shorts-bigplay" type="button" :aria-label="t('播放')" @click="togglePlay">
           <Play :size="30" fill="currentColor" stroke-width="0" />
         </button>
 
         <header class="shorts-top">
-          <span class="shorts-badge"><Clapperboard :size="13" /> 短视频</span>
+          <span class="shorts-badge"><Clapperboard :size="13" /> {{ t('短视频') }}</span>
           <span class="shorts-index">{{ index + 1 }} / {{ items.length }}</span>
         </header>
 
         <div class="shorts-rail">
-          <button class="rail-btn" :class="{ on: liked.has(current.id) }" type="button" :aria-label="liked.has(current.id) ? '取消收藏' : '收藏'" @click="like(current)">
+          <button class="rail-btn" :class="{ on: liked.has(current.id) }" type="button" :aria-label="liked.has(current.id) ? t('取消收藏') : t('收藏')" @click="like(current)">
             <Heart :size="24" :fill="liked.has(current.id) ? 'currentColor' : 'none'" />
-            <span>{{ liked.has(current.id) ? '已收藏' : '收藏' }}</span>
+            <span>{{ liked.has(current.id) ? t('已收藏') : t('收藏') }}</span>
           </button>
-          <button class="rail-btn" type="button" :aria-label="muted ? '取消静音' : '静音'" @click="toggleMute">
+          <button class="rail-btn" type="button" :aria-label="muted ? t('取消静音') : t('静音')" @click="toggleMute">
             <VolumeX v-if="muted" :size="22" />
             <Volume2 v-else :size="22" />
-            <span>{{ muted ? '已静音' : '有声' }}</span>
+            <span>{{ muted ? t('已静音') : t('有声') }}</span>
           </button>
-          <button class="rail-btn" type="button" aria-label="查看详情" @click="router.push(`/item/${current.id}`)">
+          <button class="rail-btn" type="button" :aria-label="t('查看详情')" @click="router.push(`/item/${current.id}`)">
             <Info :size="22" />
-            <span>详情</span>
+            <span>{{ t('详情') }}</span>
           </button>
         </div>
 
         <div class="shorts-meta">
-          <span class="shorts-author">@{{ current.extra?.author || '拾光' }}</span>
+          <span class="shorts-author">@{{ current.extra?.author || t('拾光') }}</span>
           <h2 class="shorts-title">{{ current.title }}</h2>
           <p v-if="current.overview" class="clamp-2">{{ current.overview }}</p>
         </div>
@@ -311,10 +313,10 @@ function retry() {
       </div>
 
       <div class="shorts-nav">
-        <button type="button" :disabled="index === 0" aria-label="上一条" @click="prev"><ChevronUp :size="20" /></button>
-        <button type="button" :disabled="index >= items.length - 1" aria-label="下一条" @click="next"><ChevronDown :size="20" /></button>
+        <button type="button" :disabled="index === 0" :aria-label="t('上一条')" @click="prev"><ChevronUp :size="20" /></button>
+        <button type="button" :disabled="index >= items.length - 1" :aria-label="t('下一条')" @click="next"><ChevronDown :size="20" /></button>
       </div>
-      <p class="shorts-tip hide-m">滚轮 / ↑↓ 切换 · 双击收藏 · M 静音</p>
+      <p class="shorts-tip hide-m">{{ t('滚轮 / ↑↓ 切换 · 双击收藏 · M 静音') }}</p>
     </template>
   </div>
 </template>

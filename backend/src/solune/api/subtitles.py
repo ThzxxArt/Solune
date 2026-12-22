@@ -67,7 +67,9 @@ async def download_subtitle(
         raise api_error(422, "not_playable", str(exc)) from None
     except Exception as exc:
         raise api_error(502, "subtitle_download_failed", f"字幕下载失败：{exc}") from None
-    stream["url"] = f"/api/v1/media/subtitles/{stream['streamId']}?token={quote(raw_token)}"
+    stream["url"] = (
+        f"{ctx.settings.base_path}/api/v1/media/subtitles/{stream['streamId']}?token={quote(raw_token)}"
+    )
     return {"subtitle": stream}
 
 

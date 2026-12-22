@@ -16,6 +16,7 @@
     "@tanstack/vue-query": "^5.62.0",
     "artplayer": "^5.2.2",
     "hls.js": "^1.5.18",
+    "jassub": "2.5.38",
     "lucide-vue-next": "^0.469.0",
     "pinia": "^2.3.0",
     "vue": "^3.5.13",

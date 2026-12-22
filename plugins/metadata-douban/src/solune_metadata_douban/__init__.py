@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import html as html_lib
 import re
 from pathlib import Path
@@ -35,6 +36,11 @@ _POSTER_RE = re.compile(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"')
 _POSTER_RE_ALT = re.compile(r'<link[^>]+rel="image_src"[^>]+href="([^"]+)"')
 _DIRECTOR_RE = re.compile(r'rel="v:directedBy"[^>]*>(.*?)</a>')
 _ACTOR_RE = re.compile(r'rel="v:starring"[^>]*>(.*?)</a>')
+_IMDB_RE = re.compile(r"IMDb[:：]?\s*</span>\s*(tt\d+)")
+_LANGUAGE_RE = re.compile(r"语言[:：]?\s*</span>\s*(.*?)\s*<br")
+_EPISODES_RE = re.compile(r"集数[:：]?\s*</span>\s*(\d+)")
+_SEASONS_RE = re.compile(r"季数[:：]?\s*</span>\s*(\d+)")
+_VOTES_RE = re.compile(r'property="v:votes"[^>]*>\s*(\d+)')
 
 
 def _clean_text(value: str) -> str:
@@ -100,6 +106,26 @@ def parse_subject_html(html: str) -> dict[str, Any]:
         data["directors"] = directors[:4]
     if actors:
         data["actors"] = actors[:15]
+    match = _IMDB_RE.search(html)
+    if match:
+        data["imdb_id"] = match.group(1)
+    match = _LANGUAGE_RE.search(html)
+    if match:
+        languages = [
+            part.strip() for part in re.split(r"[/／、]", _clean_text(match.group(1))) if part.strip()
+        ]
+        if languages:
+            data["languages"] = languages
+    match = _EPISODES_RE.search(html)
+    if match:
+        data["episode_count"] = int(match.group(1))
+    match = _SEASONS_RE.search(html)
+    if match:
+        data["season_count"] = int(match.group(1))
+    match = _VOTES_RE.search(html)
+    if match:
+        with contextlib.suppress(ValueError):
+            data["votes"] = int(match.group(1))
     return data
 
 
@@ -192,6 +218,18 @@ class DoubanProvider:
             cast.append({"name": name, "role": "director", "character": ""})
         for name in info.get("actors", []):
             cast.append({"name": name, "role": "actor", "character": ""})
+        extra: dict[str, Any] = {}
+        if info.get("imdb_id"):
+            extra["external_ids"] = {"imdb_id": info["imdb_id"]}
+            extra["imdb_id"] = info["imdb_id"]
+        if info.get("votes"):
+            extra["votes"] = info["votes"]
+        if info.get("languages"):
+            extra["languages"] = info["languages"]
+        if info.get("episode_count"):
+            extra["episodeCount"] = info["episode_count"]
+        if info.get("season_count"):
+            extra["seasonCount"] = info["season_count"]
         return MetadataResult(
             provider="douban",
             external_id=subject_id,
@@ -207,6 +245,7 @@ class DoubanProvider:
             premiere_date=info.get("premiere_date"),
             runtime_ms=info.get("runtime_ms"),
             cast=cast,
+            extra=extra,
         )
 
 

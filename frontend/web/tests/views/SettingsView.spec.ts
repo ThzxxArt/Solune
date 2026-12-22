@@ -6,6 +6,7 @@ import { api, tokenStore } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import type { User } from '@/lib/types'
+import { setLocale } from '@/lib/i18n'
 import { freshPinia } from '../helpers'
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -57,9 +58,11 @@ beforeEach(() => {
   mockedApi.mockReset()
   localStorage.clear()
   document.documentElement.dataset.theme = ''
+  setLocale('zh-CN')
 })
 
 afterEach(() => {
+  setLocale('zh-CN')
   vi.useRealTimers()
   delete document.documentElement.dataset.tv
 })
@@ -91,6 +94,36 @@ describe('SettingsView', () => {
     expect(keyItems[1].text()).toContain('从未使用')
     expect(keyItems[1].text()).toContain('—')
     expect(wrapper.find('.created-key').exists()).toBe(false)
+  })
+
+  it('switches interface language from Settings and persists the preference', async () => {
+    const { wrapper } = await mountView()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    expect(wrapper.findAll('.set-card')[0].text()).toContain('界面语言')
+    await wrapper.find('.lang-option:not(.active)').trigger('click')
+    await flushPromises()
+    expect(document.documentElement.lang).toBe('en')
+    expect(localStorage.getItem('solune.locale')).toBe('en')
+    expect(wrapper.text()).toContain('Interface Language')
+    expect(wrapper.text()).toContain('Appearance')
+    expect(wrapper.text()).toContain('Personal API Keys')
+    expect(toastSpy).toHaveBeenCalledWith('Interface language switched to English', 'success', 1800)
+    expect(mockedApi).toHaveBeenCalledWith('/auth/me', {
+      method: 'PATCH',
+      body: { preferences: { language: 'en' } },
+    })
+    // switch back to Chinese
+    const chinese = wrapper.findAll('.lang-option')[0]
+    await chinese.trigger('click')
+    await flushPromises()
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(localStorage.getItem('solune.locale')).toBe('zh-CN')
+    expect(wrapper.text()).toContain('外观主题')
+    // clicking the already active language is a no-op
+    const calls = mockedApi.mock.calls.length
+    await chinese.trigger('click')
+    expect(mockedApi.mock.calls.length).toBe(calls)
   })
 
   it('defaults autoplay to on and shows member role without preferences', async () => {

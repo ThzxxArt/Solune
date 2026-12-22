@@ -1,0 +1,23 @@
+[plugin]
+id = "storage.webdav"
+name = "存储后端 · WebDAV"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+description = "把 WebDAV / Nextcloud / OwnCloud / 坚果云等远程目录挂载为 Solune 媒体库存储：只读遍历、按需下载到本地缓存后探测、刮削与播放。在管理侧「存储」中新增实例并填写地址与账号。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "☁️"
+homepage = "https://www.rfc-editor.org/rfc/rfc4918"
+
+[permissions]
+"net.outbound" = ["*"]
+
+[[capabilities]]
+point = "storage.backend"
+name = "storage.webdav"
+priority = 50
+
+[capabilities.meta]
+label = "WebDAV 远程存储"
+description = "PROPFIND / GET 读取远程 WebDAV 目录并缓存到本地"

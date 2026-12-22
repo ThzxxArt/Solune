@@ -1,71 +1,34 @@
-"""Storage abstraction and the built-in local filesystem backend."""
+"""Kernel storage manager: local filesystem backend plus plugin-provided remote backends."""
 
 from __future__ import annotations
 
-import fnmatch
-import hashlib
+import asyncio
 import os
-import re
+import tempfile
 from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_EXCLUDES = (
-    "@eaDir",
-    "#recycle",
-    ".Trash",
-    ".Trashes",
-    "$RECYCLE.BIN",
-    "System Volume Information",
-    "node_modules",
-    ".git",
-    "lost+found",
-    ".thumbnails",
+from solune_plugin_sdk.storage import (
+    DEFAULT_EXCLUDES,
+    FoundFile,
+    RemoteCacheBackend,
+    RemoteFile,
+    compile_excludes,
+    is_excluded,
+    safe_join,
 )
 
-
-@dataclass(slots=True)
-class FoundFile:
-    rel_path: str
-    abs_path: str
-    size: int
-    mtime: float
-
-
-def safe_join(root: Path, rel: str) -> Path:
-    """Resolve ``rel`` under ``root`` and refuse path traversal."""
-
-    root_resolved = root.resolve()
-    target = (root_resolved / rel).resolve()
-    if target != root_resolved and root_resolved not in target.parents:
-        raise ValueError(f"path escapes root: {rel!r}")
-    return target
-
-
-def is_excluded(rel_path: str, name: str, patterns: list[re.Pattern[str]] | None = None) -> bool:
-    if name in DEFAULT_EXCLUDES or name.startswith(".") or name.startswith("._"):
-        return True
-    if patterns:
-        for pattern in patterns:
-            if pattern.search(rel_path):
-                return True
-    return False
-
-
-def compile_excludes(excludes: list[str] | None) -> list[re.Pattern[str]]:
-    compiled: list[re.Pattern[str]] = []
-    for raw in excludes or []:
-        item = raw.strip()
-        if not item:
-            continue
-        try:
-            # Treat entries without regex metacharacters as glob patterns.
-            if not any(ch in item for ch in "[]()^$|\\+?{}"):
-                item = fnmatch.translate(item)
-            compiled.append(re.compile(item, re.IGNORECASE))
-        except re.error:
-            compiled.append(re.compile(re.escape(item), re.IGNORECASE))
-    return compiled
+__all__ = [
+    "DEFAULT_EXCLUDES",
+    "FoundFile",
+    "LocalStorageBackend",
+    "RemoteCacheBackend",
+    "RemoteFile",
+    "StorageManager",
+    "compile_excludes",
+    "is_excluded",
+    "safe_join",
+]
 
 
 class LocalStorageBackend:
@@ -99,8 +62,9 @@ class LocalStorageBackend:
         if not root.is_dir():
             return
         patterns = compile_excludes(excludes)
-        base_depth = len(root.parts)
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            if should_cancel is not None and callable(should_cancel) and should_cancel():
+                return
             current = Path(dirpath)
             rel_dir = current.relative_to(root)
             rel_dir_str = "" if str(rel_dir) == "." else rel_dir.as_posix()
@@ -128,11 +92,12 @@ class LocalStorageBackend:
                 if not stat.st_size:
                     continue
                 yield FoundFile(rel_path=rel, abs_path=str(full), size=stat.st_size, mtime=stat.st_mtime)
-        _ = base_depth
 
     @staticmethod
     def quick_fingerprint(path: str | Path) -> str:
         """Fast content fingerprint: size + first/last 64 KiB SHA-1."""
+
+        import hashlib
 
         target = Path(path)
         size = target.stat().st_size
@@ -150,11 +115,73 @@ class LocalStorageBackend:
 
 
 class StorageManager:
-    """Resolves storage backends; v1 ships local storage, plugins may register more later."""
+    """Resolves storage backends: built-in local disk plus plugin-provided remote backends."""
 
-    def __init__(self) -> None:
+    def __init__(self, settings: object | None = None) -> None:
+        self.settings = settings
+        self.registry: object | None = None
         self._backends: dict[str, object] = {"local": LocalStorageBackend()}
 
+    def bind(self, registry: object) -> None:
+        self.registry = registry
+
+    @property
+    def cache_root(self) -> Path:
+        base = getattr(self.settings, "cache_dir", None) or (Path(tempfile.gettempdir()) / "solune-cache")
+        return Path(base) / "storage"
+
+    def backend_for(
+        self, plugin_id: str, config: dict | None = None, *, storage_id: str = "local"
+    ) -> object | None:
+        if not plugin_id or plugin_id == "local":
+            return self._backends["local"]
+        if self.registry is None or not hasattr(self.registry, "one"):
+            return None
+        try:
+            record = self.registry.one("storage.backend", name=plugin_id)  # type: ignore[attr-defined]
+        except Exception:
+            record = None
+        if record is None:
+            return None
+        impl = record.impl
+        cache_root = self.cache_root / (storage_id or "default")
+        if hasattr(impl, "for_config"):
+            return impl.for_config(config or {}, cache_root=cache_root, storage_id=storage_id)
+        if callable(impl):
+            return impl(config or {}, cache_root=cache_root, storage_id=storage_id)
+        return impl
+
     def get(self, plugin_id: str = "local") -> LocalStorageBackend:
-        backend = self._backends.get(plugin_id or "local") or self._backends["local"]
-        return backend  # type: ignore[return-value]
+        """Backwards-compatible lookup: unknown ids fall back to local disk."""
+
+        if plugin_id in ("", "local"):
+            return self._backends["local"]  # type: ignore[return-value]
+        backend = self.backend_for(plugin_id, {})
+        return backend if backend is not None else self._backends["local"]  # type: ignore[return-value]
+
+    async def path_for(self, db: object, file: object) -> Path:
+        """Resolve the local filesystem path for a MediaFile (direct or via remote cache)."""
+
+        root_path = str(getattr(file, "root_path", ""))
+        rel_path = str(getattr(file, "rel_path", ""))
+        storage_id = str(getattr(file, "storage_id", "local") or "local")
+        fallback = Path(root_path).expanduser() / rel_path
+        if storage_id == "local":
+            return fallback
+        try:
+            from .models import Storage
+
+            storage = await db.get(Storage, storage_id)  # type: ignore[attr-defined]
+        except Exception:
+            storage = None
+        if storage is None or getattr(storage, "plugin_id", "local") in ("", "local"):
+            return fallback
+        backend = self.backend_for(
+            str(storage.plugin_id), dict(getattr(storage, "config", {}) or {}), storage_id=storage_id
+        )
+        if backend is None or not hasattr(backend, "resolve"):
+            return fallback
+        try:
+            return await asyncio.to_thread(backend.resolve, root_path, rel_path)  # type: ignore[attr-defined]
+        except Exception:
+            return fallback

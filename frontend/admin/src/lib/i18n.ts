@@ -1,0 +1,80 @@
+import { computed, ref } from 'vue'
+import shellDict from './locales/shell'
+import viewsADict from './locales/views-a'
+import viewsBDict from './locales/views-b'
+
+export type Locale = 'zh-CN' | 'en'
+
+const STORAGE_KEY = 'solune.locale'
+
+function detectLocale(): Locale {
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY)
+    if (stored === 'en' || stored === 'zh-CN') return stored
+  } catch {
+    /* ignore */
+  }
+  return 'zh-CN'
+}
+
+const initial = detectLocale()
+export const locale = ref<Locale>(initial)
+if (typeof document !== 'undefined') {
+  document.documentElement.lang = initial === 'en' ? 'en' : 'zh-CN'
+}
+
+const EN: Record<string, string> = {
+  ...shellDict,
+  ...viewsADict,
+  ...viewsBDict,
+}
+
+export const isEnglish = computed(() => locale.value === 'en')
+
+export function setLocale(next: Locale) {
+  locale.value = next
+  try {
+    localStorage.setItem(STORAGE_KEY, next)
+  } catch {
+    /* ignore */
+  }
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN'
+  }
+}
+
+export function toggleLocale() {
+  setLocale(locale.value === 'en' ? 'zh-CN' : 'en')
+}
+
+export function t(text: string, params?: Record<string, string | number>): string {
+  let out = text
+  if (locale.value === 'en') {
+    out = EN[text] ?? text
+  }
+  if (params) {
+    for (const [key, value] of Object.entries(params)) {
+      out = out.split(`{${key}}`).join(String(value))
+    }
+  }
+  return out
+}
+
+export function te(text: string, english: string, params?: Record<string, string | number>): string {
+  let out = locale.value === 'en' ? english : text
+  if (params) {
+    for (const [key, value] of Object.entries(params)) {
+      out = out.split(`{${key}}`).join(String(value))
+    }
+  }
+  return out
+}
+
+export function localizedDate(value?: string | number | Date | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString(locale.value === 'en' ? 'en-US' : 'zh-CN', { hour12: false })
+}
+
+export const englishDictionary = EN

@@ -1,4 +1,10 @@
-"""Hardware-accelerated H.264 encoder detection with a safe software fallback."""
+"""Hardware-accelerated H.264 encoder detection with a safe software fallback.
+
+Supported acceleration backends: NVIDIA NVENC, Intel Quick Sync (QSV), AMD AMF,
+Linux VA-API (``h264_vaapi``) and Apple VideoToolbox. Every candidate is verified with a
+tiny real encode before it is selected; if the driver or device is unavailable we fall back
+to the next candidate and ultimately libx264.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +20,7 @@ H264_CANDIDATES: tuple[tuple[str, str, str], ...] = (
     ("nvenc", "h264_nvenc", "NVIDIA NVENC"),
     ("qsv", "h264_qsv", "Intel Quick Sync (QSV)"),
     ("amf", "h264_amf", "AMD AMF"),
+    ("vaapi", "h264_vaapi", "VA-API (Linux)"),
     ("videotoolbox", "h264_videotoolbox", "Apple VideoToolbox"),
 )
 
@@ -61,6 +68,19 @@ def pick_candidate(available: list[str], preferred: str) -> tuple[str, str, str]
     return None
 
 
+def candidate_order(available: list[str], preferred: str) -> list[tuple[str, str, str]]:
+    """Return every usable candidate in preference order (for selftest fallbacks)."""
+
+    preferred = (preferred or "auto").strip().lower()
+    ordered: list[tuple[str, str, str]] = []
+    for key, encoder, label in H264_CANDIDATES:
+        if encoder not in available:
+            continue
+        if preferred == "auto" or preferred in {key, encoder}:
+            ordered.append((key, encoder, label))
+    return ordered
+
+
 async def _run_quiet(args: list[str], limit: float = 20.0) -> tuple[int, str]:
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -78,29 +98,31 @@ async def _run_quiet(args: list[str], limit: float = 20.0) -> tuple[int, str]:
     return proc.returncode or 0, (out or b"").decode("utf-8", errors="replace")
 
 
-async def selftest_encoder(settings: Settings, encoder: str) -> bool:
-    """Encode a few tiny frames to /dev/null to verify the encoder actually works."""
+def selftest_args(settings: Settings, encoder: str) -> list[str]:
+    """Build the tiny encode command used to verify an encoder actually works."""
 
-    args = [
-        settings.ffmpeg,
-        "-hide_banner",
-        "-loglevel",
-        "error",
+    args = [settings.ffmpeg, "-hide_banner", "-loglevel", "error"]
+    if encoder == "h264_vaapi":
+        args += ["-vaapi_device", settings.hwaccel_device]
+    args += [
         "-f",
         "lavfi",
         "-i",
         "color=c=black:s=256x144:d=0.2:r=25",
         "-frames:v",
         "3",
-        "-c:v",
-        encoder,
-        "-pix_fmt",
-        "yuv420p",
-        "-f",
-        "null",
-        "-",
     ]
-    code, _out = await _run_quiet(args, limit=25.0)
+    if encoder == "h264_vaapi":
+        args += ["-vf", "format=nv12,hwupload", "-c:v", encoder, "-f", "null", "-"]
+    else:
+        args += ["-c:v", encoder, "-pix_fmt", "yuv420p", "-f", "null", "-"]
+    return args
+
+
+async def selftest_encoder(settings: Settings, encoder: str) -> bool:
+    """Encode a few tiny frames to /dev/null to verify the encoder actually works."""
+
+    code, _out = await _run_quiet(selftest_args(settings, encoder), limit=25.0)
     return code == 0
 
 
@@ -108,7 +130,7 @@ async def detect_hardware(settings: Settings) -> HardwareInfo:
     """Detect the best usable H.264 encoder.
 
     ``settings.hwaccel``: ``auto`` (detect + self-test), ``none`` (force libx264),
-    or an explicit key/encoder name (``nvenc``, ``qsv``, ``amf``, ``videotoolbox``).
+    or an explicit key/encoder name (``nvenc``, ``qsv``, ``amf``, ``vaapi``, ``videotoolbox``).
     """
 
     preferred = (settings.hwaccel or "auto").strip().lower()
@@ -119,12 +141,13 @@ async def detect_hardware(settings: Settings) -> HardwareInfo:
     if code != 0:
         return HardwareInfo()
     available = parse_h264_encoders(output)
-    candidate = pick_candidate(available, preferred)
-    if candidate is None:
-        return HardwareInfo(available_encoders=available)
-    key, encoder, label = candidate
-    # In "auto" mode and for explicit requests, make sure the encoder really works on this machine
-    # (drivers may be missing even when ffmpeg was built with the encoder).
-    if (preferred == "auto" or preferred in {key, encoder}) and not await selftest_encoder(settings, encoder):
-        return HardwareInfo(available_encoders=available)
-    return HardwareInfo(encoder=encoder, name=label, acceleration=key, available_encoders=available)
+    for key, encoder, label in candidate_order(available, preferred):
+        # Drivers may be missing even when ffmpeg was built with the encoder, so always verify.
+        if await selftest_encoder(settings, encoder):
+            return HardwareInfo(
+                encoder=encoder,
+                name=label,
+                acceleration=key,
+                available_encoders=available,
+            )
+    return HardwareInfo(available_encoders=available)

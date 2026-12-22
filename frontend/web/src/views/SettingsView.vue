@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import {
   Check,
   Copy,
   KeyRound,
+  Languages,
   Moon,
   Palette,
   PlayCircle,
@@ -14,6 +15,7 @@ import {
   UserRound,
 } from 'lucide-vue-next'
 import { api, errorMessage, tokenStore } from '@/lib/api'
+import { locale, localizedDate, setLocale, t } from '@/lib/i18n'
 import { isTvMode, setTvMode } from '@/lib/tv'
 import type { ThemeName } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
@@ -37,17 +39,17 @@ const createdKey = ref('')
 const creatingKey = ref(false)
 const copied = ref(false)
 
-const THEMES: { id: ThemeName; label: string; desc: string; icon: typeof Moon }[] = [
-  { id: 'dark', label: '墨夜', desc: '默认主题 · 暗夜流光影院感', icon: Moon },
-  { id: 'light', label: '宣纸白', desc: '温暖纸色 · 白天与明亮环境更舒适', icon: Sun },
-]
+const THEMES = computed<{ id: ThemeName; label: string; desc: string; icon: typeof Moon }[]>(() => [
+  { id: 'dark', label: t('墨夜'), desc: t('默认主题 · 暗夜流光影院感'), icon: Moon },
+  { id: 'light', label: t('宣纸白'), desc: t('温暖纸色 · 白天与明亮环境更舒适'), icon: Sun },
+])
 
 onMounted(() => {
   nameDraft.value = auth.user?.displayName || ''
   void loadKeys()
 })
 
-async function savePreferences(patch: Record<string, any>, message = '偏好已保存') {
+async function savePreferences(patch: Record<string, any>, message = t('偏好已保存')) {
   try {
     await auth.updateProfile({ preferences: patch })
     ui.toast(message, 'success', 1800)
@@ -61,14 +63,14 @@ async function savePreferences(patch: Record<string, any>, message = '偏好已�
 async function chooseTheme(theme: ThemeName) {
   if (ui.theme === theme) return
   ui.setTheme(theme)
-  const ok = await savePreferences({ theme }, theme === 'light' ? '已切换到宣纸白主题' : '已切换到墨夜主题')
+  const ok = await savePreferences({ theme }, theme === 'light' ? t('已切换到宣纸白主题') : t('已切换到墨夜主题'))
   if (!ok) ui.syncPreferences(auth.user?.preferences)
 }
 
 async function saveAutoplay() {
   savingAutoplay.value = true
   try {
-    await savePreferences({ autoplayNext: autoplayNext.value }, autoplayNext.value ? '已开启自动连播下一集' : '已关闭自动连播下一集')
+    await savePreferences({ autoplayNext: autoplayNext.value }, autoplayNext.value ? t('已开启自动连播下一集') : t('已关闭自动连播下一集'))
   } finally {
     savingAutoplay.value = false
   }
@@ -77,19 +79,26 @@ async function saveAutoplay() {
 async function toggleTvMode() {
   tvMode.value = !tvMode.value
   setTvMode(tvMode.value)
-  await savePreferences({ tvMode: tvMode.value }, tvMode.value ? '已开启 TV 焦点模式' : '已关闭 TV 焦点模式')
+  await savePreferences({ tvMode: tvMode.value }, tvMode.value ? t('已开启 TV 焦点模式') : t('已关闭 TV 焦点模式'))
+}
+
+async function chooseLocale(next: 'zh-CN' | 'en') {
+  if (locale.value === next) return
+  setLocale(next)
+  ui.toast(next === 'en' ? t('界面语言已切换为 English') : t('界面语言已切换为简体中文'), 'success', 1800)
+  await savePreferences({ language: next }, t('语言偏好已保存'))
 }
 
 async function saveName() {
   const value = nameDraft.value.trim()
   if (!value) {
-    ui.toast('昵称不能为空', 'info')
+    ui.toast(t('昵称不能为空'), 'info')
     return
   }
   savingName.value = true
   try {
     await auth.updateProfile({ displayName: value })
-    ui.toast('昵称已更新', 'success')
+    ui.toast(t('昵称已更新'), 'success')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -99,15 +108,15 @@ async function saveName() {
 
 async function changePassword() {
   if (!password.current || !password.next) {
-    ui.toast('请填写当前密码与新密码', 'info')
+    ui.toast(t('请填写当前密码与新密码'), 'info')
     return
   }
   if (password.next.length < 8) {
-    ui.toast('新密码至少需要 8 位', 'info')
+    ui.toast(t('新密码至少需要 8 位'), 'info')
     return
   }
   if (password.next !== password.confirm) {
-    ui.toast('两次输入的新密码不一致', 'info')
+    ui.toast(t('两次输入的新密码不一致'), 'info')
     return
   }
   savingPassword.value = true
@@ -120,7 +129,7 @@ async function changePassword() {
     password.current = ''
     password.next = ''
     password.confirm = ''
-    ui.toast('密码已更新，其他设备上的登录已全部退出', 'success', 3200)
+    ui.toast(t('密码已更新，其他设备上的登录已全部退出'), 'success', 3200)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -140,7 +149,7 @@ async function loadKeys() {
 async function createKey() {
   const name = newKeyName.value.trim()
   if (!name) {
-    ui.toast('请为密钥起一个名字', 'info')
+    ui.toast(t('请为密钥起一个名字'), 'info')
     return
   }
   creatingKey.value = true
@@ -150,7 +159,7 @@ async function createKey() {
     copied.value = false
     newKeyName.value = ''
     await loadKeys()
-    ui.toast('API 密钥已创建，请立即复制保存', 'success')
+    ui.toast(t('API 密钥已创建，请立即复制保存'), 'success')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -164,14 +173,14 @@ async function copyKey() {
     copied.value = true
     window.setTimeout(() => (copied.value = false), 1600)
   } catch {
-    ui.toast('复制失败，请手动选择密钥文本复制', 'error')
+    ui.toast(t('复制失败，请手动选择密钥文本复制'), 'error')
   }
 }
 
 async function deleteKey(key: any) {
   try {
     await api(`/auth/me/api-keys/${key.id}`, { method: 'DELETE' })
-    ui.toast('API 密钥已删除', 'success')
+    ui.toast(t('API 密钥已删除'), 'success')
     await loadKeys()
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -179,27 +188,49 @@ async function deleteKey(key: any) {
 }
 
 function fmtDate(value?: string | null): string {
-  if (!value) return '从未使用'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { hour12: false })
+  if (!value) return t('从未使用')
+  return localizedDate(value) || '—'
 }
 </script>
 
 <template>
   <div class="container settings">
     <header class="settings-head">
-      <p class="settings-head__eyebrow"><Palette :size="14" /> 设置</p>
-      <h1>把拾光，调成<span class="text-gradient">你喜欢的样子</span></h1>
-      <p class="settings-head__desc">主题与播放偏好会跟随你的账号同步到每一台设备；账户安全设置仅对当前账号生效。</p>
+      <p class="settings-head__eyebrow"><Palette :size="14" /> {{ t('设置') }}</p>
+      <h1>{{ t('把拾光，调成') }}<span class="text-gradient">{{ t('你喜欢的样子') }}</span></h1>
+      <p class="settings-head__desc">{{ t('主题与播放偏好会跟随你的账号同步到每一台设备；账户安全设置仅对当前账号生效。') }}</p>
     </header>
+
+    <!-- Language -->
+    <section class="set-card glass">
+      <div class="set-card__head">
+        <span class="set-card__icon"><Languages :size="19" /></span>
+        <div>
+          <h2>{{ t('界面语言') }}</h2>
+          <p>{{ t('切换后立即生效，并保存为你的语言偏好；管理后台与用户侧共用同一语言设置。') }}</p>
+        </div>
+      </div>
+      <div class="lang-options">
+        <button class="lang-option" :class="{ active: locale === 'zh-CN' }" type="button" @click="chooseLocale('zh-CN')">
+          <strong>{{ t('简体中文') }}</strong>
+          <small>Chinese (Simplified)</small>
+          <Check v-if="locale === 'zh-CN'" :size="15" :stroke-width="3" />
+        </button>
+        <button class="lang-option" :class="{ active: locale === 'en' }" type="button" @click="chooseLocale('en')">
+          <strong>English</strong>
+          <small>English (US)</small>
+          <Check v-if="locale === 'en'" :size="15" :stroke-width="3" />
+        </button>
+      </div>
+    </section>
 
     <!-- Appearance -->
     <section class="set-card glass">
       <div class="set-card__head">
         <span class="set-card__icon"><Palette :size="19" /></span>
         <div>
-          <h2>外观主题</h2>
-          <p>切换后会立即生效，并保存到你的账号偏好中。</p>
+          <h2>{{ t('外观主题') }}</h2>
+          <p>{{ t('切换后会立即生效，并保存到你的账号偏好中。') }}</p>
         </div>
       </div>
       <div class="theme-options">
@@ -229,20 +260,21 @@ function fmtDate(value?: string | null): string {
       <div class="set-card__head">
         <span class="set-card__icon"><PlayCircle :size="19" /></span>
         <div>
-          <h2>播放偏好</h2>
-          <p>控制剧集、综艺与短剧的连播行为。</p>
+          <h2>{{ t('播放偏好') }}</h2>
+          <p>{{ t('控制剧集、综艺与短剧的连播行为。') }}</p>
         </div>
       </div>
       <div class="set-row">
         <div>
-          <strong>自动连播下一集</strong>
-          <small>当前一集播放结束后，自动进入下一集（可在播放器里随时手动切换）。</small>
+          <strong>{{ t('自动连播下一集') }}</strong>
+          <small>{{ t('当前一集播放结束后，自动进入下一集（可在播放器里随时手动切换）。') }}</small>
         </div>
         <button
           class="switch"
           :class="{ on: autoplayNext }"
           type="button"
           role="switch"
+          :aria-label="t('自动连播下一集')"
           :aria-checked="autoplayNext"
           :disabled="savingAutoplay"
           @click="autoplayNext = !autoplayNext; saveAutoplay()"
@@ -252,15 +284,15 @@ function fmtDate(value?: string | null): string {
       </div>
       <div class="set-row">
         <div>
-          <strong>TV 焦点模式</strong>
-          <small>为大屏与遥控器优化：方向键在按钮和卡片间移动、焦点高亮更明显、字号更大；也可在地址后加 <code>?tv=1</code> 临时开启。</small>
+          <strong>{{ t('TV 焦点模式') }}</strong>
+          <small>{{ t('为大屏与遥控器优化：方向键在按钮和卡片间移动、焦点高亮更明显、字号更大；也可在地址后加') }} <code>?tv=1</code> {{ t('临时开启。') }}</small>
         </div>
         <button
           class="switch"
           :class="{ on: tvMode }"
           type="button"
           role="switch"
-          aria-label="TV 焦点模式"
+          :aria-label="t('TV 焦点模式')"
           :aria-checked="tvMode"
           @click="toggleTvMode"
         >
@@ -274,18 +306,18 @@ function fmtDate(value?: string | null): string {
       <div class="set-card__head">
         <span class="set-card__icon"><UserRound :size="19" /></span>
         <div>
-          <h2>账户资料</h2>
-          <p>昵称会显示在侧边栏、首页问候语与一起看放映厅中。</p>
+          <h2>{{ t('账户资料') }}</h2>
+          <p>{{ t('昵称会显示在侧边栏、首页问候语与一起看放映厅中。') }}</p>
         </div>
       </div>
       <form class="inline-form" @submit.prevent="saveName">
         <label class="field-input">
-          <span>昵称</span>
-          <input v-model="nameDraft" type="text" maxlength="64" placeholder="你的昵称" />
+          <span>{{ t('昵称') }}</span>
+          <input v-model="nameDraft" type="text" maxlength="64" :placeholder="t('你的昵称')" />
         </label>
-        <button class="btn btn-primary" type="submit" :disabled="savingName"><Save :size="16" /> 保存昵称</button>
+        <button class="btn btn-primary" type="submit" :disabled="savingName"><Save :size="16" /> {{ t('保存昵称') }}</button>
       </form>
-      <p class="set-note">登录用户名：<code>@{{ auth.user?.username }}</code> · 角色：{{ auth.isAdmin ? '管理员' : '成员' }}</p>
+      <p class="set-note">{{ t('登录用户名：') }}<code>@{{ auth.user?.username }}</code> · {{ t('角色：') }}{{ auth.isAdmin ? t('管理员') : t('成员') }}</p>
     </section>
 
     <!-- Security -->
@@ -293,24 +325,24 @@ function fmtDate(value?: string | null): string {
       <div class="set-card__head">
         <span class="set-card__icon"><ShieldCheck :size="19" /></span>
         <div>
-          <h2>修改密码</h2>
-          <p>修改后，其他设备上的登录会话会全部失效，仅当前设备保持登录。</p>
+          <h2>{{ t('修改密码') }}</h2>
+          <p>{{ t('修改后，其他设备上的登录会话会全部失效，仅当前设备保持登录。') }}</p>
         </div>
       </div>
       <form class="password-form" @submit.prevent="changePassword">
         <label class="field-input">
-          <span>当前密码</span>
-          <input v-model="password.current" type="password" autocomplete="current-password" placeholder="输入当前密码" />
+          <span>{{ t('当前密码') }}</span>
+          <input v-model="password.current" type="password" autocomplete="current-password" :placeholder="t('输入当前密码')" />
         </label>
         <label class="field-input">
-          <span>新密码</span>
-          <input v-model="password.next" type="password" autocomplete="new-password" placeholder="至少 8 位" />
+          <span>{{ t('新密码') }}</span>
+          <input v-model="password.next" type="password" autocomplete="new-password" :placeholder="t('至少 8 位')" />
         </label>
         <label class="field-input">
-          <span>确认新密码</span>
-          <input v-model="password.confirm" type="password" autocomplete="new-password" placeholder="再输入一次新密码" />
+          <span>{{ t('确认新密码') }}</span>
+          <input v-model="password.confirm" type="password" autocomplete="new-password" :placeholder="t('再输入一次新密码')" />
         </label>
-        <button class="btn btn-primary" type="submit" :disabled="savingPassword"><ShieldCheck :size="16" /> 更新密码</button>
+        <button class="btn btn-primary" type="submit" :disabled="savingPassword"><ShieldCheck :size="16" /> {{ t('更新密码') }}</button>
       </form>
     </section>
 
@@ -319,31 +351,31 @@ function fmtDate(value?: string | null): string {
       <div class="set-card__head">
         <span class="set-card__icon"><KeyRound :size="19" /></span>
         <div>
-          <h2>个人 API 密钥</h2>
-          <p>用于脚本或第三方播放器访问拾光 API（作为 <code>Authorization: Bearer sl_…</code> 使用）。密钥只会完整显示一次。</p>
+          <h2>{{ t('个人 API 密钥') }}</h2>
+          <p>{{ t('用于脚本或第三方播放器访问拾光 API（作为') }} <code>Authorization: Bearer sl_…</code> {{ t('使用）。密钥只会完整显示一次。') }}</p>
         </div>
       </div>
 
       <transition name="fade">
         <div v-if="createdKey" class="created-key">
           <div class="created-key__text">
-            <small>请立即复制保存，关闭后将无法再次查看：</small>
+            <small>{{ t('请立即复制保存，关闭后将无法再次查看：') }}</small>
             <code class="created-key__value">{{ createdKey }}</code>
           </div>
           <button class="btn btn-ghost btn-sm" type="button" @click="copyKey">
             <Check v-if="copied" :size="15" />
             <Copy v-else :size="15" />
-            {{ copied ? '已复制' : '复制密钥' }}
+            {{ copied ? t('已复制') : t('复制密钥') }}
           </button>
         </div>
       </transition>
 
       <form class="inline-form" @submit.prevent="createKey">
         <label class="field-input">
-          <span>新密钥名称</span>
-          <input v-model="newKeyName" type="text" maxlength="120" placeholder="例如：客厅电视、自动化脚本" />
+          <span>{{ t('新密钥名称') }}</span>
+          <input v-model="newKeyName" type="text" maxlength="120" :placeholder="t('例如：客厅电视、自动化脚本')" />
         </label>
-        <button class="btn btn-ghost" type="submit" :disabled="creatingKey"><KeyRound :size="16" /> 创建密钥</button>
+        <button class="btn btn-ghost" type="submit" :disabled="creatingKey"><KeyRound :size="16" /> {{ t('创建密钥') }}</button>
       </form>
 
       <ul v-if="apiKeys.length" class="key-list">
@@ -351,14 +383,14 @@ function fmtDate(value?: string | null): string {
           <span class="key-item__icon"><KeyRound :size="16" /></span>
           <div class="key-item__text">
             <strong class="clamp-1">{{ key.name }}</strong>
-            <small><code>{{ key.prefix }}…</code> · 创建于 {{ fmtDate(key.createdAt) }} · 最近使用：{{ fmtDate(key.lastUsedAt) }}</small>
+            <small><code>{{ key.prefix }}…</code> · {{ t('创建于 {date}', { date: fmtDate(key.createdAt) }) }} · {{ t('最近使用：{date}', { date: fmtDate(key.lastUsedAt) }) }}</small>
           </div>
-          <button class="btn-icon key-item__delete" type="button" :aria-label="`删除密钥 ${key.name}`" title="删除密钥" @click="deleteKey(key)">
+          <button class="btn-icon key-item__delete" type="button" :aria-label="t('删除密钥 {name}', { name: key.name })" :title="t('删除密钥')" @click="deleteKey(key)">
             <Trash2 :size="15" />
           </button>
         </li>
       </ul>
-      <p v-else class="set-note">还没有创建任何 API 密钥。</p>
+      <p v-else class="set-note">{{ t('还没有创建任何 API 密钥。') }}</p>
     </section>
   </div>
 </template>
@@ -413,6 +445,43 @@ function fmtDate(value?: string | null): string {
   color: var(--sol-gold-soft);
   background: rgba(246, 182, 75, 0.1);
   border: 1px solid rgba(246, 182, 75, 0.22);
+}
+.lang-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+.lang-option {
+  position: relative;
+  display: grid;
+  gap: 3px;
+  min-width: 170px;
+  padding: 11px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--sol-border);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--sol-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s, background 0.2s;
+}
+.lang-option strong {
+  font-size: 13.5px;
+}
+.lang-option small {
+  font-size: 11.5px;
+  color: var(--sol-text-3);
+}
+.lang-option.active {
+  border-color: rgba(246, 182, 75, 0.55);
+  background: rgba(246, 182, 75, 0.1);
+}
+.lang-option svg {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  color: var(--sol-gold);
 }
 .set-card__head h2 {
   font-size: 17px;

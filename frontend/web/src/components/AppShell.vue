@@ -24,6 +24,8 @@ import MusicBar from './MusicBar.vue'
 import SearchPalette from './SearchPalette.vue'
 import ToastHost from './ToastHost.vue'
 import { gradientFor } from '@/lib/media'
+import { t } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 import type { KindInfo } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
@@ -75,21 +77,23 @@ const isCinema = computed(() => {
 })
 
 const tabs = computed(() => [
-  { to: '/', label: '首页', icon: House, active: route.name === 'home' },
-  { to: cinemaTarget.value, label: '影视', icon: Clapperboard, active: isCinema.value },
-  { to: '/shorts', label: '短视频', icon: PlaySquare, active: route.name === 'shorts' },
-  { to: '/music', label: '音乐', icon: Music, active: route.name === 'music' },
-  { to: '/me', label: '我的', icon: UserIcon, active: route.name === 'me' },
+  { to: '/', label: t('首页'), icon: House, active: route.name === 'home' },
+  { to: cinemaTarget.value, label: t('影视'), icon: Clapperboard, active: isCinema.value },
+  { to: '/shorts', label: t('短视频'), icon: PlaySquare, active: route.name === 'shorts' },
+  { to: '/music', label: t('音乐'), icon: Music, active: route.name === 'music' },
+  { to: '/me', label: t('我的'), icon: UserIcon, active: route.name === 'me' },
 ])
 
 const greeting = computed(() => {
   const hour = new Date().getHours()
-  if (hour < 6) return '夜深了'
-  if (hour < 11) return '早上好'
-  if (hour < 13) return '中午好'
-  if (hour < 18) return '下午好'
-  return '晚上好'
+  if (hour < 6) return t('夜深了')
+  if (hour < 11) return t('早上好')
+  if (hour < 13) return t('中午好')
+  if (hour < 18) return t('下午好')
+  return t('晚上好')
 })
+const userName = computed(() => auth.user?.displayName || auth.user?.username || '')
+const greetingLine = computed(() => t('{greeting}，{name}', { greeting: greeting.value, name: userName.value }))
 const initial = computed(() => (auth.user?.displayName || auth.user?.username || '拾').slice(0, 1))
 const avatarBg = computed(() => gradientFor(auth.user?.username || 'solune'))
 
@@ -103,7 +107,7 @@ async function boot() {
   try {
     await Promise.all([libraryStore.load(), libraryStore.loadPlugins()])
   } catch (error) {
-    ui.toast(error instanceof Error ? error.message : '加载媒体库失败', 'error')
+    ui.toast(error instanceof Error ? error.message : t('加载媒体库失败'), 'error')
   }
 }
 
@@ -121,24 +125,24 @@ async function logout() {
   <div class="shell" :class="{ 'has-player': !!player.current }">
     <aside class="sidebar">
       <router-link to="/" class="brand">
-        <img src="/branding/logo-mark.svg" alt="Solune" class="brand__mark" />
+        <img :src="withBase('/branding/logo-mark.svg')" alt="Solune" class="brand__mark" />
         <span class="brand__name">Solune</span>
         <span class="brand__cn">拾光</span>
       </router-link>
 
-      <nav class="side-nav" aria-label="主导航">
-        <p class="side-label">发现</p>
+      <nav class="side-nav" :aria-label="t('主导航')">
+        <p class="side-label">{{ t('发现') }}</p>
         <router-link to="/" class="side-link" :class="{ active: route.name === 'home' }">
           <House :size="18" />
-          <span>首页</span>
+          <span>{{ t('首页') }}</span>
         </router-link>
         <button class="side-link" type="button" :class="{ active: ui.paletteOpen }" @click="ui.openPalette()">
           <Search :size="18" />
-          <span>搜索</span>
+          <span>{{ t('搜索') }}</span>
           <kbd>⌘K</kbd>
         </button>
 
-        <p class="side-label">媒体库</p>
+        <p class="side-label">{{ t('媒体库') }}</p>
         <template v-if="mediaNav.length">
           <router-link v-for="item in mediaNav" :key="item.kind.kind" :to="item.to" class="side-link" :class="{ active: isActive(item.to) }">
             <component :is="item.icon" :size="18" />
@@ -147,27 +151,27 @@ async function logout() {
           </router-link>
         </template>
         <p v-else class="side-empty">
-          还没有媒体库。<br />
-          <a v-if="auth.isAdmin" href="/admin/">去管理后台创建 →</a>
-          <span v-else>请联系管理员创建媒体库。</span>
+          {{ t('还没有媒体库。') }}<br />
+          <a v-if="auth.isAdmin" :href="withBase('/admin/')">{{ t('去管理后台创建 →') }}</a>
+          <span v-else>{{ t('请联系管理员创建媒体库。') }}</span>
         </p>
 
-        <p class="side-label">我的</p>
+        <p class="side-label">{{ t('我的') }}</p>
         <router-link to="/me" class="side-link" :class="{ active: route.name === 'me' }">
           <UserIcon :size="18" />
-          <span>播放记录与收藏</span>
+          <span>{{ t('播放记录与收藏') }}</span>
         </router-link>
         <router-link to="/collections" class="side-link" :class="{ active: route.name === 'collections' || route.name === 'collection' }">
           <ListVideo :size="18" />
-          <span>我的片单</span>
+          <span>{{ t('我的片单') }}</span>
         </router-link>
         <router-link to="/settings" class="side-link" :class="{ active: route.name === 'settings' }">
           <SlidersHorizontal :size="18" />
-          <span>设置</span>
+          <span>{{ t('设置') }}</span>
         </router-link>
-        <a v-if="auth.isAdmin" href="/admin/" class="side-link">
+        <a v-if="auth.isAdmin" :href="withBase('/admin/')" class="side-link">
           <ShieldCheck :size="18" />
-          <span>管理后台</span>
+          <span>{{ t('管理后台') }}</span>
         </a>
       </nav>
 
@@ -176,10 +180,10 @@ async function logout() {
           <span class="avatar" :style="{ background: avatarBg }">{{ initial }}</span>
           <span class="side-user__meta">
             <strong class="clamp-1">{{ auth.user?.displayName || auth.user?.username }}</strong>
-            <small class="clamp-1">{{ auth.isAdmin ? '管理员' : '成员' }} · @{{ auth.user?.username }}</small>
+            <small class="clamp-1">{{ auth.isAdmin ? t('管理员') : t('成员') }} · @{{ auth.user?.username }}</small>
           </span>
         </router-link>
-        <button class="side-logout" type="button" title="退出登录" aria-label="退出登录" @click="logout">
+        <button class="side-logout" type="button" :title="t('退出登录')" :aria-label="t('退出登录')" @click="logout">
           <LogOut :size="17" />
         </button>
       </div>
@@ -189,20 +193,20 @@ async function logout() {
       <header class="topbar">
         <div class="topbar__inner">
           <router-link to="/" class="topbar__brand">
-            <img src="/branding/logo-mark.svg" alt="" />
+            <img :src="withBase('/branding/logo-mark.svg')" alt="" />
             <span>拾光</span>
           </router-link>
           <div class="topbar__greet">
             <Sparkles :size="15" />
-            <span>{{ greeting }}，{{ auth.user?.displayName || auth.user?.username }}</span>
+            <span>{{ greetingLine }}</span>
           </div>
           <div class="topbar__actions">
-            <button class="search-trigger" type="button" aria-label="搜索" @click="ui.openPalette()">
+            <button class="search-trigger" type="button" :aria-label="t('搜索')" @click="ui.openPalette()">
               <Search :size="16" />
-              <span class="search-trigger__text">搜索电影、剧集、音乐…</span>
+              <span class="search-trigger__text">{{ t('搜索电影、剧集、音乐…') }}</span>
               <kbd>⌘K</kbd>
             </button>
-            <router-link to="/me" class="topbar__avatar avatar" :style="{ background: avatarBg }" aria-label="我的">
+            <router-link to="/me" class="topbar__avatar avatar" :style="{ background: avatarBg }" :aria-label="t('我的')">
               {{ initial }}
             </router-link>
           </div>
@@ -213,7 +217,7 @@ async function logout() {
       </main>
     </div>
 
-    <nav class="tabbar" aria-label="底部导航">
+    <nav class="tabbar" :aria-label="t('底部导航')">
       <router-link v-for="tab in tabs" :key="tab.label" :to="tab.to" class="tab" :class="{ active: tab.active }">
         <component :is="tab.icon" :size="21" :stroke-width="tab.active ? 2.2 : 1.8" />
         <span>{{ tab.label }}</span>

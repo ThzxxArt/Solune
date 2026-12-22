@@ -66,7 +66,9 @@ class MetadataResult:
     countries: list[str] = field(default_factory=list)
     premiere_date: str | None = None
     runtime_ms: int | None = None
+    age_rating: int | None = None
     cast: list[dict[str, str]] = field(default_factory=list)
+    seasons: list[dict[str, Any]] = field(default_factory=list)
     episodes: list[EpisodeInfo] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
 

@@ -5,6 +5,7 @@ import { NButton, NPopconfirm, NTooltip } from 'naive-ui'
 import {
   ExternalLink,
   Film,
+  HardDrive,
   LayoutDashboard,
   Library,
   ListChecks,
@@ -17,6 +18,7 @@ import {
   Users,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
+import { locale, t, toggleLocale } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/auth'
 import logoMark from '@/assets/logo-mark.svg'
 
@@ -28,20 +30,21 @@ const reviewCount = ref(0)
 const activeJobs = ref(0)
 const collapsed = ref(false)
 
-const NAV: { to: string; label: string; icon: Component; name: string; badge?: 'review' | 'jobs' }[] = [
-  { to: '/', label: '总览', icon: LayoutDashboard, name: 'dashboard' },
-  { to: '/libraries', label: '媒体库', icon: Library, name: 'libraries' },
-  { to: '/items', label: '内容', icon: Film, name: 'items' },
-  { to: '/review', label: '待确认', icon: ListChecks, name: 'review', badge: 'review' },
-  { to: '/users', label: '用户', icon: Users, name: 'users' },
-  { to: '/plugins', label: '插件中心', icon: Puzzle, name: 'plugins' },
-  { to: '/market', label: '插件市场', icon: Store, name: 'market' },
-  { to: '/jobs', label: '任务中心', icon: ListTodo, name: 'jobs', badge: 'jobs' },
-  { to: '/system', label: '系统', icon: Settings2, name: 'system' },
-]
+const NAV = computed<{ to: string; label: string; icon: Component; name: string; badge?: 'review' | 'jobs' }[]>(() => [
+  { to: '/', label: t('总览'), icon: LayoutDashboard, name: 'dashboard' },
+  { to: '/libraries', label: t('媒体库'), icon: Library, name: 'libraries' },
+  { to: '/storages', label: t('存储'), icon: HardDrive, name: 'storages' },
+  { to: '/items', label: t('内容'), icon: Film, name: 'items' },
+  { to: '/review', label: t('待确认'), icon: ListChecks, name: 'review', badge: 'review' },
+  { to: '/users', label: t('用户'), icon: Users, name: 'users' },
+  { to: '/plugins', label: t('插件中心'), icon: Puzzle, name: 'plugins' },
+  { to: '/market', label: t('插件市场'), icon: Store, name: 'market' },
+  { to: '/jobs', label: t('任务中心'), icon: ListTodo, name: 'jobs', badge: 'jobs' },
+  { to: '/system', label: t('系统'), icon: Settings2, name: 'system' },
+])
 
-const title = computed(() => String(route.meta.title || '管理后台'))
-const subtitle = computed(() => String(route.meta.subtitle || ''))
+const title = computed(() => t(String(route.meta.title || '管理后台')))
+const subtitle = computed(() => t(String(route.meta.subtitle || '')))
 const initial = computed(() => (auth.user?.displayName || auth.user?.username || 'A').slice(0, 1))
 
 async function refreshBadges() {
@@ -80,7 +83,7 @@ function badgeFor(kind?: string): number {
         <img :src="logoMark" alt="Solune" />
         <div class="admin-brand__text">
           <strong>Solune</strong>
-          <span>拾光 · 管理后台</span>
+          <span>{{ t('拾光 · 管理后台') }}</span>
         </div>
       </div>
 
@@ -99,23 +102,23 @@ function badgeFor(kind?: string): number {
       </nav>
 
       <div class="admin-side__foot">
-        <a href="/" target="_blank" class="admin-side__link"><ExternalLink :size="15" /> 打开用户侧</a>
+        <a href="/" target="_blank" class="admin-side__link"><ExternalLink :size="15" /> {{ t('打开用户侧') }}</a>
         <div class="admin-user">
           <span class="admin-avatar">{{ initial }}</span>
           <div class="admin-user__meta">
             <strong>{{ auth.user?.displayName || auth.user?.username }}</strong>
-            <small>管理员 · @{{ auth.user?.username }}</small>
+            <small>{{ t('管理员 · @{username}', { username: auth.user?.username || '' }) }}</small>
           </div>
           <n-popconfirm @positive-click="logout">
             <template #trigger>
               <n-tooltip>
                 <template #trigger>
-                  <button class="admin-logout" type="button" aria-label="退出登录"><LogOut :size="16" /></button>
+                  <button class="admin-logout" type="button" :aria-label="t('退出登录')"><LogOut :size="16" /></button>
                 </template>
-                退出登录
+                {{ t('退出登录') }}
               </n-tooltip>
             </template>
-            确定要退出管理后台吗？
+            {{ t('确定要退出管理后台吗？') }}
           </n-popconfirm>
         </div>
       </div>
@@ -129,8 +132,9 @@ function badgeFor(kind?: string): number {
           <span class="admin-top__sub">{{ subtitle }}</span>
         </div>
         <div class="admin-top__actions">
-          <a href="/" class="admin-top__link">用户侧 <ExternalLink :size="13" /></a>
-          <n-button size="small" secondary @click="refreshBadges">刷新状态</n-button>
+          <a href="/" class="admin-top__link">{{ t('用户侧') }} <ExternalLink :size="13" /></a>
+          <n-button size="small" secondary @click="refreshBadges">{{ t('刷新状态') }}</n-button>
+          <n-button size="small" secondary @click="toggleLocale">{{ locale === 'en' ? '中文' : 'EN' }}</n-button>
         </div>
       </header>
       <main class="admin-content">
@@ -388,6 +392,8 @@ function badgeFor(kind?: string): number {
 .admin-content {
   padding: 22px 28px 40px;
   max-width: 1480px;
+  min-width: 0;
+  overflow-x: clip;
 }
 @media (max-width: 900px) {
   .admin-side {

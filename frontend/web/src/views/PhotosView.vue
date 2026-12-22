@@ -3,6 +3,8 @@ import { onMounted, ref, watch } from 'vue'
 import { Camera, Image as ImageIcon } from 'lucide-vue-next'
 import MediaImage from '@/components/MediaImage.vue'
 import { api, errorMessage } from '@/lib/api'
+import { t } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 import type { Item, Library } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
 
@@ -46,11 +48,11 @@ watch(
 <template>
   <div class="container photos-page">
     <header class="photos-head">
-      <p class="photos-head__eyebrow"><Camera :size="14" /> 图片</p>
-      <h1>把走过的风景，<span class="text-gradient">装进相册</span></h1>
+      <p class="photos-head__eyebrow"><Camera :size="14" /> {{ t('图片') }}</p>
+      <h1>{{ t('把走过的风景，') }}<span class="text-gradient">{{ t('装进相册') }}</span></h1>
       <p class="photos-head__desc">
-        按文件夹自动成册，支持 JPG / PNG / WebP / GIF 以及 HEIC，缩略图按需生成。
-        <template v-if="library">共 {{ library.itemCount }} 个相册。</template>
+        {{ t('按文件夹自动成册，支持 JPG / PNG / WebP / GIF 以及 HEIC，缩略图按需生成。') }}
+        <template v-if="library">{{ t('共 {count} 个相册。', { count: library.itemCount }) }}</template>
       </p>
     </header>
 
@@ -62,17 +64,17 @@ watch(
     </div>
 
     <div v-else-if="error" class="photos-empty glass">
-      <h3>加载失败</h3>
+      <h3>{{ t('加载失败') }}</h3>
       <p>{{ error }}</p>
-      <button class="btn btn-primary btn-sm" type="button" @click="load">重试</button>
+      <button class="btn btn-primary btn-sm" type="button" @click="load">{{ t('重试') }}</button>
     </div>
 
     <div v-else-if="!library || !albums.length" class="photos-empty glass">
       <span class="photos-empty__icon"><ImageIcon :size="26" /></span>
-      <h3>{{ library ? '还没有照片' : '还没有创建图片库' }}</h3>
-      <p v-if="library">在图片库目录下按相册新建文件夹并放入照片，然后在管理侧点击扫描。</p>
-      <p v-else>前往管理后台新建一个类型为「图片」的媒体库，按文件夹整理的照片会自动成为相册。</p>
-      <a v-if="!library" class="btn btn-primary btn-sm" href="/admin/">前往管理后台</a>
+      <h3>{{ library ? t('还没有照片') : t('还没有创建图片库') }}</h3>
+      <p v-if="library">{{ t('在图片库目录下按相册新建文件夹并放入照片，然后在管理侧点击扫描。') }}</p>
+      <p v-else>{{ t('前往管理后台新建一个类型为「图片」的媒体库，按文件夹整理的照片会自动成为相册。') }}</p>
+      <a v-if="!library" class="btn btn-primary btn-sm" :href="withBase('/admin/')">{{ t('前往管理后台') }}</a>
     </div>
 
     <div v-else class="album-grid">
@@ -80,11 +82,11 @@ watch(
         <div class="album-card__cover">
           <MediaImage :source="album.poster" size="md" :title="album.title" kind="photo" :alt="album.title" />
           <span class="album-card__shade"></span>
-          <span v-if="album.extra?.photoCount" class="album-card__count">{{ album.extra.photoCount }} 张</span>
+          <span v-if="album.extra?.photoCount" class="album-card__count">{{ t('{count} 张', { count: album.extra.photoCount }) }}</span>
         </div>
         <div class="album-card__info">
           <strong class="clamp-1">{{ album.title }}</strong>
-          <small>相册</small>
+          <small>{{ t('相册') }}</small>
         </div>
       </router-link>
     </div>

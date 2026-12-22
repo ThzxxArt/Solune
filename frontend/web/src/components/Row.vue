@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { ChevronLeft, ChevronRight } from 'lucide-vue-next'
+import { t } from '@/lib/i18n'
 
 defineProps<{
   title: string
@@ -29,18 +30,18 @@ function scrollBy(direction: number) {
         <p v-if="subtitle" class="section-sub">{{ subtitle }}</p>
       </div>
       <router-link v-if="moreTo" :to="moreTo" class="section-more">
-        {{ moreLabel || '查看全部' }}
+        {{ moreLabel || t('查看全部') }}
         <ChevronRight :size="15" />
       </router-link>
     </div>
     <div class="row-wrap">
-      <button class="row-arrow left" type="button" aria-label="向左滚动" @click="scrollBy(-1)">
+      <button class="row-arrow left" type="button" :aria-label="t('向左滚动')" @click="scrollBy(-1)">
         <ChevronLeft :size="20" />
       </button>
       <div ref="scroller" class="row-scroller">
         <slot />
       </div>
-      <button class="row-arrow right" type="button" aria-label="向右滚动" @click="scrollBy(1)">
+      <button class="row-arrow right" type="button" :aria-label="t('向右滚动')" @click="scrollBy(1)">
         <ChevronRight :size="20" />
       </button>
     </div>

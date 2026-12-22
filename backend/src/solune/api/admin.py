@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import shutil
 import sys
@@ -34,6 +35,7 @@ from ..models import (
     utcnow,
 )
 from ..naming import to_sort_title
+from ..plugins.sandbox import sandbox_status
 from ..probe import ffmpeg_available
 from ..security import hash_password
 from ..serializers import iso, item_brief, job_public, library_public, user_public
@@ -52,6 +54,20 @@ _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 class LibraryPathInput(BaseModel):
     rootPath: str = Field(min_length=1, max_length=1024)
     exclude: list[str] = Field(default_factory=list)
+    storageId: str | None = Field(default=None, max_length=36)
+
+
+class StorageCreateRequest(BaseModel):
+    pluginId: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+    config: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class StorageUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    config: dict[str, Any] | None = None
+    enabled: bool | None = None
 
 
 class LibraryCreateRequest(BaseModel):
@@ -131,28 +147,45 @@ def _audit(
     )
 
 
-async def _get_local_storage(db: AsyncSession) -> Storage:
-    row = (await db.execute(select(Storage).where(Storage.plugin_id == "local").limit(1))).scalars().first()
-    if row is None:
-        row = Storage(id="local", plugin_id="local", name="本地存储", config={})
-        db.add(row)
-        await db.flush()
-    return row
+async def _validate_paths(
+    db: AsyncSession, ctx: CtxDep, paths: list[LibraryPathInput]
+) -> list[tuple[str, str, list[str]]]:
+    """Validate library paths against their storage backend (local directory or remote plugin)."""
 
-
-def _validate_paths(paths: list[LibraryPathInput]) -> list[tuple[str, list[str]]]:
-    out: list[tuple[str, list[str]]] = []
-    seen: set[str] = set()
+    storages = {row.id: row for row in (await db.execute(select(Storage))).scalars().all()}
+    local_row = next((row for row in storages.values() if row.plugin_id == "local"), None)
+    out: list[tuple[str, str, list[str]]] = []
+    seen: set[tuple[str, str]] = set()
     for entry in paths:
         raw = entry.rootPath.strip()
-        expanded = Path(raw).expanduser()
-        if not expanded.is_dir():
-            raise api_error(422, "invalid_path", f"路径不存在或不是目录：{raw}")
-        resolved = str(expanded.resolve())
-        if resolved in seen:
+        storage_id = entry.storageId or (local_row.id if local_row is not None else "local")
+        storage = storages.get(storage_id)
+        if storage is None:
+            raise api_error(422, "invalid_storage", f"存储不存在：{storage_id}")
+        if storage.plugin_id in ("", "local"):
+            expanded = Path(raw).expanduser()
+            if not expanded.is_dir():
+                raise api_error(422, "invalid_path", f"路径不存在或不是目录：{raw}")
+            resolved = str(expanded.resolve())
+        else:
+            remote_path = raw if raw.startswith("/") else f"/{raw}"
+            backend = ctx.storages.backend_for(
+                storage.plugin_id, dict(storage.config or {}), storage_id=storage.id
+            )
+            if backend is None:
+                raise api_error(422, "storage_unavailable", f"存储插件不可用：{storage.plugin_id}")
+            try:
+                exists = await asyncio.to_thread(backend.exists, remote_path)  # type: ignore[attr-defined]
+            except Exception:
+                exists = False
+            if not exists:
+                raise api_error(422, "invalid_path", f"远程路径不存在或不可访问：{raw}")
+            resolved = remote_path.rstrip("/") or "/"
+        key = (storage_id, resolved)
+        if key in seen:
             raise api_error(422, "duplicate_path", f"路径重复：{raw}")
-        seen.add(resolved)
-        out.append((resolved, [item.strip() for item in entry.exclude if item.strip()]))
+        seen.add(key)
+        out.append((storage_id, resolved, [item.strip() for item in entry.exclude if item.strip()]))
     return out
 
 
@@ -399,9 +432,19 @@ async def admin_list_libraries(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict
     libraries = (
         (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
     )
+    storages = (await db.execute(select(Storage).order_by(Storage.created_at))).scalars().all()
     return {
         "items": [await _admin_library_payload(ctx, db, library) for library in libraries],
         "kinds": [spec.to_dict() for spec in all_kinds(ctx.registry).values()],
+        "storages": [
+            {
+                "id": row.id,
+                "pluginId": row.plugin_id,
+                "name": row.name,
+                "enabled": bool(row.enabled),
+            }
+            for row in storages
+        ],
     }
 
 
@@ -416,8 +459,7 @@ async def admin_create_library(
         raise api_error(422, "unknown_kind", f"没有插件提供媒体类型 {body.kind!r}")
     if body.visibility not in {"public", "restricted"}:
         raise api_error(422, "invalid_visibility", "可见性只能是 public 或 restricted")
-    validated = _validate_paths(body.paths)
-    storage = await _get_local_storage(db)
+    validated = await _validate_paths(db, ctx, body.paths)
     max_order = (await db.execute(select(func.coalesce(func.max(Library.sort_order), 0)))).scalar_one()
     library = Library(
         name=body.name.strip(),
@@ -430,16 +472,16 @@ async def admin_create_library(
     )
     db.add(library)
     await db.flush()
-    for root_path, exclude in validated:
+    for storage_id, root_path, exclude in validated:
         db.add(
-            LibraryPath(library_id=library.id, storage_id=storage.id, root_path=root_path, exclude=exclude)
+            LibraryPath(library_id=library.id, storage_id=storage_id, root_path=root_path, exclude=exclude)
         )
     _audit(
         db,
         admin,
         "library.create",
         library.name,
-        {"kind": body.kind, "paths": [v[0] for v in validated]},
+        {"kind": body.kind, "paths": [v[1] for v in validated]},
         request,
     )
     await db.commit()
@@ -471,23 +513,22 @@ async def admin_update_library(
         library.allowed_user_ids = [str(uid) for uid in body.allowedUserIds]
         changed["allowedUserIds"] = library.allowed_user_ids
     if body.paths is not None:
-        validated = _validate_paths(body.paths)
-        storage = await _get_local_storage(db)
+        validated = await _validate_paths(db, ctx, body.paths)
         old_rows = (
             (await db.execute(select(LibraryPath).where(LibraryPath.library_id == library.id)))
             .scalars()
             .all()
         )
         old_roots = {row.root_path for row in old_rows}
-        new_roots = {root for root, _ in validated}
+        new_roots = {root for _storage_id, root, _exclude in validated}
         removed_roots = old_roots - new_roots
         for row in old_rows:
             await db.delete(row)
         await db.flush()
-        for root_path, exclude in validated:
+        for storage_id, root_path, exclude in validated:
             db.add(
                 LibraryPath(
-                    library_id=library.id, storage_id=storage.id, root_path=root_path, exclude=exclude
+                    library_id=library.id, storage_id=storage_id, root_path=root_path, exclude=exclude
                 )
             )
         if removed_roots:
@@ -541,15 +582,104 @@ async def admin_scan_library(
     return {"jobId": job.id, "job": job_public(job)}
 
 
-@router.get("/storages")
-async def admin_list_storages(db: DbDep, admin: AdminUser) -> dict[str, Any]:
-    rows = (await db.execute(select(Storage))).scalars().all()
+def _storage_public(row: Storage) -> dict[str, Any]:
     return {
-        "items": [
-            {"id": row.id, "pluginId": row.plugin_id, "name": row.name, "enabled": row.enabled}
-            for row in rows
-        ]
+        "id": row.id,
+        "pluginId": row.plugin_id,
+        "name": row.name,
+        "config": row.config or {},
+        "enabled": bool(row.enabled),
+        "builtin": row.plugin_id == "local",
     }
+
+
+@router.get("/storages")
+async def admin_list_storages(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
+    rows = (await db.execute(select(Storage).order_by(Storage.created_at))).scalars().all()
+    preferred = {"local": 0, "storage.webdav": 1, "storage.smb": 2, "storage.cloud": 3}
+    plugins = sorted(
+        (
+            {"pluginId": record.name, **(record.meta if isinstance(record.meta, dict) else {})}
+            for record in ctx.registry.list("storage.backend")
+        ),
+        key=lambda row: (preferred.get(row["pluginId"], 99), str(row.get("label") or row["pluginId"])),
+    )
+    available = [{"pluginId": "local", "label": "本地存储"}, *plugins]
+    return {
+        "items": [_storage_public(row) for row in rows],
+        "plugins": available,
+        "availablePlugins": available,
+    }
+
+
+@router.post("/storages")
+async def admin_create_storage(
+    body: StorageCreateRequest, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    if body.pluginId != "local" and ctx.registry.one("storage.backend", name=body.pluginId) is None:
+        raise api_error(422, "unknown_storage_plugin", f"没有插件提供存储后端 {body.pluginId!r}")
+    row = Storage(
+        plugin_id=body.pluginId,
+        name=body.name.strip()[:120],
+        config=body.config or {},
+        enabled=bool(body.enabled),
+        created_at=utcnow(),
+    )
+    db.add(row)
+    await db.flush()
+    _audit(db, admin, "storage.create", row.name, {"pluginId": row.plugin_id}, request)
+    await db.commit()
+    await db.refresh(row)
+    return {"storage": _storage_public(row)}
+
+
+@router.patch("/storages/{storage_id}")
+async def admin_update_storage(
+    storage_id: str,
+    body: StorageUpdateRequest,
+    request: Request,
+    ctx: CtxDep,
+    db: DbDep,
+    admin: AdminUser,
+) -> dict[str, Any]:
+    row = await db.get(Storage, storage_id)
+    if row is None:
+        raise api_error(404, "storage_not_found", "存储不存在")
+    if body.name is not None and body.name.strip():
+        row.name = body.name.strip()[:120]
+    if body.config is not None:
+        row.config = body.config
+    if body.enabled is not None:
+        row.enabled = bool(body.enabled)
+    _audit(db, admin, "storage.update", row.name, {"enabled": bool(row.enabled)}, request)
+    await db.commit()
+    await db.refresh(row)
+    return {"storage": _storage_public(row)}
+
+
+@router.delete("/storages/{storage_id}")
+async def admin_delete_storage(
+    storage_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
+) -> dict[str, Any]:
+    row = await db.get(Storage, storage_id)
+    if row is None:
+        raise api_error(404, "storage_not_found", "存储不存在")
+    if row.plugin_id == "local":
+        raise api_error(422, "local_storage_protected", "内置本地存储不可删除")
+    used = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(LibraryPath).where(LibraryPath.storage_id == storage_id)
+            )
+        ).scalar_one()
+    )
+    if used:
+        raise api_error(422, "storage_in_use", f"仍有 {used} 个媒体库路径在使用该存储")
+    name = row.name
+    await db.delete(row)
+    _audit(db, admin, "storage.delete", name, {"pluginId": row.plugin_id}, request)
+    await db.commit()
+    return {"ok": True}
 
 
 # --------------------------------------------------------------------------- #
@@ -1007,6 +1137,8 @@ async def admin_system(ctx: CtxDep, admin: AdminUser) -> dict[str, Any]:
         "platform": sys.platform,
         "ffmpeg": ffmpeg_ok,
         "hardware": ctx.hardware.to_dict(),
+        "transcode": ctx.transcode.snapshot(),
+        "pluginSandbox": sandbox_status(),
         "dataDir": str(ctx.settings.data_dir),
         "dbUrl": "sqlite" if ctx.settings.async_db_url().startswith("sqlite") else "postgresql",
         "imageCacheBytes": await __import__("asyncio").to_thread(ctx.images.cache_size_bytes),

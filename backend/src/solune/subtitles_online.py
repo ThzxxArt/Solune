@@ -198,7 +198,7 @@ class SubtitleSearchService:
             return subtitle_to_vtt(decode_subtitle_bytes(raw), stream.format or path.suffix.lstrip("."))
         from .api.media import _extract_embedded_subtitle
 
-        source = Path(file.root_path).expanduser() / file.rel_path
+        source = await self.ctx.storages.path_for(db, file)
         if not source.is_file():
             return None
         cache_path = (

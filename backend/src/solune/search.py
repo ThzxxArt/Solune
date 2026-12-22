@@ -1,9 +1,15 @@
-"""Full-text search: jieba tokenization, pinyin initials, Traditional→Simplified."""
+"""Full-text search: jieba tokenization, pinyin initials, Traditional→Simplified.
+
+Supports SQLite FTS5 (default) and PostgreSQL full-text search (``tsvector`` + GIN,
+with jieba-space-separated tokens indexed under the ``simple`` configuration plus
+prefix-indexed pinyin columns).
+"""
 
 from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 
 import jieba
 import structlog
@@ -21,8 +27,57 @@ _ASCII_QUERY_RE = re.compile(r"^[a-z0-9\s]+$")
 _TOKEN_CLEAN_RE = re.compile(r"[^\w\u3400-\u9fff]+", re.UNICODE)
 
 
+@dataclass(slots=True)
+class FtsStatement:
+    """A parameterized SQL statement plus its bind parameters."""
+
+    sql: str
+    params: dict[str, object]
+
+
+def _quote_sqlite(token: str) -> str:
+    return '"' + token.replace('"', '""') + '"'
+
+
+def _quote_pg(token: str) -> str:
+    # Tokens are cleaned by tokenize(); strip tsquery operators defensively.
+    safe = re.sub(r"[':&|!()<>\\]", " ", token).strip()
+    return safe
+
+
+def build_fts_statement(dialect: str, tokens: list[str], mode: str, limit: int) -> FtsStatement:
+    """Build the dialect-specific full-text query for ``tokens`` joined with AND or OR."""
+
+    cleaned = [token for token in tokens if token]
+    if not cleaned:
+        return FtsStatement("SELECT item_id FROM media_fts WHERE 1 = 0 LIMIT :lim", {"lim": limit})
+    if (dialect or "").lower() in {"postgres", "postgresql"}:
+        joiner = " & " if mode == "and" else " | "
+        expr = joiner.join(_quote_pg(token) for token in cleaned)
+        sql = (
+            "SELECT item_id FROM media_fts, "
+            "to_tsquery('simple', :expr) AS query "
+            "WHERE to_tsvector('simple', text) @@ query "
+            "ORDER BY ts_rank(to_tsvector('simple', text), query) DESC LIMIT :lim"
+        )
+        return FtsStatement(sql, {"expr": expr, "lim": limit})
+    joiner = " AND " if mode == "and" else " OR "
+    expr = joiner.join(_quote_sqlite(token) for token in cleaned)
+    sql = "SELECT item_id FROM media_fts WHERE media_fts MATCH :expr ORDER BY rank LIMIT :lim"
+    return FtsStatement(sql, {"expr": expr, "lim": limit})
+
+
+def build_pinyin_fts_statement(dialect: str, compact: str, limit: int) -> FtsStatement:
+    """Build the dialect-specific pinyin MATCH query (SQLite trigram only)."""
+
+    return FtsStatement(
+        "SELECT item_id FROM media_fts_py WHERE media_fts_py MATCH :expr ORDER BY rank LIMIT :lim",
+        {"expr": _quote_sqlite(compact), "lim": limit},
+    )
+
+
 class SearchService:
-    """Maintains the FTS5 index and answers unified queries."""
+    """Maintains the FTS index and answers unified queries."""
 
     def __init__(self) -> None:
         self._cc = None
@@ -32,6 +87,17 @@ class SearchService:
             self._cc = opencc.OpenCC("t2s")
         except Exception as exc:  # pragma: no cover - dependency is pinned
             logger.warning("OpenCC unavailable; Traditional Chinese normalization disabled", error=str(exc))
+
+    @staticmethod
+    def dialect_of(session: AsyncSession) -> str:
+        """Return the SQL dialect name (``sqlite`` / ``postgresql``) for a session."""
+
+        try:
+            bind = session.get_bind()
+            name = getattr(getattr(bind, "dialect", None), "name", "sqlite")
+            return str(name or "sqlite").lower()
+        except Exception:
+            return "sqlite"
 
     # -- normalization -------------------------------------------------------------
 
@@ -71,16 +137,33 @@ class SearchService:
         tokens = self.tokenize("\n".join(p for p in parts if p))
         py_source = " ".join(filter(None, [item.title or "", *(item.aliases or [])]))
         full, initials = pinyin_index(self.simplify(py_source))
+        dialect = self.dialect_of(session)
 
         await self.remove_item(session, item.id)
-        await session.execute(
-            text("INSERT INTO media_fts (item_id, text) VALUES (:item_id, :text)"),
-            {"item_id": item.id, "text": " ".join(tokens)},
-        )
-        await session.execute(
-            text("INSERT INTO media_fts_py (item_id, pinyin, initials) VALUES (:item_id, :p, :i)"),
-            {"item_id": item.id, "p": full, "i": initials},
-        )
+        if dialect in {"postgres", "postgresql"}:
+            await session.execute(
+                text(
+                    "INSERT INTO media_fts (item_id, text) VALUES (:item_id, :text) "
+                    "ON CONFLICT (item_id) DO UPDATE SET text = EXCLUDED.text"
+                ),
+                {"item_id": item.id, "text": " ".join(tokens)},
+            )
+            await session.execute(
+                text(
+                    "INSERT INTO media_fts_py (item_id, pinyin, initials) VALUES (:item_id, :p, :i) "
+                    "ON CONFLICT (item_id) DO UPDATE SET pinyin = EXCLUDED.pinyin, initials = EXCLUDED.initials"
+                ),
+                {"item_id": item.id, "p": full, "i": initials},
+            )
+        else:
+            await session.execute(
+                text("INSERT INTO media_fts (item_id, text) VALUES (:item_id, :text)"),
+                {"item_id": item.id, "text": " ".join(tokens)},
+            )
+            await session.execute(
+                text("INSERT INTO media_fts_py (item_id, pinyin, initials) VALUES (:item_id, :p, :i)"),
+                {"item_id": item.id, "p": full, "i": initials},
+            )
 
     async def remove_item(self, session: AsyncSession, item_id: str) -> None:
         await session.execute(text("DELETE FROM media_fts WHERE item_id = :id"), {"id": item_id})
@@ -101,36 +184,34 @@ class SearchService:
     def _quoted(token: str) -> str:
         return '"' + token.replace('"', '""') + '"'
 
-    async def _fts_ids(self, session: AsyncSession, expr: str, limit: int) -> list[str]:
+    async def _fts_ids(self, session: AsyncSession, tokens: list[str], mode: str, limit: int) -> list[str]:
+        statement = build_fts_statement(self.dialect_of(session), tokens, mode, limit)
         try:
-            rows = await session.execute(
-                text("SELECT item_id FROM media_fts WHERE media_fts MATCH :expr ORDER BY rank LIMIT :lim"),
-                {"expr": expr, "lim": limit},
-            )
+            rows = await session.execute(text(statement.sql), statement.params)
             return [str(r[0]) for r in rows.all()]
         except Exception as exc:
-            logger.warning("fts query failed", expr=expr, error=str(exc))
+            logger.warning("fts query failed", tokens=tokens, mode=mode, error=str(exc))
             return []
 
     async def _pinyin_ids(self, session: AsyncSession, compact: str, limit: int) -> list[str]:
         found: list[str] = []
-        if len(compact) >= 3:
+        dialect = self.dialect_of(session)
+        if dialect not in {"postgres", "postgresql"} and len(compact) >= 3:
+            statement = build_pinyin_fts_statement(dialect, compact, limit)
             try:
-                rows = await session.execute(
-                    text(
-                        "SELECT item_id FROM media_fts_py WHERE media_fts_py MATCH :expr "
-                        "ORDER BY rank LIMIT :lim"
-                    ),
-                    {"expr": self._quoted(compact), "lim": limit},
-                )
+                rows = await session.execute(text(statement.sql), statement.params)
                 found.extend(str(r[0]) for r in rows.all())
             except Exception as exc:
                 logger.warning("pinyin fts query failed", error=str(exc))
         try:
-            rows = await session.execute(
-                text("SELECT item_id FROM media_fts_py WHERE pinyin LIKE :a OR initials LIKE :b LIMIT :lim"),
-                {"a": f"{compact}%", "b": f"{compact}%", "lim": limit},
-            )
+            if dialect in {"postgres", "postgresql"}:
+                sql = (
+                    "SELECT item_id FROM media_fts_py WHERE pinyin LIKE :a OR initials LIKE :b "
+                    "ORDER BY item_id LIMIT :lim"
+                )
+            else:
+                sql = "SELECT item_id FROM media_fts_py WHERE pinyin LIKE :a OR initials LIKE :b LIMIT :lim"
+            rows = await session.execute(text(sql), {"a": f"{compact}%", "b": f"{compact}%", "lim": limit})
             found.extend(str(r[0]) for r in rows.all())
         except Exception:
             pass
@@ -168,20 +249,20 @@ class SearchService:
                 add(await self._pinyin_ids(session, compact, limit))
             tokens = self.tokenize(query)
             if tokens:
-                add(await self._fts_ids(session, " AND ".join(self._quoted(t) for t in tokens), limit))
+                add(await self._fts_ids(session, tokens, "and", limit))
             if len(ordered) < limit:
                 add(await self._like_ids(session, compact, limit))
         else:
             tokens = self.tokenize(query)
             if tokens:
-                add(await self._fts_ids(session, " AND ".join(self._quoted(t) for t in tokens), limit))
+                add(await self._fts_ids(session, tokens, "and", limit))
             # Loose OR recall only uses meaningful tokens: single-character stop
             # characters such as "的" would otherwise drag in unrelated titles.
             loose = [t for t in tokens if len(t) >= 2] or tokens
             if loose and len(ordered) < 5 and len(loose) > 1:
-                add(await self._fts_ids(session, " OR ".join(self._quoted(t) for t in loose), limit))
+                add(await self._fts_ids(session, loose, "or", limit))
             add(await self._like_ids(session, query, limit))
             if loose and len(ordered) < limit:
-                add(await self._fts_ids(session, " OR ".join(self._quoted(t) for t in loose), limit))
+                add(await self._fts_ids(session, loose, "or", limit))
 
         return ordered[:limit]

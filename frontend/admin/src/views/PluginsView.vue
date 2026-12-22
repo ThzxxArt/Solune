@@ -15,6 +15,7 @@ import {
 } from 'naive-ui'
 import { KeyRound, Puzzle, RefreshCw, RotateCw } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
+import { t } from '@/lib/i18n'
 import { message } from '@/ui'
 
 const items = ref<any[]>([])
@@ -30,15 +31,21 @@ const configRaw = ref('{}')
 const useRaw = ref(false)
 const savingConfig = ref(false)
 
-const POINT_LABELS: Record<string, string> = {
-  'media.kind': '媒体类型',
-  'filename.parser': '文件名解析',
-  'metadata.provider': '元数据刮削',
-  'transcode.profile': '转码档位',
-  theme: '主题',
-  'ui.slot': '界面插槽',
-  'recommend.similar': '推荐打分',
-  'metadata.merger': '元数据合并',
+const POINT_LABELS = computed<Record<string, string>>(() => ({
+  'media.kind': t('媒体类型'),
+  'filename.parser': t('文件名解析'),
+  'metadata.provider': t('元数据刮削'),
+  'transcode.profile': t('转码档位'),
+  theme: t('主题'),
+  'ui.slot': t('界面插槽'),
+  'recommend.similar': t('推荐打分'),
+  'metadata.merger': t('元数据合并'),
+}))
+function pointLabel(point: string): string {
+  return POINT_LABELS.value[point] || point
+}
+function typeLabel(type: string): string {
+  return ({ capability: t('能力声明'), code: t('代码'), ui: t('界面'), service: t('服务') } as any)[type] || type
 }
 
 async function load(silent = false) {
@@ -62,7 +69,7 @@ async function reloadPlugins() {
     const res = await api('/admin/plugins/reload', { method: 'POST' })
     items.value = res.items
     extensions.value = res.extensions
-    message.success('已重新扫描插件源')
+    message.success(t('已重新扫描插件源'))
   } catch (e) {
     message.error(errorText(e))
   } finally {
@@ -75,8 +82,8 @@ async function toggle(plugin: any) {
   try {
     const action = plugin.enabled ? 'disable' : 'enable'
     const res = await api(`/admin/plugins/${plugin.id}/${action}`, { method: 'POST' })
-    if (res.item?.status === 'error') message.error(`插件启用失败：${res.item.error || '未知错误'}`)
-    else message.success(plugin.enabled ? `已停用「${plugin.name}」` : `已启用「${plugin.name}」`)
+    if (res.item?.status === 'error') message.error(t('插件启用失败：{error}', { error: res.item.error || t('未知错误') }))
+    else message.success(plugin.enabled ? t('已停用「{name}」', { name: plugin.name }) : t('已启用「{name}」', { name: plugin.name }))
     await load(true)
   } catch (e) {
     message.error(errorText(e))
@@ -89,7 +96,7 @@ async function restart(plugin: any) {
   toggling.value = plugin.id
   try {
     await api(`/admin/plugins/${plugin.id}/restart`, { method: 'POST' })
-    message.success(`已重启「${plugin.name}」`)
+    message.success(t('已重启「{name}」', { name: plugin.name }))
     await load(true)
   } catch (e) {
     message.error(errorText(e))
@@ -129,7 +136,7 @@ async function saveConfig() {
     try {
       config = JSON.parse(configRaw.value || '{}')
     } catch {
-      message.error('JSON 格式不正确')
+      message.error(t('JSON 格式不正确'))
       return
     }
   } else {
@@ -143,7 +150,7 @@ async function saveConfig() {
   savingConfig.value = true
   try {
     const res = await api(`/admin/plugins/${plugin.id}/config`, { method: 'PUT', body: { config } })
-    message.success(res.item?.status === 'running' ? '配置已保存，插件已热重启' : '配置已保存')
+    message.success(res.item?.status === 'running' ? t('配置已保存，插件已热重启') : t('配置已保存'))
     drawerOpen.value = false
     await load(true)
   } catch (e) {
@@ -160,7 +167,7 @@ function statusType(plugin: any): 'success' | 'warning' | 'error' | 'default' {
   return 'warning'
 }
 function statusLabel(plugin: any): string {
-  return ({ running: '运行中', disabled: '已停用', error: '异常' } as any)[plugin.status] || plugin.status
+  return ({ running: t('运行中'), disabled: t('已停用'), error: t('异常') } as any)[plugin.status] || plugin.status
 }
 function permList(plugin: any): string[] {
   const out: string[] = []
@@ -171,26 +178,26 @@ function permList(plugin: any): string[] {
   return out
 }
 
-const extColumns: DataTableColumns<any> = [
-  { title: '扩展点', key: 'point', width: 190, render: (row) => h('div', [h('strong', POINT_LABELS[row.point] || row.point), h('div', { style: 'font-size:11.5px;color:rgba(244,245,248,.45)' }, row.point)]) },
-  { title: '名称', key: 'name', width: 170 },
-  { title: '提供插件', key: 'pluginId', width: 170, render: (row) => h('code', row.pluginId) },
-  { title: '优先级', key: 'priority', width: 80 },
-  { title: '实现', key: 'hasImpl', width: 90, render: (row) => h(NTag, { size: 'small', bordered: false, type: row.hasImpl ? 'success' : 'default' }, { default: () => (row.hasImpl ? '代码' : '声明') }) },
-  { title: '元数据', key: 'meta', ellipsis: { tooltip: true }, render: (row) => JSON.stringify(row.meta) },
-]
+const extColumns = computed<DataTableColumns<any>>(() => [
+  { title: t('扩展点'), key: 'point', width: 190, render: (row) => h('div', [h('strong', pointLabel(row.point)), h('div', { style: 'font-size:11.5px;color:rgba(244,245,248,.45)' }, row.point)]) },
+  { title: t('名称'), key: 'name', width: 170 },
+  { title: t('提供插件'), key: 'pluginId', width: 170, render: (row) => h('code', row.pluginId) },
+  { title: t('优先级'), key: 'priority', width: 80 },
+  { title: t('实现'), key: 'hasImpl', width: 90, render: (row) => h(NTag, { size: 'small', bordered: false, type: row.hasImpl ? 'success' : 'default' }, { default: () => (row.hasImpl ? t('代码') : t('声明')) }) },
+  { title: t('元数据'), key: 'meta', ellipsis: { tooltip: true }, render: (row) => JSON.stringify(row.meta) },
+])
 </script>
 
 <template>
   <div class="admin-page">
     <div class="page-head">
       <div>
-        <h1>插件中心</h1>
-        <p>内核 API <code>{{ kernelApi || '1.0' }}</code> · 每个官方功能也是插件：媒体类型、刮削源、转码档位、主题与首页模块。当前共 {{ extensions.length }} 个扩展实现。</p>
+        <h1>{{ t('插件中心') }}</h1>
+        <p>{{ t('内核 API') }} <code>{{ kernelApi || '1.0' }}</code> {{ t('· 每个官方功能也是插件：媒体类型、刮削源、转码档位、主题与首页模块。当前共 {count} 个扩展实现。', { count: extensions.length }) }}</p>
       </div>
       <div class="page-head__actions">
-        <n-button secondary :loading="loading" @click="load()"><template #icon><RefreshCw :size="15" /></template>刷新</n-button>
-        <n-button secondary @click="reloadPlugins"><template #icon><RotateCw :size="15" /></template>重新扫描插件源</n-button>
+        <n-button secondary :loading="loading" @click="load()"><template #icon><RefreshCw :size="15" /></template>{{ t('刷新') }}</n-button>
+        <n-button secondary @click="reloadPlugins"><template #icon><RotateCw :size="15" /></template>{{ t('重新扫描插件源') }}</n-button>
       </div>
     </div>
 
@@ -203,32 +210,32 @@ const extColumns: DataTableColumns<any> = [
             <p>
               <code>{{ plugin.id }}</code>
               <span class="dot">·</span> v{{ plugin.version }}
-              <span class="dot">·</span> {{ plugin.source === 'builtin' ? '官方预装' : '落盘插件' }}
+              <span class="dot">·</span> {{ plugin.source === 'builtin' ? t('官方预装') : t('落盘插件') }}
             </p>
           </div>
           <n-switch :value="plugin.enabled" :loading="toggling === plugin.id" size="small" @update:value="toggle(plugin)" />
         </header>
 
-        <p class="plugin-card__desc">{{ plugin.description || '（没有描述）' }}</p>
+        <p class="plugin-card__desc">{{ plugin.description || t('（没有描述）') }}</p>
 
         <div class="plugin-card__tags">
           <n-tag size="small" :bordered="false" :type="statusType(plugin)">{{ statusLabel(plugin) }}</n-tag>
           <n-tag v-for="cap in plugin.capabilities" :key="`${cap.point}:${cap.name}`" size="small" :bordered="false" type="info">
-            {{ POINT_LABELS[cap.point] || cap.point }} · {{ cap.name }}
+            {{ pointLabel(cap.point) }} · {{ cap.name }}
           </n-tag>
-          <n-tag v-for="type in plugin.type" :key="type" size="small" :bordered="false">{{ ({ capability: '能力声明', code: '代码', ui: '界面', service: '服务' } as any)[type] || type }}</n-tag>
+          <n-tag v-for="type in plugin.type" :key="type" size="small" :bordered="false">{{ typeLabel(type) }}</n-tag>
         </div>
 
         <div v-if="plugin.error" class="plugin-card__error">{{ plugin.error }}</div>
 
         <div v-if="permList(plugin).length" class="plugin-card__perms">
-          <span class="plugin-card__perms-title"><KeyRound :size="12" /> 权限声明</span>
+          <span class="plugin-card__perms-title"><KeyRound :size="12" /> {{ t('权限声明') }}</span>
           <code v-for="perm in permList(plugin)" :key="perm">{{ perm }}</code>
         </div>
 
         <footer class="plugin-card__foot">
-          <n-button size="small" secondary @click="openConfig(plugin)"><template #icon><Puzzle :size="14" /></template>配置</n-button>
-          <n-button size="small" quaternary :disabled="!plugin.enabled" :loading="toggling === plugin.id" @click="restart(plugin)">重启</n-button>
+          <n-button size="small" secondary @click="openConfig(plugin)"><template #icon><Puzzle :size="14" /></template>{{ t('配置') }}</n-button>
+          <n-button size="small" quaternary :disabled="!plugin.enabled" :loading="toggling === plugin.id" @click="restart(plugin)">{{ t('重启') }}</n-button>
           <span class="plugin-card__authors">{{ (plugin.authors || []).join(', ') }} · {{ plugin.license }}</span>
         </footer>
       </article>
@@ -236,17 +243,17 @@ const extColumns: DataTableColumns<any> = [
 
     <section class="panel" style="padding: 14px 10px 8px">
       <div class="panel__title" style="padding: 0 10px">
-        <span>扩展点注册表</span>
-        <small>内核通过扩展点认识所有能力，插件之间从不直接依赖</small>
+        <span>{{ t('扩展点注册表') }}</span>
+        <small>{{ t('内核通过扩展点认识所有能力，插件之间从不直接依赖') }}</small>
       </div>
       <n-data-table :columns="extColumns" :data="extensions" :bordered="false" :max-height="420" :row-key="(row: any) => `${row.point}:${row.name}:${row.pluginId}`" size="small" />
     </section>
 
     <n-drawer v-model:show="drawerOpen" :width="460" placement="right">
-      <n-drawer-content :title="`配置 · ${configPlugin?.name || ''}`" closable>
+      <n-drawer-content :title="t('配置 · {name}', { name: configPlugin?.name || '' })" closable>
         <template v-if="configPlugin">
           <p class="muted" style="font-size: 12.5px; margin-bottom: 14px">
-            保存后插件会被热重启，无需重启 Solune 服务。敏感字段仅保存在本地数据库中。
+            {{ t('保存后插件会被热重启，无需重启 Solune 服务。敏感字段仅保存在本地数据库中。') }}
           </p>
           <n-form v-if="!useRaw" label-placement="top">
             <n-form-item v-for="field in configFields" :key="field.key" :label="field.label">
@@ -262,17 +269,17 @@ const extColumns: DataTableColumns<any> = [
             </n-form-item>
           </n-form>
           <template v-else>
-            <p class="muted" style="font-size: 12.5px; margin-bottom: 8px">该插件没有声明配置 Schema，可直接编辑 JSON 配置：</p>
+            <p class="muted" style="font-size: 12.5px; margin-bottom: 8px">{{ t('该插件没有声明配置 Schema，可直接编辑 JSON 配置：') }}</p>
             <n-input v-model:value="configRaw" type="textarea" :autosize="{ minRows: 8, maxRows: 18 }" class="mono" />
           </template>
           <div v-if="configPlugin.homepage" style="margin-top: 16px; font-size: 12.5px">
-            <span class="muted">主页：</span><a :href="configPlugin.homepage" target="_blank" rel="noreferrer" style="color: var(--sol-gold-soft)">{{ configPlugin.homepage }}</a>
+            <span class="muted">{{ t('主页：') }}</span><a :href="configPlugin.homepage" target="_blank" rel="noreferrer" style="color: var(--sol-gold-soft)">{{ configPlugin.homepage }}</a>
           </div>
         </template>
         <template #footer>
           <div style="display: flex; gap: 8px; justify-content: flex-end; width: 100%">
-            <n-button @click="drawerOpen = false">取消</n-button>
-            <n-button type="primary" :loading="savingConfig" @click="saveConfig">保存配置</n-button>
+            <n-button @click="drawerOpen = false">{{ t('取消') }}</n-button>
+            <n-button type="primary" :loading="savingConfig" @click="saveConfig">{{ t('保存配置') }}</n-button>
           </div>
         </template>
       </n-drawer-content>

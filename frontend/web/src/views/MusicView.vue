@@ -3,6 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { Disc3, Music, Play, Shuffle } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
+import { t, te } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 import type { Item, Library } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
 import { usePlayerStore, type Track } from '@/stores/player'
@@ -65,7 +67,7 @@ async function playAlbum(album: Item, fromRandom = false) {
     const res = await api(`/items/${album.id}`)
     const tracks = toTracks(res.item)
     if (!tracks.length) {
-      ui.toast('这张专辑还没有曲目', 'info')
+      ui.toast(t('这张专辑还没有曲目'), 'info')
       return
     }
     const start = fromRandom ? Math.floor(Math.random() * tracks.length) : 0
@@ -92,17 +94,17 @@ async function playRandomAlbum() {
     <header class="music-head">
       <div class="music-head__icon"><Music :size="30" /></div>
       <div class="music-head__text">
-        <p class="music-head__eyebrow"><Disc3 :size="14" /> 音乐</p>
-        <h1><span class="text-gradient">用旋律</span>，收留一段时光</h1>
+        <p class="music-head__eyebrow"><Disc3 :size="14" /> {{ t('音乐') }}</p>
+        <h1><span class="text-gradient">{{ t('用旋律') }}</span>{{ t('，收留一段时光') }}</h1>
         <p class="music-head__desc">
-          专辑与曲目自动从 ID3 标签整理，点击任意专辑即可播放全部。
-          <template v-if="library">共 {{ library.itemCount }} 张专辑<template v-if="totalTracks"> · {{ totalTracks }} 首曲目</template>。</template>
+          {{ t('专辑与曲目自动从 ID3 标签整理，点击任意专辑即可播放全部。') }}
+          <template v-if="library"><template v-if="totalTracks">{{ t('共 {albums} 张专辑 · {tracks} 首曲目。', { albums: library.itemCount, tracks: totalTracks }) }}</template><template v-else>{{ t('共 {count} 张专辑。', { count: library.itemCount }) }}</template></template>
         </p>
       </div>
       <div class="music-head__actions">
         <button class="btn btn-primary" type="button" :disabled="!albums.length || shuffling" @click="playRandomAlbum">
           <Shuffle :size="17" />
-          随机播放一张专辑
+          {{ t('随机播放一张专辑') }}
         </button>
       </div>
     </header>
@@ -115,23 +117,23 @@ async function playRandomAlbum() {
     </div>
 
     <div v-else-if="error" class="music-empty glass">
-      <h3>加载失败</h3>
+      <h3>{{ t('加载失败') }}</h3>
       <p>{{ error }}</p>
-      <button class="btn btn-primary btn-sm" type="button" @click="load">重试</button>
+      <button class="btn btn-primary btn-sm" type="button" @click="load">{{ t('重试') }}</button>
     </div>
 
     <div v-else-if="!library || !albums.length" class="music-empty glass">
       <span class="music-empty__icon"><Music :size="26" /></span>
-      <h3>{{ library ? '音乐库还是空的' : '还没有创建音乐库' }}</h3>
-      <p v-if="library">把专辑文件夹（如 <code>歌手/专辑/01 歌名.mp3</code>）放进 <code>{{ library.paths?.[0]?.rootPath || '音乐库目录' }}</code>，然后在管理侧扫描即可。</p>
-      <p v-else>前往管理后台新建一个类型为「音乐」的媒体库，拾光会自动读取音乐标签并整理专辑。</p>
-      <a v-if="!library" class="btn btn-primary btn-sm" href="/admin/">前往管理后台</a>
+      <h3>{{ library ? t('音乐库还是空的') : t('还没有创建音乐库') }}</h3>
+      <p v-if="library">{{ t('把专辑文件夹（如') }} <code>{{ t('歌手/专辑/01 歌名.mp3') }}</code>{{ t('）放进') }} <code>{{ library.paths?.[0]?.rootPath || t('音乐库目录') }}</code>{{ t('，然后在管理侧扫描即可。') }}</p>
+      <p v-else>{{ t('前往管理后台新建一个类型为「音乐」的媒体库，拾光会自动读取音乐标签并整理专辑。') }}</p>
+      <a v-if="!library" class="btn btn-primary btn-sm" :href="withBase('/admin/')">{{ t('前往管理后台') }}</a>
     </div>
 
     <template v-else>
       <div class="section-head">
-        <h2 class="section-title"><span class="accent-bar"></span>全部专辑</h2>
-        <span class="section-sub">{{ albums.length }} 张</span>
+        <h2 class="section-title"><span class="accent-bar"></span>{{ t('全部专辑') }}</h2>
+        <span class="section-sub">{{ te('{count} 张', '{count} albums', { count: albums.length }) }}</span>
       </div>
       <div class="music-grid">
         <PosterCard v-for="album in albums" :key="album.id" :item="album" library-kind="music" aspect="square" />

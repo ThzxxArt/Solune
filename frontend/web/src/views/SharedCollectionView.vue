@@ -4,7 +4,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ListVideo, Sparkles } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
+import { t } from '@/lib/i18n'
 import { topKind } from '@/lib/media'
+import { withBase } from '@/lib/runtime'
 import type { Collection } from '@/lib/types'
 
 const route = useRoute()
@@ -37,40 +39,40 @@ onMounted(load)
     <div class="shared-bg" aria-hidden="true"></div>
     <header class="shared-top">
       <router-link to="/" class="shared-brand">
-        <img src="/branding/logo-mark.svg" alt="Solune" />
-        <span>Solune · 拾光</span>
+        <img :src="withBase('/branding/logo-mark.svg')" alt="Solune" />
+        <span>{{ t('Solune · 拾光') }}</span>
       </router-link>
-      <router-link to="/" class="btn btn-ghost btn-sm"><ArrowLeft :size="15" /> 前往首页</router-link>
+      <router-link to="/" class="btn btn-ghost btn-sm"><ArrowLeft :size="15" /> {{ t('前往首页') }}</router-link>
     </header>
 
     <main class="container shared-main">
       <div v-if="loading" class="shared-state glass">
         <span class="spinner"></span>
-        <p>正在加载分享的片单…</p>
+        <p>{{ t('正在加载分享的片单…') }}</p>
       </div>
       <div v-else-if="error || !collection" class="shared-state glass">
         <ListVideo :size="30" />
-        <h2>这个分享链接不可用</h2>
-        <p>{{ error || '片单不存在或分享已被关闭。' }}</p>
-        <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> 去拾光看看</router-link>
+        <h2>{{ t('这个分享链接不可用') }}</h2>
+        <p>{{ error || t('片单不存在或分享已被关闭。') }}</p>
+        <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> {{ t('去拾光看看') }}</router-link>
       </div>
       <template v-else>
         <section class="shared-hero glass">
           <span class="shared-hero__icon"><ListVideo :size="28" /></span>
           <div class="shared-hero__text">
-            <p class="shared-hero__eyebrow">公开分享的片单 · {{ collection.itemCount }} 部作品</p>
+            <p class="shared-hero__eyebrow">{{ t('公开分享的片单 · {count} 部作品', { count: collection.itemCount }) }}</p>
             <h1>{{ collection.name }}</h1>
-            <p class="shared-hero__desc">{{ collection.description || '这个片单还没有描述。' }}</p>
+            <p class="shared-hero__desc">{{ collection.description || t('这个片单还没有描述。') }}</p>
             <p v-if="collection.owner" class="shared-hero__owner">
-              由 <strong>{{ collection.owner.displayName || collection.owner.username }}</strong> 整理
+              {{ t('由') }} <strong>{{ collection.owner.displayName || collection.owner.username }}</strong> {{ t('整理') }}
             </p>
           </div>
         </section>
 
         <div v-if="!collection.items.length" class="shared-state glass">
           <ListVideo :size="28" />
-          <h2>这个片单暂时是空的</h2>
-          <p>等片单主人添加作品后再来看看吧。</p>
+          <h2>{{ t('这个片单暂时是空的') }}</h2>
+          <p>{{ t('等片单主人添加作品后再来看看吧。') }}</p>
         </div>
         <div v-else class="shared-grid">
           <PosterCard

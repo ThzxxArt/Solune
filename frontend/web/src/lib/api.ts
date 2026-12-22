@@ -1,4 +1,7 @@
-export const API_BASE = '/api/v1'
+import { t } from './i18n'
+import { withBase } from './runtime'
+
+export const API_BASE = withBase('/api/v1')
 const TOKEN_KEY = 'solune.access'
 
 export const tokenStore = {
@@ -103,7 +106,7 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
       credentials: 'include',
     })
   } catch {
-    throw new ApiError(0, 'network_error', '无法连接到 Solune 服务，请确认服务已启动')
+    throw new ApiError(0, 'network_error', t('无法连接到 Solune 服务，请确认服务已启动'))
   }
 
   if (res.status === 401 && auth && retry && !path.startsWith('/auth/')) {
@@ -113,7 +116,7 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
 
   if (!res.ok) {
     let code = 'error'
-    let message = `请求失败（${res.status}）`
+    let message = t('请求失败（{status}）', { status: res.status })
     let details: any
     try {
       const data = await res.json()
@@ -136,5 +139,5 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message
   if (error instanceof Error) return error.message
-  return '发生了未知错误'
+  return t('发生了未知错误')
 }

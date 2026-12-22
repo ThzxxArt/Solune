@@ -18,6 +18,8 @@ import PluginSlot from '@/components/PluginSlot.vue'
 import PosterCard from '@/components/PosterCard.vue'
 import Row from '@/components/Row.vue'
 import { api, errorMessage } from '@/lib/api'
+import { t } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 import type { HomeData, Item, KindInfo } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
@@ -28,6 +30,16 @@ const libraryStore = useLibraryStore()
 const data = ref<HomeData | null>(null)
 const loading = ref(true)
 const error = ref('')
+
+const welcomeKinds = computed(() => [
+  t('电影'),
+  t('电视剧'),
+  t('综艺'),
+  t('短剧'),
+  t('短视频'),
+  t('音乐'),
+  t('图片'),
+])
 
 const KIND_ICONS: Record<string, Component> = {
   film: Film,
@@ -100,24 +112,24 @@ function libraryKindFor(item: Item): string {
     </template>
 
     <div v-else-if="error" class="home__error glass">
-      <h2>暂时没能加载首页</h2>
+      <h2>{{ t('暂时没能加载首页') }}</h2>
       <p>{{ error }}</p>
-      <button class="btn btn-primary" type="button" @click="load"><RefreshCw :size="16" /> 重新加载</button>
+      <button class="btn btn-primary" type="button" @click="load"><RefreshCw :size="16" /> {{ t('重新加载') }}</button>
     </div>
 
     <template v-else-if="data">
       <!-- No libraries yet -->
       <section v-if="!data.libraries.length" class="welcome glass">
-        <img src="/branding/logo-mark.svg" alt="Solune" class="welcome__mark" />
+        <img :src="withBase('/branding/logo-mark.svg')" alt="Solune" class="welcome__mark" />
         <span class="welcome__badge">Solune · 拾光</span>
-        <h1>把<span class="text-gradient">光影与旋律</span>，收进一个家</h1>
-        <p>你的媒体库还是空的。{{ auth.isAdmin ? '前往管理后台创建第一个媒体库，拾光会自动扫描、识别并刮削元数据。' : '请联系管理员在管理后台创建媒体库。' }}</p>
+        <h1>{{ t('把') }}<span class="text-gradient">{{ t('光影与旋律') }}</span>{{ t('，收进一个家') }}</h1>
+        <p>{{ t('你的媒体库还是空的。') }}{{ auth.isAdmin ? t('前往管理后台创建第一个媒体库，拾光会自动扫描、识别并刮削元数据。') : t('请联系管理员在管理后台创建媒体库。') }}</p>
         <div class="welcome__actions">
-          <a v-if="auth.isAdmin" class="btn btn-primary" href="/admin/"><ShieldCheck :size="17" /> 前往管理后台</a>
-          <button class="btn btn-ghost" type="button" @click="load"><RefreshCw :size="16" /> 刷新</button>
+          <a v-if="auth.isAdmin" class="btn btn-primary" :href="withBase('/admin/')"><ShieldCheck :size="17" /> {{ t('前往管理后台') }}</a>
+          <button class="btn btn-ghost" type="button" @click="load"><RefreshCw :size="16" /> {{ t('刷新') }}</button>
         </div>
         <div class="welcome__kinds">
-          <span v-for="label in ['电影', '电视剧', '综艺', '短剧', '短视频', '音乐', '图片']" :key="label" class="chip">{{ label }}</span>
+          <span v-for="label in welcomeKinds" :key="label" class="chip">{{ label }}</span>
         </div>
       </section>
 
@@ -128,8 +140,8 @@ function libraryKindFor(item: Item): string {
 
         <Row
           v-if="data.continueWatching.length"
-          title="继续观看"
-          :subtitle="`上次的故事还没讲完 · ${data.continueWatching.length} 部作品`"
+          :title="t('继续观看')"
+          :subtitle="t('上次的故事还没讲完 · {count} 部作品', { count: data.continueWatching.length })"
         >
           <ContinueCard
             v-for="entry in data.continueWatching"
@@ -142,8 +154,8 @@ function libraryKindFor(item: Item): string {
         <section class="kinds-section">
           <div class="section-head">
             <div>
-              <h2 class="section-title"><span class="accent-bar"></span>探索分类</h2>
-              <p class="section-sub">七种媒体类型，全部由「媒体类型插件」声明</p>
+              <h2 class="section-title"><span class="accent-bar"></span>{{ t('探索分类') }}</h2>
+              <p class="section-sub">{{ t('七种媒体类型，全部由「媒体类型插件」声明') }}</p>
             </div>
           </div>
           <div class="kind-grid">
@@ -157,7 +169,7 @@ function libraryKindFor(item: Item): string {
               <span class="kind-tile__icon"><component :is="tile.icon" :size="22" /></span>
               <span class="kind-tile__text">
                 <strong>{{ tile.kind.label }}</strong>
-                <small>{{ tile.kind.labelEn }} · {{ tile.count }} 部</small>
+                <small>{{ tile.kind.labelEn }} · {{ t('{count} 部', { count: tile.count }) }}</small>
               </span>
               <span class="kind-tile__glow"></span>
             </router-link>
@@ -166,10 +178,10 @@ function libraryKindFor(item: Item): string {
 
         <Row
           v-if="data.recentlyAdded.length"
-          title="最近入库"
-          subtitle="刚刚来到拾光的新作品"
+          :title="t('最近入库')"
+          :subtitle="t('刚刚来到拾光的新作品')"
           :more-to="firstLibraryLink"
-          more-label="浏览媒体库"
+          :more-label="t('浏览媒体库')"
         >
           <PosterCard
             v-for="item in data.recentlyAdded"
@@ -180,7 +192,7 @@ function libraryKindFor(item: Item): string {
           />
         </Row>
 
-        <Row v-if="data.favorites.length" title="我的收藏" subtitle="你珍藏的光影与旋律" more-to="/me" more-label="查看全部">
+        <Row v-if="data.favorites.length" :title="t('我的收藏')" :subtitle="t('你珍藏的光影与旋律')" more-to="/me" :more-label="t('查看全部')">
           <PosterCard v-for="item in data.favorites" :key="item.id" :item="item" :library-kind="libraryKindFor(item)" />
         </Row>
 

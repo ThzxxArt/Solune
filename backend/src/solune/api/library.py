@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 from collections import Counter
 from typing import Any
 
@@ -38,7 +39,7 @@ from ..models import (
     PlaybackState,
     utcnow,
 )
-from ..posters import poster_metadata, render_share_poster
+from ..posters import POSTER_TEMPLATES, poster_metadata, render_share_poster
 from ..serializers import file_public, item_brief, library_public, progress_public
 from .deps import CtxDep, CurrentUser, DbDep, api_error
 
@@ -302,13 +303,15 @@ async def build_item_detail(ctx: CtxDep, db: AsyncSession, item: MediaItem, user
 
     credit_rows = (
         await db.execute(
-            select(Person.id, Person.name, MediaCredit.role, MediaCredit.character_)
+            select(Person.id, Person.name, MediaCredit.role, MediaCredit.character_, Person.avatar)
             .join(MediaCredit, MediaCredit.person_id == Person.id)
             .where(MediaCredit.item_id == item.id)
             .order_by(MediaCredit.sort_order)
         )
     ).all()
-    data["cast"] = [{"id": r[0], "name": r[1], "role": r[2], "character": r[3]} for r in credit_rows]
+    data["cast"] = [
+        {"id": r[0], "name": r[1], "role": r[2], "character": r[3], "avatar": r[4]} for r in credit_rows
+    ]
     ext_rows = (
         await db.execute(
             select(ExternalId.provider, ExternalId.external_id).where(ExternalId.item_id == item.id)
@@ -748,11 +751,29 @@ async def list_favorites(
     return {"items": items, "total": total, "page": page, "pageSize": page_size}
 
 
+@router.get("/posters/templates")
+async def poster_templates(user: CurrentUser) -> dict[str, Any]:
+    _ = user
+    return {"items": POSTER_TEMPLATES}
+
+
 @router.get("/items/{item_id}/share-poster")
-async def item_share_poster(item_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep) -> Response:
+async def item_share_poster(
+    item_id: str,
+    user: CurrentUser,
+    ctx: CtxDep,
+    db: DbDep,
+    template: str = "classic",
+    accent: str | None = None,
+) -> Response:
     item = await db.get(MediaItem, item_id)
     if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
+    valid = {entry["id"] for entry in POSTER_TEMPLATES}
+    if template not in valid:
+        raise api_error(422, "invalid_template", "海报模板不存在")
+    if accent is not None and not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
+        raise api_error(422, "invalid_accent", "强调色必须为 #RRGGBB 格式")
     image_path = None
     for key in (item.poster, item.backdrop):
         if key and ":" not in key and len(key) >= 16:
@@ -760,7 +781,13 @@ async def item_share_poster(item_id: str, user: CurrentUser, ctx: CtxDep, db: Db
             if candidate is not None and candidate.is_file():
                 image_path = candidate
                 break
-    data = await asyncio.to_thread(render_share_poster, image_path=image_path, **poster_metadata(item))
+    data = await asyncio.to_thread(
+        render_share_poster,
+        image_path=image_path,
+        template=template,
+        accent=accent,
+        **poster_metadata(item),
+    )
     return Response(
         content=data,
         media_type="image/jpeg",

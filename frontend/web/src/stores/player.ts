@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api } from '@/lib/api'
 import { AUDIO_CAPABILITIES } from '@/lib/capabilities'
+import { t } from '@/lib/i18n'
 import { useUiStore } from './ui'
 
 export interface Track {
@@ -137,7 +138,7 @@ export const usePlayerStore = defineStore('player', () => {
       if (autoplay) await el.play()
     } catch (error) {
       playing.value = false
-      useUiStore().toast(error instanceof Error ? error.message : '无法播放这首歌', 'error')
+      useUiStore().toast(error instanceof Error ? error.message : t('无法播放这首歌'), 'error')
     } finally {
       loading.value = false
     }

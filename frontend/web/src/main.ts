@@ -4,6 +4,7 @@ import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
 import { initTvMode } from './lib/tv'
+import { BASE_PATH, withBase } from './lib/runtime'
 import { useUiStore } from './stores/ui'
 import './style.css'
 
@@ -28,6 +29,9 @@ app.mount('#app')
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => undefined)
+    const registration = BASE_PATH
+      ? navigator.serviceWorker.register(withBase('/sw.js'), { scope: `${BASE_PATH}/` })
+      : navigator.serviceWorker.register('/sw.js')
+    registration.catch(() => undefined)
   })
 }

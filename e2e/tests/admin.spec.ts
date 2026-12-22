@@ -77,6 +77,78 @@ test.describe('管理后台', () => {
     await expect(modal).toBeHidden()
   })
 
+  test('存储：本地与远程存储后端管理', async ({ page, request }) => {
+    await freezeClock(page)
+    const session = await apiLogin(request)
+    const authHeaders = { Authorization: `Bearer ${session.accessToken}` }
+    // Remove leftover test storage from earlier runs.
+    const existing = await apiCall<{ items: any[] }>(request, 'GET', '/admin/storages', session.accessToken)
+    for (const row of existing.items) {
+      if (row.name === 'E2E WebDAV') {
+        await request.delete(`/api/v1/admin/storages/${row.id}`, { headers: authHeaders })
+      }
+    }
+    const created = await request.post('/api/v1/admin/storages', {
+      headers: authHeaders,
+      data: {
+        pluginId: 'storage.webdav',
+        name: 'E2E WebDAV',
+        config: { url: 'https://dav.example.test/media', username: 'demo', password: 'secret' },
+        enabled: true,
+      },
+    })
+    expect(created.ok()).toBeTruthy()
+    const storageId = (await created.json()).storage.id
+    await loginAdmin(page)
+    await navTo(page, '存储')
+    await expect(page.locator('.page-head h1')).toHaveText('存储')
+    const cards = page.locator('.storage-card')
+    await expect(cards.filter({ hasText: '本地存储' })).toHaveCount(1)
+    const remote = cards.filter({ hasText: 'E2E WebDAV' })
+    await expect(remote).toHaveCount(1)
+    await expect(remote).toContainText('WebDAV · https://dav.example.test/media')
+
+    // Edit the storage name via the modal.
+    await remote.getByRole('button', { name: '编辑' }).click()
+    const modal = page.locator('.n-modal')
+    await expect(modal).toContainText('编辑存储')
+    await expect(modal).toContainText('WebDAV 地址')
+    await modal.locator('input').first().fill('E2E WebDAV 已更新')
+    await modal.getByRole('button', { name: '保存修改' }).click()
+    await expect(modal).toBeHidden()
+    await expect(cards.filter({ hasText: 'E2E WebDAV 已更新' })).toHaveCount(1)
+
+    // Create modal exposes plugin-specific fields (cancel without saving).
+    await page.getByRole('button', { name: '新增存储' }).click()
+    await expect(modal).toContainText('新增存储')
+    await expect(modal).toContainText('WebDAV 地址')
+    await modal.getByRole('button', { name: '取消' }).click()
+    await expect(modal).toBeHidden()
+
+    // Delete the test storage via the UI and verify the API reflects it.
+    const updated = cards.filter({ hasText: 'E2E WebDAV 已更新' })
+    await updated.getByRole('button', { name: '删除' }).click()
+    await page.locator('.n-popconfirm').getByRole('button', { name: /确定|确认/ }).click()
+    await expect(cards.filter({ hasText: 'E2E WebDAV 已更新' })).toHaveCount(0)
+    const after = await apiCall<{ items: any[] }>(request, 'GET', '/admin/storages', session.accessToken)
+    expect(after.items.find((row) => row.id === storageId)).toBeUndefined()
+  })
+
+  test('界面语言：英文界面切换与管理侧文案', async ({ page }) => {
+    await freezeClock(page)
+    await loginAdmin(page)
+    const enButton = page.locator('.admin-top__actions button').filter({ hasText: 'EN' })
+    await enButton.click()
+    await expect(page.locator('.admin-top__title h2')).toHaveText('Overview')
+    await expect(page.locator('.admin-nav__item').filter({ hasText: 'Libraries' })).toBeVisible()
+    await expect(page.locator('.admin-nav__item').filter({ hasText: 'Storages' })).toBeVisible()
+    await page.goto('/admin/storages')
+    await expect(page.locator('.page-head h1')).toHaveText('Storages')
+    await expect(page.locator('.storage-card').filter({ hasText: 'Local storage' })).toBeVisible()
+    await page.locator('.admin-top__actions button').filter({ hasText: '中文' }).click()
+    await expect(page.locator('.page-head h1')).toHaveText('存储')
+  })
+
   test('内容管理：搜索、编辑标题并恢复原值', async ({ page, request }) => {
     await freezeClock(page)
     const resetSession = await apiLogin(request)
@@ -154,7 +226,7 @@ test.describe('管理后台', () => {
     await navTo(page, '插件中心')
     await expect(page.locator('.page-head h1')).toHaveText('插件中心')
     const cards = page.locator('.plugin-card')
-    await expect(cards).toHaveCount(18)
+    await expect(cards).toHaveCount(21)
 
     // Toggle the example UI plugin off and on again.
     const helloCard = cards.filter({ hasText: '每日拾光' }).first()
@@ -234,8 +306,12 @@ test.describe('管理后台', () => {
     await expect(page.locator('.sys-grid')).toContainText('版本与运行环境')
     await expect(page.locator('.sys-grid')).toContainText('能力自检')
     await expect(page.locator('.sys-grid')).toContainText('转码编码器')
+    await expect(page.locator('.sys-grid')).toContainText('插件进程沙箱')
+    await expect(page.locator('.sys-grid')).toContainText('转码并发槽位')
+    await expect(page.locator('.panel').filter({ hasText: '实时转码会话' })).toBeVisible()
     await expect(page.locator('.points code').first()).toBeVisible()
     await expect(page.locator('.points code').filter({ hasText: 'metadata.provider' })).toBeVisible()
+    await expect(page.locator('.points code').filter({ hasText: 'storage.backend' })).toBeVisible()
     const auditPanel = page.locator('.panel').filter({ hasText: '审计日志' })
     await expect(auditPanel).toContainText(/共 \d+ 条/)
     await expect(auditPanel.locator('.n-data-table-tr').first()).toBeVisible()

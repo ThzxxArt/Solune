@@ -119,6 +119,96 @@ def subtitle_to_vtt(content: str, fmt: str) -> str:
     return srt_to_vtt(content)
 
 
+_SRT_TIME_RE = re.compile(
+    r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})"
+)
+
+
+def _ass_time(hours: str, minutes: str, seconds: str, millis: str) -> str:
+    ms = int(millis.ljust(3, "0")[:3])
+    cs = ms // 10
+    return f"{int(hours)}:{int(minutes):02d}:{int(seconds):02d}.{cs:02d}"
+
+
+def srt_to_ass(content: str, *, title: str = "Solune") -> str:
+    """Convert SRT/WebVTT cues into a basic ASS file (used when JASSUB renders non-ASS tracks)."""
+
+    text = content.replace("\ufeff", "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    cues: list[tuple[str, str, list[str]]] = []
+    index = 0
+    time_re = re.compile(
+        r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*"
+        r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})"
+    )
+    short_re = re.compile(r"(\d{1,2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2})[,.](\d{1,3})")
+    while index < len(lines):
+        line = lines[index].strip()
+        match = time_re.search(line)
+        if match:
+            start = _ass_time(*match.group(1, 2, 3, 4))
+            end = _ass_time(*match.group(5, 6, 7, 8))
+        else:
+            short = short_re.search(line)
+            if not short:
+                index += 1
+                continue
+            start = _ass_time("0", short.group(1), short.group(2), short.group(3))
+            end = _ass_time("0", short.group(4), short.group(5), short.group(6))
+        index += 1
+        cue_lines: list[str] = []
+        while index < len(lines) and lines[index].strip():
+            raw = lines[index].strip()
+            raw = re.sub(r"<[^>]+>", "", raw)
+            raw = raw.replace("{", "(").replace("}", ")").replace("\\", "\\\\")
+            cue_lines.append(raw)
+            index += 1
+        if cue_lines:
+            cues.append((start, end, cue_lines))
+        index += 1
+    header = [
+        "[Script Info]",
+        f"Title: {title}",
+        "ScriptType: v4.00+",
+        "WrapStyle: 0",
+        "ScaledBorderAndShadow: yes",
+        "PlayResX: 1920",
+        "PlayResY: 1080",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        "Style: Default,Noto Sans CJK SC,52,&H00FFFFFF,&H000000FF,&H00141414,&H80000000,"
+        "0,0,0,0,100,100,0,0,1,2.5,1,2,40,40,52,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    events = []
+    for start, end, cue_lines in cues:
+        dialogue_text = "\\N".join(cue_lines)
+        events.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{dialogue_text}")
+    return "\n".join(header + events) + "\n"
+
+
+def subtitle_to_ass(content: str, fmt: str, *, title: str = "Solune") -> str:
+    """Return ASS source unchanged, or convert SRT/VTT to a basic ASS document."""
+
+    fmt = (fmt or "").lower()
+    if fmt in {"ass", "ssa"}:
+        return content
+    return srt_to_ass(content, title=title)
+
+
+def subtitle_to_ass_file(path: str | Path, fmt: str = "", *, title: str = "Solune") -> str:
+    file = Path(path)
+    content = decode_subtitle_bytes(file.read_bytes())
+    if not fmt:
+        fmt = file.suffix.lower().lstrip(".")
+    return subtitle_to_ass(content, fmt, title=title)
+
+
 def subtitle_to_vtt_file(path: str | Path, fmt: str = "") -> str:
     file = Path(path)
     content = decode_subtitle_bytes(file.read_bytes())

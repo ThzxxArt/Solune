@@ -148,6 +148,12 @@ test('生成文档截图 · 用户侧桌面端', async ({ page, request, browser
     .toBeGreaterThan(0)
   await settle(page, 400)
   await snap(page, '26-share-poster.jpg')
+  await posterModal.locator('.poster-template').filter({ hasText: '影院银幕' }).click()
+  await expect
+    .poll(() => posterModal.locator('.poster-preview img').evaluate((el) => (el as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0)
+  await settle(page, 400)
+  await snap(page, '29-share-poster-cinema.jpg')
   await posterModal.locator('.poster-actions button').click()
   await expect(posterModal).toBeHidden()
 
@@ -281,6 +287,15 @@ test('生成文档截图 · 用户侧桌面端', async ({ page, request, browser
   await expect(page.locator('.hero')).toBeVisible()
   await prepareFull(page)
   await snap(page, '19-home-light.jpg')
+
+  // English UI showcase (opt-in locale stored in localStorage).
+  await page.evaluate(() => localStorage.setItem('solune.locale', 'en'))
+  await page.goto('/')
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+  await expect(page.locator('.side-nav')).toContainText('Home')
+  await prepareFull(page)
+  await snap(page, '38-home-english.jpg')
+  await page.evaluate(() => localStorage.setItem('solune.locale', 'zh-CN'))
 })
 
 test('生成文档截图 · 一起看放映厅', async ({ page, browser, request, baseURL }) => {
@@ -372,8 +387,13 @@ test('生成文档截图 · 管理后台', async ({ page, request }) => {
   await prepareFull(page)
   await snap(page, '31-admin-libraries.jpg')
 
+  await page.goto('/admin/storages')
+  await expect(page.locator('.storage-card').filter({ hasText: '本地存储' })).toHaveCount(1)
+  await prepareFull(page)
+  await snap(page, '39-admin-storages.jpg')
+
   await page.goto('/admin/plugins')
-  await expect(page.locator('.plugin-card')).toHaveCount(18)
+  await expect(page.locator('.plugin-card')).toHaveCount(21)
   await prepareFull(page)
   await snap(page, '32-admin-plugins.jpg')
 

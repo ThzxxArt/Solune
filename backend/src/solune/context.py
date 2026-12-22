@@ -16,6 +16,7 @@ from .db import create_engine, create_sessionmaker
 from .events import EventBus
 from .hardware import HardwareInfo
 from .images import ImageService
+from .intro_detect import IntroDetectionService
 from .jobs import JobContext, JobQueue
 from .marketplace import MarketplaceService
 from .metadata import MetadataService
@@ -56,6 +57,7 @@ class AppContext:
     assistant: AssistantService = None  # type: ignore[assignment]
     cast: CastService = None  # type: ignore[assignment]
     marketplace: MarketplaceService = None  # type: ignore[assignment]
+    intro: IntroDetectionService = None  # type: ignore[assignment]
 
     @classmethod
     def create(cls, settings: Settings) -> AppContext:
@@ -75,7 +77,7 @@ class AppContext:
             events=events,
             jobs=jobs,
             runtime=None,  # type: ignore[arg-type]
-            storages=StorageManager(),
+            storages=StorageManager(settings),
             images=ImageService(settings.images_dir, settings.photos_dir),
             search=SearchService(),
             metadata=None,  # type: ignore[arg-type]
@@ -85,6 +87,7 @@ class AppContext:
             started_at=time.time(),
         )
         ctx.runtime = PluginRuntime(ctx)
+        ctx.storages.bind(registry)
         ctx.metadata = MetadataService(ctx)
         ctx.scanner = Scanner(ctx)
         ctx.transcode = TranscodeManager(ctx)
@@ -93,6 +96,7 @@ class AppContext:
         ctx.assistant = AssistantService(ctx)
         ctx.cast = CastService(ctx)
         ctx.marketplace = MarketplaceService(ctx)
+        ctx.intro = IntroDetectionService(ctx)
         ctx.ws.bind_events(events)
         _register_core_tasks(ctx)
         return ctx

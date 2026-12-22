@@ -1,0 +1,23 @@
+[plugin]
+id = "storage.smb"
+name = "存储后端 · SMB / CIFS"
+version = "0.1.0"
+solune_api = ">=1.0,<2.0"
+type = ["code"]
+description = "通过 SMB 协议（Windows 共享 / NAS / Samba）只读访问远程媒体目录，按需下载到本地缓存后探测、刮削与播放。在管理侧「存储」中新增实例并填写服务器、共享名与账号。"
+authors = ["Solune Team"]
+license = "MIT"
+icon = "🗄️"
+homepage = "https://github.com/jborean93/smbprotocol"
+
+[permissions]
+"net.outbound" = ["*"]
+
+[[capabilities]]
+point = "storage.backend"
+name = "storage.smb"
+priority = 50
+
+[capabilities.meta]
+label = "SMB / CIFS 存储"
+description = "通过 smbprotocol 读取 SMB 共享并缓存到本地"

@@ -27,13 +27,17 @@ describe('router', () => {
     expect(market.meta.title).toBe('插件市场')
     expect(market.meta.subtitle).toContain('签名索引')
 
+    const storages = router.resolve('/storages')
+    expect(storages.name).toBe('storages')
+    expect(storages.meta.title).toBe('存储')
+
     const login = router.resolve('/login')
     expect(login.name).toBe('login')
     expect(login.meta.public).toBe(true)
     expect(login.meta.bare).toBe(true)
 
     expect(router.getRoutes().map((r) => r.name)).toEqual(
-      expect.arrayContaining(['login', 'dashboard', 'libraries', 'items', 'market', 'review', 'users', 'plugins', 'jobs', 'system']),
+      expect.arrayContaining(['login', 'dashboard', 'libraries', 'storages', 'items', 'market', 'review', 'users', 'plugins', 'jobs', 'system']),
     )
     expect(router.options.history.base).toBe('/admin')
   })

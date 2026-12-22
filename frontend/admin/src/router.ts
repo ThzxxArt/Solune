@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { ADMIN_PATH } from '@/lib/runtime'
 import { useAuthStore } from '@/stores/auth'
 
 const routes: RouteRecordRaw[] = [
@@ -9,6 +10,7 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: '', name: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '总览', subtitle: '媒体库运行状态一览' } },
       { path: 'libraries', name: 'libraries', component: () => import('@/views/LibrariesView.vue'), meta: { title: '媒体库', subtitle: '管理扫描目录、媒体类型与扫描任务' } },
+      { path: 'storages', name: 'storages', component: () => import('@/views/StoragesView.vue'), meta: { title: '存储', subtitle: '本地磁盘与 WebDAV / SMB / 云盘存储后端' } },
       { path: 'items', name: 'items', component: () => import('@/views/ItemsView.vue'), meta: { title: '内容管理', subtitle: '检索、编辑条目元数据与重新刮削' } },
       { path: 'market', name: 'market', component: () => import('@/views/MarketView.vue'), meta: { title: '插件市场', subtitle: '签名索引、镜像与一键安装更新插件' } },
       { path: 'review', name: 'review', component: () => import('@/views/ReviewView.vue'), meta: { title: '待确认', subtitle: '低置信度识别结果，由你拍板' } },
@@ -22,7 +24,7 @@ const routes: RouteRecordRaw[] = [
 ]
 
 const router = createRouter({
-  history: createWebHistory('/admin/'),
+  history: createWebHistory(ADMIN_PATH),
   routes,
 })
 

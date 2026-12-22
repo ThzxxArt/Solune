@@ -19,6 +19,8 @@ import {
   XCircle,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
+import { t } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 
 const router = useRouter()
 const data = ref<any>(null)
@@ -32,7 +34,7 @@ async function load(silent = false) {
     data.value = await api('/admin/overview')
     failed.value = ''
   } catch (e) {
-    failed.value = e instanceof Error ? e.message : '加载失败'
+    failed.value = e instanceof Error ? e.message : t('加载失败')
   } finally {
     loading.value = false
   }
@@ -65,20 +67,20 @@ function formatSize(bytes: number | undefined | null): string {
   return `${value >= 100 || exp === 0 ? Math.round(value) : value.toFixed(1)} ${units[exp]}`
 }
 function formatUptime(seconds: number): string {
-  if (!seconds) return '刚刚启动'
+  if (!seconds) return t('刚刚启动')
   const h = Math.floor(seconds / 3600)
   const m = Math.floor((seconds % 3600) / 60)
-  return h > 0 ? `${h} 小时 ${m} 分钟` : `${m} 分钟`
+  return h > 0 ? t('{h} 小时 {m} 分钟', { h, m }) : t('{m} 分钟', { m })
 }
 function timeAgo(iso?: string): string {
   if (!iso) return ''
   const diff = Date.now() - new Date(iso).getTime()
   const minutes = Math.floor(diff / 60000)
-  if (minutes < 1) return '刚刚'
-  if (minutes < 60) return `${minutes} 分钟前`
+  if (minutes < 1) return t('刚刚')
+  if (minutes < 60) return t('{minutes} 分钟前', { minutes })
   const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours} 小时前`
-  return `${Math.floor(hours / 24)} 天前`
+  if (hours < 24) return t('{hours} 小时前', { hours })
+  return t('{days} 天前', { days: Math.floor(hours / 24) })
 }
 function jobTagType(status: string): 'success' | 'warning' | 'error' | 'info' | 'default' {
   if (status === 'succeeded') return 'success'
@@ -88,25 +90,25 @@ function jobTagType(status: string): 'success' | 'warning' | 'error' | 'info' | 
   return 'default'
 }
 function jobStatusLabel(status: string): string {
-  return ({ pending: '排队中', running: '运行中', succeeded: '已完成', failed: '失败', cancelled: '已取消' } as any)[status] || status
+  return ({ pending: t('排队中'), running: t('运行中'), succeeded: t('已完成'), failed: t('失败'), cancelled: t('已取消') } as any)[status] || status
 }
 function modeLabel(mode: string): string {
-  return ({ direct: '直链', remux: '重封装', transcode: '转码' } as any)[mode] || mode
+  return ({ direct: t('直链'), remux: t('重封装'), transcode: t('转码') } as any)[mode] || mode
 }
 </script>
 
 <template>
   <div class="admin-page">
     <div v-if="failed" class="panel" style="text-align: center">
-      <p style="margin-bottom: 12px">加载失败：{{ failed }}</p>
-      <n-button type="primary" @click="load()">重试</n-button>
+      <p style="margin-bottom: 12px">{{ t('加载失败：{error}', { error: failed }) }}</p>
+      <n-button type="primary" @click="load()">{{ t('重试') }}</n-button>
     </div>
 
     <template v-else-if="data">
       <div v-if="stats.reviewPending > 0" class="review-banner" role="button" @click="router.push('/review')">
         <AlertTriangle :size="18" />
         <p>
-          有 <strong>{{ stats.reviewPending }}</strong> 个条目因为识别置信度较低正在等待确认，去看看候选结果 →
+          {{ t('有') }} <strong>{{ stats.reviewPending }}</strong> {{ t('个条目因为识别置信度较低正在等待确认，去看看候选结果 →') }}
         </p>
         <ArrowRight :size="16" />
       </div>
@@ -116,42 +118,42 @@ function modeLabel(mode: string): string {
         <article class="stat-card">
           <span class="stat-card__icon gold"><Film :size="20" /></span>
           <div>
-            <small>条目总数</small>
+            <small>{{ t('条目总数') }}</small>
             <strong>{{ stats.items }}</strong>
-            <p>跨 {{ stats.libraries }} 个媒体库</p>
+            <p>{{ t('跨 {count} 个媒体库', { count: stats.libraries }) }}</p>
           </div>
         </article>
         <article class="stat-card">
           <span class="stat-card__icon blue"><FolderOpen :size="20" /></span>
           <div>
-            <small>媒体文件</small>
+            <small>{{ t('媒体文件') }}</small>
             <strong>{{ stats.files }}</strong>
-            <p v-if="stats.missingFiles">其中 {{ stats.missingFiles }} 个缺失</p>
-            <p v-else>全部在线可用</p>
+            <p v-if="stats.missingFiles">{{ t('其中 {count} 个缺失', { count: stats.missingFiles }) }}</p>
+            <p v-else>{{ t('全部在线可用') }}</p>
           </div>
         </article>
         <article class="stat-card">
           <span class="stat-card__icon violet"><HardDrive :size="20" /></span>
           <div>
-            <small>媒体占用</small>
+            <small>{{ t('媒体占用') }}</small>
             <strong>{{ formatSize(stats.totalSize) }}</strong>
-            <p>数据库 {{ formatSize(system.dbBytes) }}</p>
+            <p>{{ t('数据库 {size}', { size: formatSize(system.dbBytes) }) }}</p>
           </div>
         </article>
         <article class="stat-card">
           <span class="stat-card__icon mint"><Users :size="20" /></span>
           <div>
-            <small>注册用户</small>
+            <small>{{ t('注册用户') }}</small>
             <strong>{{ stats.users }}</strong>
-            <p>{{ data.activeSessions.length }} 个活跃播放会话</p>
+            <p>{{ t('{count} 个活跃播放会话', { count: data.activeSessions.length }) }}</p>
           </div>
         </article>
         <article class="stat-card" role="button" @click="router.push('/review')">
           <span class="stat-card__icon rose"><ListChecks :size="20" /></span>
           <div>
-            <small>待确认</small>
+            <small>{{ t('待确认') }}</small>
             <strong>{{ stats.reviewPending }}</strong>
-            <p>{{ stats.reviewPending ? '点击去处理' : '全部已确认' }}</p>
+            <p>{{ stats.reviewPending ? t('点击去处理') : t('全部已确认') }}</p>
           </div>
         </article>
       </section>
@@ -160,8 +162,8 @@ function modeLabel(mode: string): string {
         <!-- Library distribution -->
         <section class="panel">
           <div class="panel__title">
-            <span>媒体库分布</span>
-            <small>{{ stats.libraries }} 个媒体库</small>
+            <span>{{ t('媒体库分布') }}</span>
+            <small>{{ t('{count} 个媒体库', { count: stats.libraries }) }}</small>
           </div>
           <div v-if="data.itemsByLibrary.length" class="lib-bars">
             <button v-for="lib in data.itemsByLibrary" :key="lib.libraryId" type="button" class="lib-bar" @click="router.push('/libraries')">
@@ -169,41 +171,41 @@ function modeLabel(mode: string): string {
               <span class="lib-bar__track">
                 <i :style="{ width: `${Math.max(4, Math.round((lib.count / maxLibraryCount) * 100))}%`, background: lib.accent }"></i>
               </span>
-              <span class="lib-bar__count">{{ lib.count }} <small>部</small></span>
+              <span class="lib-bar__count">{{ lib.count }} <small>{{ t('部') }}</small></span>
             </button>
           </div>
-          <div v-else class="empty-line">还没有媒体库，<a href="/admin/libraries">去创建第一个 →</a></div>
+          <div v-else class="empty-line">{{ t('还没有媒体库，') }}<a :href="withBase('/admin/libraries')">{{ t('去创建第一个 →') }}</a></div>
         </section>
 
         <!-- System health -->
         <section class="panel">
           <div class="panel__title">
-            <span>系统健康</span>
-            <small>v{{ system.version }} · 已运行 {{ formatUptime(system.uptimeSeconds) }}</small>
+            <span>{{ t('系统健康') }}</span>
+            <small>{{ t('v{version} · 已运行 {uptime}', { version: system.version, uptime: formatUptime(system.uptimeSeconds) }) }}</small>
           </div>
           <ul class="health">
             <li>
               <span class="health__label">ffmpeg / ffprobe</span>
-              <span v-if="system.ffmpeg" class="health__ok"><CheckCircle2 :size="15" /> 可用</span>
-              <span v-else class="health__bad"><XCircle :size="15" /> 未找到，转码与探测不可用</span>
+              <span v-if="system.ffmpeg" class="health__ok"><CheckCircle2 :size="15" /> {{ t('可用') }}</span>
+              <span v-else class="health__bad"><XCircle :size="15" /> {{ t('未找到，转码与探测不可用') }}</span>
             </li>
             <li>
-              <span class="health__label">插件</span>
+              <span class="health__label">{{ t('插件') }}</span>
               <span class="health__value">
-                {{ data.plugins.running }} 个运行中
-                <template v-if="data.plugins.error"> · <em class="bad">{{ data.plugins.error }} 个异常</em></template>
-                · {{ data.plugins.disabled }} 个已停用
+                {{ t('{count} 个运行中', { count: data.plugins.running }) }}
+                <template v-if="data.plugins.error"> · <em class="bad">{{ t('{count} 个异常', { count: data.plugins.error }) }}</em></template>
+                · {{ t('{count} 个已停用', { count: data.plugins.disabled }) }}
               </span>
             </li>
             <li>
-              <span class="health__label">数据目录</span>
+              <span class="health__label">{{ t('数据目录') }}</span>
               <span class="health__value mono">{{ system.dataDir }}</span>
             </li>
             <li v-if="system.disk">
-              <span class="health__label">磁盘使用</span>
+              <span class="health__label">{{ t('磁盘使用') }}</span>
               <div class="health__disk">
                 <n-progress type="line" :percentage="diskPercent" :height="8" :show-indicator="false" color="#f6b64b" rail-color="rgba(255,255,255,0.08)" />
-                <span>{{ diskPercent }}% · 剩余 {{ formatSize(system.disk.free) }}</span>
+                <span>{{ t('{percent}% · 剩余 {size}', { percent: diskPercent, size: formatSize(system.disk.free) }) }}</span>
               </div>
             </li>
           </ul>
@@ -212,29 +214,29 @@ function modeLabel(mode: string): string {
         <!-- Recent items -->
         <section class="panel">
           <div class="panel__title">
-            <span>最近入库</span>
-            <button class="link-btn" type="button" @click="router.push('/libraries')">管理媒体库 <ArrowRight :size="13" /></button>
+            <span>{{ t('最近入库') }}</span>
+            <button class="link-btn" type="button" @click="router.push('/libraries')">{{ t('管理媒体库') }} <ArrowRight :size="13" /></button>
           </div>
           <ul v-if="data.recentItems.length" class="recent-list">
             <li v-for="item in data.recentItems" :key="item.id">
               <span class="recent-list__thumb" :class="`k-${item.kind}`">{{ item.title.slice(0, 1) }}</span>
               <div class="recent-list__meta">
                 <strong>{{ item.title }}</strong>
-                <small>{{ item.year || '年份未知' }} · {{ item.kind }} · {{ timeAgo(item.createdAt) }}</small>
+                <small>{{ item.year || t('年份未知') }} · {{ item.kind }} · {{ timeAgo(item.createdAt) }}</small>
               </div>
               <n-tag size="small" :bordered="false" :type="item.status === 'needs_review' ? 'warning' : 'success'">
-                {{ item.status === 'needs_review' ? '待确认' : '已就绪' }}
+                {{ item.status === 'needs_review' ? t('待确认') : t('已就绪') }}
               </n-tag>
             </li>
           </ul>
-          <div v-else class="empty-line">暂无最近入库记录</div>
+          <div v-else class="empty-line">{{ t('暂无最近入库记录') }}</div>
         </section>
 
         <!-- Jobs -->
         <section class="panel">
           <div class="panel__title">
-            <span>后台任务</span>
-            <button class="link-btn" type="button" @click="router.push('/jobs')">任务中心 <ArrowRight :size="13" /></button>
+            <span>{{ t('后台任务') }}</span>
+            <button class="link-btn" type="button" @click="router.push('/jobs')">{{ t('任务中心') }} <ArrowRight :size="13" /></button>
           </div>
           <ul v-if="data.jobs.length" class="job-list">
             <li v-for="job in data.jobs" :key="job.id">
@@ -246,40 +248,40 @@ function modeLabel(mode: string): string {
               <small class="job-list__msg">{{ job.error || job.message || timeAgo(job.createdAt) }}</small>
             </li>
           </ul>
-          <div v-else class="empty-line">还没有后台任务</div>
+          <div v-else class="empty-line">{{ t('还没有后台任务') }}</div>
         </section>
 
         <!-- Active sessions -->
         <section class="panel dash-span-2">
           <div class="panel__title">
-            <span>正在播放</span>
-            <small>{{ data.activeSessions.length }} 个活跃会话</small>
+            <span>{{ t('正在播放') }}</span>
+            <small>{{ t('{count} 个活跃会话', { count: data.activeSessions.length }) }}</small>
           </div>
           <div v-if="data.activeSessions.length" class="sessions">
             <div v-for="session in data.activeSessions" :key="session.id" class="session">
               <span class="session__icon"><CirclePlay :size="18" /></span>
               <div class="session__meta">
-                <strong>{{ session.title || '未知内容' }}</strong>
+                <strong>{{ session.title || t('未知内容') }}</strong>
                 <small>{{ session.userName }} · {{ modeLabel(session.mode) }}<template v-if="session.profileId"> · {{ session.profileId }}</template></small>
               </div>
-              <span class="session__time"><Clock3 :size="13" /> {{ timeAgo(session.startedAt) }}开始</span>
+              <span class="session__time"><Clock3 :size="13" /> {{ t('{time}开始', { time: timeAgo(session.startedAt) }) }}</span>
             </div>
           </div>
-          <div v-else class="empty-line"><Activity :size="14" /> 当前没有正在播放的会话</div>
+          <div v-else class="empty-line"><Activity :size="14" /> {{ t('当前没有正在播放的会话') }}</div>
         </section>
       </div>
 
       <section class="quick-row">
-        <button class="quick" type="button" @click="router.push('/libraries')"><FolderOpen :size="18" /><span>管理媒体库</span></button>
-        <button class="quick" type="button" @click="router.push('/plugins')"><Puzzle :size="18" /><span>插件中心</span></button>
-        <button class="quick" type="button" @click="router.push('/jobs')"><ListTodo :size="18" /><span>任务中心</span></button>
-        <button class="quick" type="button" @click="router.push('/review')"><ListChecks :size="18" /><span>处理待确认</span></button>
+        <button class="quick" type="button" @click="router.push('/libraries')"><FolderOpen :size="18" /><span>{{ t('管理媒体库') }}</span></button>
+        <button class="quick" type="button" @click="router.push('/plugins')"><Puzzle :size="18" /><span>{{ t('插件中心') }}</span></button>
+        <button class="quick" type="button" @click="router.push('/jobs')"><ListTodo :size="18" /><span>{{ t('任务中心') }}</span></button>
+        <button class="quick" type="button" @click="router.push('/review')"><ListChecks :size="18" /><span>{{ t('处理待确认') }}</span></button>
       </section>
     </template>
 
     <div v-else class="panel" style="text-align: center; padding: 40px">
       <n-progress type="line" :percentage="60" :show-indicator="false" color="#f6b64b" rail-color="rgba(255,255,255,0.08)" style="max-width: 240px; margin: 0 auto" />
-      <p class="muted" style="margin-top: 10px">正在汇总数据…</p>
+      <p class="muted" style="margin-top: 10px">{{ t('正在汇总数据…') }}</p>
     </div>
   </div>
 </template>

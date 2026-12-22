@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ArrowUpRight, CornerDownLeft, Search, Star, X } from 'lucide-vue-next'
 import MediaImage from './MediaImage.vue'
 import { api } from '@/lib/api'
+import { t } from '@/lib/i18n'
 import { KIND_LABEL_FALLBACK, topKind } from '@/lib/media'
 import { useUiStore } from '@/stores/ui'
 
@@ -101,14 +102,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
   <Teleport to="body">
     <transition name="palette">
       <div v-if="ui.paletteOpen" class="palette-overlay" @mousedown.self="close">
-        <div class="palette" role="dialog" aria-modal="true" aria-label="全局搜索">
+        <div class="palette" role="dialog" aria-modal="true" :aria-label="t('全局搜索')">
           <div class="palette__input">
             <Search :size="20" class="palette__icon" />
             <input
               ref="inputEl"
               v-model="query"
               type="text"
-              placeholder="搜索电影、剧集、综艺、音乐… 试试拼音首字母"
+              :placeholder="t('搜索电影、剧集、综艺、音乐… 试试拼音首字母')"
               autocomplete="off"
               spellcheck="false"
               @keydown="onKeydown"
@@ -118,22 +119,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
 
           <div class="palette__body">
             <template v-if="!query.trim()">
-              <p class="palette__label">试试搜索</p>
+              <p class="palette__label">{{ t('试试搜索') }}</p>
               <div class="palette__hints">
                 <button v-for="hint in HINTS" :key="hint" class="chip" type="button" @click="submit(hint)">
                   {{ hint }}
                 </button>
               </div>
               <div class="palette__tips">
-                <p><strong>拼音首字母</strong>：输入 <code>rzdf</code> 找到《让子弹飞》</p>
-                <p><strong>繁简互通</strong>：输入繁体《讓子彈飛》也能搜到</p>
-                <p><strong>全域搜索</strong>：标题、原名、演员、导演、类型与简介</p>
+                <p><strong>{{ t('拼音首字母') }}</strong>{{ t('：输入') }} <code>rzdf</code> {{ t('找到《让子弹飞》') }}</p>
+                <p><strong>{{ t('繁简互通') }}</strong>{{ t('：输入繁体《讓子彈飛》也能搜到') }}</p>
+                <p><strong>{{ t('全域搜索') }}</strong>{{ t('：标题、原名、演员、导演、类型与简介') }}</p>
               </div>
             </template>
 
             <template v-else>
               <p class="palette__label">
-                {{ loading ? '正在搜索…' : items.length ? '联想结果' : '没有找到相关作品' }}
+                {{ loading ? t('正在搜索…') : items.length ? t('联想结果') : t('没有找到相关作品') }}
               </p>
               <div v-if="loading && !items.length" class="palette__skeletons">
                 <div v-for="i in 3" :key="i" class="skeleton palette__skeleton"></div>
@@ -164,17 +165,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
               </ul>
               <button v-else class="palette__all" type="button" @click="submit()">
                 <Search :size="16" />
-                搜索“{{ query.trim() }}”的全部结果
+                {{ t('搜索“{query}”的全部结果', { query: query.trim() }) }}
                 <ArrowUpRight :size="15" />
               </button>
             </template>
           </div>
 
           <div class="palette__foot">
-            <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
-            <span><kbd>Enter</kbd> 打开</span>
-            <span><kbd>Esc</kbd> 关闭</span>
-            <span class="palette__brand">Solune 搜索</span>
+            <span><kbd>↑</kbd><kbd>↓</kbd> {{ t('选择') }}</span>
+            <span><kbd>Enter</kbd> {{ t('打开') }}</span>
+            <span><kbd>Esc</kbd> {{ t('关闭') }}</span>
+            <span class="palette__brand">{{ t('Solune 搜索') }}</span>
           </div>
         </div>
       </div>

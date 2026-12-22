@@ -122,6 +122,24 @@ test.describe('视觉回归 · 用户侧', () => {
     await expect(page).toHaveScreenshot('web-home-light.png', { fullPage: true })
   })
 
+  test('首页（English）', async ({ page }) => {
+    await freezeClock(page)
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem('solune.locale', 'en')
+      } catch {
+        /* ignore */
+      }
+    })
+    await loginWeb(page)
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+    await expect(page.locator('.hero')).toBeVisible()
+    await expect(page.locator('.side-nav')).toContainText('Home')
+    await expect(page.locator('.topbar__greet')).toContainText('Good evening')
+    await prepareFull(page)
+    await expect(page).toHaveScreenshot('web-home-en.png', { fullPage: true })
+  })
+
   test('媒体库浏览页', async ({ page, request }) => {
     await freezeClock(page)
     const session = await apiLogin(request)
@@ -153,6 +171,12 @@ test.describe('视觉回归 · 用户侧', () => {
       .toBeGreaterThan(0)
     await settle(page, 300)
     await expect(page).toHaveScreenshot('web-share-poster.png', { fullPage: false })
+    await posterModal.locator('.poster-template').filter({ hasText: '影院银幕' }).click()
+    await expect
+      .poll(() => posterModal.locator('.poster-preview img').evaluate((el) => (el as HTMLImageElement).naturalWidth))
+      .toBeGreaterThan(0)
+    await settle(page, 300)
+    await expect(page).toHaveScreenshot('web-share-poster-cinema.png', { fullPage: false })
   })
 
   test('剧集详情页', async ({ page, request }) => {
@@ -423,7 +447,7 @@ test.describe('视觉回归 · 管理后台', () => {
     })
 
     await page.goto('/admin/plugins')
-    await expect(page.locator('.plugin-card')).toHaveCount(18)
+    await expect(page.locator('.plugin-card')).toHaveCount(21)
     await prepareFull(page)
     await expect(page).toHaveScreenshot('admin-plugins.png', { fullPage: true })
 
@@ -432,6 +456,16 @@ test.describe('视觉回归 · 管理后台', () => {
     await expect(page.locator('.n-drawer')).toBeVisible()
     await settle(page, 450)
     await expect(page).toHaveScreenshot('admin-plugin-drawer.png', { fullPage: false })
+  })
+
+  test('存储页', async ({ page }) => {
+    await freezeClock(page)
+    await loginAdmin(page)
+    await page.goto('/admin/storages')
+    await expect(page.locator('.storage-card').first()).toBeVisible()
+    await expect(page.locator('.storage-card').filter({ hasText: '本地存储' })).toHaveCount(1)
+    await prepareFull(page)
+    await expect(page).toHaveScreenshot('admin-storages.png', { fullPage: true })
   })
 
   test('插件市场', async ({ page }) => {

@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { Play } from 'lucide-vue-next'
 import MediaImage from './MediaImage.vue'
 import type { ContinueEntry } from '@/lib/types'
+import { t } from '@/lib/i18n'
 import { KIND_LABEL_FALLBACK, formatDurationLong, subtitleForEpisode, topKind } from '@/lib/media'
 
 const props = defineProps<{ entry: ContinueEntry; libraryKind?: string }>()
@@ -40,7 +41,7 @@ function play() {
       />
       <div class="ccard__shade"></div>
       <span class="ccard__play"><Play :size="17" fill="currentColor" stroke-width="0" /></span>
-      <span class="ccard__time">剩余 {{ remaining }}</span>
+      <span class="ccard__time">{{ t('剩余 {time}', { time: remaining }) }}</span>
       <div class="ccard__bar"><span :style="{ width: `${percent}%` }"></span></div>
     </div>
     <div class="ccard__caption">

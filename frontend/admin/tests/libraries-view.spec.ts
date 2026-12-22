@@ -174,7 +174,7 @@ describe('LibrariesView.vue', () => {
     await wrapper.find('.n-modal input').setValue('电影库')
     await wrapper.find('.path-editor input').setValue('   ')
     await buttonWithText(wrapper, '创建并扫描').trigger('click')
-    expect(message.warning).toHaveBeenCalledWith('至少填写一个媒体目录（服务器上的绝对路径）')
+    expect(message.warning).toHaveBeenCalledWith('至少填写一个媒体目录（服务器上的绝对路径或远程存储路径）')
     expect(mockApi).toHaveBeenCalledTimes(1)
   })
 
@@ -360,6 +360,37 @@ describe('LibrariesView.vue', () => {
       visibility: 'restricted',
       allowedUserIds: ['u3', 'u4', 'u5', 'u6'],
     })
+  })
+
+  it('creates a remote-path library using the selected storage backend', async () => {
+    let postBody: any
+    const storages = [
+      { id: 'local', pluginId: 'local', name: '本地存储', enabled: true },
+      { id: 's1', pluginId: 'storage.webdav', name: '家庭 NAS', enabled: true },
+    ]
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path === '/admin/libraries' && (!options.method || options.method === 'GET')) {
+        return { items: [], kinds, storages }
+      }
+      if (path === '/admin/libraries' && options.method === 'POST') {
+        postBody = options.body
+        return { library: { id: 'remote-lib' } }
+      }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await buttonWithText(wrapper, '新建媒体库').trigger('click')
+    expect(wrapper.find('.path-editor__row .n-select').exists()).toBe(true)
+    await wrapper.find('.n-modal input[placeholder="例如：我的电影、国产剧、演唱会"]').setValue('远程库')
+    await wrapper.find('.path-editor__row .n-select').setValue('s1')
+    await wrapper.find('.path-editor input').setValue('/Movies')
+    await buttonWithText(wrapper, '创建并扫描').trigger('click')
+    await flushPromises()
+
+    expect(postBody.paths).toEqual([{ rootPath: '/Movies', storageId: 's1' }])
+    expect(postBody.name).toBe('远程库')
   })
 
   it('loads and edits restricted visibility and allowed user IDs', async () => {

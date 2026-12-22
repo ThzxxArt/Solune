@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import uuid
@@ -13,7 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -71,7 +72,60 @@ def _default_dist(name: str) -> Path | None:
     return candidate if (candidate / "index.html").is_file() else None
 
 
-def _spa_handler(dist: Path):
+class BasePathMiddleware:
+    """Serve the whole app under ``base_path`` (e.g. ``/solune``) while keeping root routes working.
+
+    Reverse proxies may either forward the prefix untouched (``/solune/api/v1/...``) or strip it
+    (``/api/v1/...``); both styles route correctly. For websocket upgrades the prefix is stripped
+    without redirecting.
+    """
+
+    def __init__(self, app, base_path: str) -> None:  # type: ignore[no-untyped-def]
+        self.app = app
+        self.base_path = base_path
+
+    async def __call__(self, scope, receive, send) -> None:  # type: ignore[no-untyped-def]
+        if not self.base_path or scope.get("type") not in {"http", "websocket"}:
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "")
+        if path == self.base_path or path.startswith(self.base_path + "/"):
+            new_scope = dict(scope)
+            stripped = path[len(self.base_path) :] or "/"
+            new_scope["path"] = stripped
+            new_scope["root_path"] = str(scope.get("root_path") or "") + self.base_path
+            raw_path = scope.get("raw_path")
+            if isinstance(raw_path, (bytes, bytearray)) and raw_path.startswith(self.base_path.encode()):
+                new_scope["raw_path"] = bytes(raw_path[len(self.base_path) :]) or b"/"
+            await self.app(new_scope, receive, send)
+            return
+        if (
+            scope.get("type") == "http"
+            and scope.get("method") in {"GET", "HEAD"}
+            and path
+            in {
+                "/",
+                "/admin",
+                "/admin/",
+            }
+        ):
+            target = self.base_path + ("/admin/" if path.startswith("/admin") else "/")
+            response = RedirectResponse(url=target, status_code=307)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _inject_runtime(html: str, *, base_path: str, admin: bool) -> str:
+    root = f"{base_path}/admin/" if admin else f"{base_path}/"
+    config = json.dumps({"basePath": base_path, "adminPath": f"{base_path}/admin/"})
+    snippet = f'<base href="{root}" />\n    <script>window.__SOLUNE_CONFIG__ = {config};</script>'
+    if "<head>" in html:
+        return html.replace("<head>", f"<head>\n    {snippet}", 1)
+    return snippet + html
+
+
+def _spa_handler(dist: Path, *, base_path: str = "", admin: bool = False, web: bool = False):
     root = dist.resolve()
     index = root / "index.html"
 
@@ -81,21 +135,48 @@ def _spa_handler(dist: Path):
                 status_code=404,
                 content={"error": {"code": "not_found", "message": "接口不存在"}},
             )
+        if web and base_path and full_path == "manifest.webmanifest":
+            manifest_path = root / "manifest.webmanifest"
+            if manifest_path.is_file():
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    manifest["start_url"] = f"{base_path}/"
+                    manifest["scope"] = f"{base_path}/"
+                    for icon in manifest.get("icons") or []:
+                        src = str(icon.get("src") or "")
+                        if src.startswith("/"):
+                            icon["src"] = base_path + src
+                    return JSONResponse(manifest, media_type="application/manifest+json")
+                except (OSError, ValueError):
+                    pass
         if full_path:
             try:
                 target = (root / full_path).resolve()
             except OSError:
                 target = root
             if root in target.parents and target.is_file():
+                if target.name == "index.html":
+                    try:
+                        html = target.read_text(encoding="utf-8")
+                    except OSError:
+                        html = ""
+                    return HTMLResponse(
+                        _inject_runtime(html, base_path=base_path, admin=admin),
+                        headers={"Cache-Control": "no-cache"},
+                    )
                 return FileResponse(target)
-        return FileResponse(
-            index, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"}
+        html = index.read_text(encoding="utf-8")
+        return HTMLResponse(
+            _inject_runtime(html, base_path=base_path, admin=admin),
+            headers={"Cache-Control": "no-cache"},
         )
 
     return handler
 
 
-def _mount_frontends(app: FastAPI, web_dist: Path | None, admin_dist: Path | None) -> None:
+def _mount_frontends(
+    app: FastAPI, web_dist: Path | None, admin_dist: Path | None, base_path: str = ""
+) -> None:
     """Register SPA fallbacks. Must run after plugin routers are mounted."""
 
     # The admin SPA must be registered before the web catch-all, otherwise "/admin/*"
@@ -105,9 +186,9 @@ def _mount_frontends(app: FastAPI, web_dist: Path | None, admin_dist: Path | Non
         admin_assets = admin_root / "assets"
         if admin_assets.is_dir():
             app.mount("/admin/assets", StaticFiles(directory=admin_assets), name="admin-assets")
-        admin_handler = _spa_handler(admin_root)
+        admin_handler = _spa_handler(admin_root, base_path=base_path, admin=True)
 
-        async def serve_admin_root() -> FileResponse:
+        async def serve_admin_root() -> HTMLResponse:
             return await admin_handler("")
 
         app.add_api_route(
@@ -126,9 +207,9 @@ def _mount_frontends(app: FastAPI, web_dist: Path | None, admin_dist: Path | Non
         assets = web_root / "assets"
         if assets.is_dir():
             app.mount("/assets", StaticFiles(directory=assets), name="web-assets")
-        handler = _spa_handler(web_root)
+        handler = _spa_handler(web_root, base_path=base_path, web=True)
 
-        async def serve_web_root() -> FileResponse:
+        async def serve_web_root() -> HTMLResponse:
             return await handler("")
 
         app.add_api_route("/", serve_web_root, methods=["GET"], include_in_schema=False, name="spa:web-root")
@@ -154,7 +235,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ctx.hardware = await detect_hardware(settings)
         ctx.transcode.start()
         await ctx.runtime.start_all(app)
-        _mount_frontends(app, web_dist, admin_dist)
+        _mount_frontends(app, web_dist, admin_dist, settings.base_path)
         logger.info(
             "solune ready",
             version=__version__,
@@ -180,6 +261,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     app.state.ctx = ctx
+    if settings.base_path:
+        app.add_middleware(BasePathMiddleware, base_path=settings.base_path)
 
     if settings.cors_origins:
         app.add_middleware(

@@ -307,7 +307,7 @@ async def decide(
         raise api_error(404, "not_found", "条目不存在")
     if file.missing_at is not None:
         raise api_error(422, "file_missing", "媒体文件缺失")
-    source = Path(file.root_path).expanduser() / file.rel_path
+    source = await ctx.storages.path_for(db, file)
     if not source.is_file():
         raise api_error(422, "file_missing", "媒体文件不存在，可能已被移动或删除")
 
@@ -318,8 +318,9 @@ async def decide(
 
     playback_id: str | None = None
     token: str | None = None
+    api_prefix = ctx.settings.base_path + "/api/v1"
     if decision["mode"] == "direct":
-        url = f"/api/v1/media/files/{file.id}/stream?token={quote(raw_token)}"
+        url = f"{api_prefix}/media/files/{file.id}/stream?token={quote(raw_token)}"
     else:
         if not source.exists():
             raise api_error(422, "file_missing", "媒体文件不存在")
@@ -332,7 +333,7 @@ async def decide(
         )
         playback_id = playback.id
         token = playback.token
-        url = f"/api/v1/media/hls/{playback.id}/{playback.token}/index.m3u8"
+        url = f"{api_prefix}/media/hls/{playback.id}/{playback.token}/index.m3u8"
 
     sub_rows = list(
         (
@@ -348,19 +349,24 @@ async def decide(
     for index, stream in enumerate(sub_rows):
         language = stream.language or "und"
         label = stream.title or _LANG_LABELS.get(language.lower(), "") or f"字幕 {index + 1}"
-        subtitles.append(
-            {
-                "id": stream.id,
-                "index": stream.idx,
-                "external": stream.is_external,
-                "language": language,
-                "codec": stream.codec,
-                "title": label,
-                "format": "vtt",
-                "default": index == 0,
-                "url": f"/api/v1/media/subtitles/{stream.id}?token={quote(raw_token)}",
-            }
-        )
+        row_format = (stream.format or stream.codec or "").lower().lstrip(".")
+        suffix = Path(stream.path or "").suffix.lower().lstrip(".") if stream.path else ""
+        is_ass = row_format in {"ass", "ssa"} or suffix in {"ass", "ssa"}
+        entry: dict[str, Any] = {
+            "id": stream.id,
+            "index": stream.idx,
+            "external": stream.is_external,
+            "language": language,
+            "codec": stream.codec,
+            "title": label,
+            "format": "ass" if is_ass else "vtt",
+            "ass": is_ass,
+            "default": index == 0,
+            "url": f"{api_prefix}/media/subtitles/{stream.id}?token={quote(raw_token)}",
+        }
+        if is_ass:
+            entry["assUrl"] = f"{api_prefix}/media/subtitles/{stream.id}?format=ass&token={quote(raw_token)}"
+        subtitles.append(entry)
 
     state = await db.get(PlaybackState, (user.id, item.id))
     nxt = await next_playable(ctx, db, item)

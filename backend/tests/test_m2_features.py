@@ -114,6 +114,7 @@ def test_skip_marks_movie_flow(admin_client, movie_library):
         "intro": None,
         "outro": None,
         "suggested": {"intro": None, "outro": None},
+        "auto": {"intro": None, "outro": None},
     }
 
     saved = tc.put(f"/api/v1/items/{item['id']}/skip-marks/intro", json={"startMs": 1000, "endMs": 5000})

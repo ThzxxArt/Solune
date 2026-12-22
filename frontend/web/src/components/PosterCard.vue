@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { Play, Star } from 'lucide-vue-next'
 import MediaImage from './MediaImage.vue'
+import { t } from '@/lib/i18n'
 import type { Item } from '@/lib/types'
 import { KIND_LABEL_FALLBACK, topKind } from '@/lib/media'
 
@@ -36,7 +37,7 @@ const sub = computed(() => {
   else if (props.item.year) bits.push(String(props.item.year))
   const genre = (props.item.genres || [])[0]
   if (genre && props.aspect !== 'square') bits.push(genre)
-  if (props.aspect === 'square' && props.item.extra?.trackCount) bits.push(`${props.item.extra.trackCount} 首`)
+  if (props.aspect === 'square' && props.item.extra?.trackCount) bits.push(t('{count} 首', { count: props.item.extra.trackCount }))
   return bits.join(' · ')
 })
 

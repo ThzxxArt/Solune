@@ -104,15 +104,18 @@ def test_spa_handler_edge_cases(tmp_path: Path):
         # static file inside the dist root
         ok = await call("app.js")
         assert Path(ok.path).name == "app.js"
-        # directory path falls back to index
+        # directory path falls back to index with runtime <base> injection so relative assets work
         nested = await call("some/deep/route")
-        assert Path(nested.path).name == "index.html"
+        body = nested.body.decode()
+        assert nested.status_code == 200 and "INDEX" in body
+        assert '<base href="/" />' in body and "window.__SOLUNE_CONFIG__" in body
         # api-like paths never fall through to index
         api = await call("api/v1/missing")
         assert api.status_code == 404 and b"not_found" in api.body
         # traversal outside the root falls back to index rather than leaking files
         escaped = await call("../secret.txt")
-        assert Path(escaped.path).name == "index.html"
+        assert escaped.status_code == 200 and "INDEX" in escaped.body.decode()
+        assert "TOP-SECRET" not in escaped.body.decode()
 
     asyncio.run(run())
     # _default_dist only returns an existing frontend dist directory

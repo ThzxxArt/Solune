@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import IntroMark, MediaItem, utcnow
-from .deps import CurrentUser, DbDep, api_error
+from .deps import CtxDep, CurrentUser, DbDep, api_error
 
 router = APIRouter(tags=["library"])
 
@@ -30,7 +30,9 @@ def mark_target_id(item: MediaItem) -> str:
     return item.id
 
 
-async def _serialize(db: AsyncSession, user_id: str, target_id: str) -> dict[str, Any]:
+async def _serialize(
+    db: AsyncSession, user_id: str, target_id: str, ctx: CtxDep | None = None
+) -> dict[str, Any]:
     rows = (
         (
             await db.execute(
@@ -45,6 +47,7 @@ async def _serialize(db: AsyncSession, user_id: str, target_id: str) -> dict[str
         "intro": None,
         "outro": None,
         "suggested": {"intro": None, "outro": None},
+        "auto": {"intro": None, "outro": None},
     }
     for row in rows:
         if row.kind in {"intro", "outro"}:
@@ -64,31 +67,57 @@ async def _serialize(db: AsyncSession, user_id: str, target_id: str) -> dict[str
         if data[kind] is not None:
             continue
         kind_rows = [row for row in others if row.kind == kind]
-        if not kind_rows:
-            continue
-        starts = sorted(row.start_ms for row in kind_rows)
-        ends = sorted(row.end_ms for row in kind_rows)
-        middle = len(kind_rows) // 2
-        data["suggested"][kind] = {
-            "startMs": starts[middle],
-            "endMs": ends[middle],
-            "count": len(kind_rows),
-            "source": "community",
-        }
+        if kind_rows:
+            starts = sorted(row.start_ms for row in kind_rows)
+            ends = sorted(row.end_ms for row in kind_rows)
+            middle = len(kind_rows) // 2
+            data["suggested"][kind] = {
+                "startMs": starts[middle],
+                "endMs": ends[middle],
+                "count": len(kind_rows),
+                "source": "community",
+            }
+    # Automatic detection (chapters / audio fingerprints) fills in when community marks are absent.
+    if ctx is not None:
+        try:
+            cached = await ctx.intro.detect_cached(db, target_id)
+        except Exception:
+            cached = None
+        if isinstance(cached, dict):
+            for kind in ("intro", "outro"):
+                candidate = cached.get(kind)
+                if isinstance(candidate, dict) and candidate.get("endMs", 0) > candidate.get("startMs", 0):
+                    data["auto"][kind] = candidate
+                    if data[kind] is None and data["suggested"][kind] is None:
+                        data["suggested"][kind] = candidate
     return data
 
 
 @router.get("/items/{item_id}/skip-marks")
-async def get_skip_marks(item_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+async def get_skip_marks(item_id: str, user: CurrentUser, db: DbDep, ctx: CtxDep) -> dict[str, Any]:
     item = await db.get(MediaItem, item_id)
     if item is None or item.deleted_at is not None:
         raise api_error(404, "not_found", "条目不存在")
-    return await _serialize(db, user.id, mark_target_id(item))
+    return await _serialize(db, user.id, mark_target_id(item), ctx)
+
+
+@router.post("/items/{item_id}/skip-marks/auto")
+async def detect_skip_marks(
+    item_id: str, user: CurrentUser, db: DbDep, ctx: CtxDep, refresh: bool = False
+) -> dict[str, Any]:
+    item = await db.get(MediaItem, item_id)
+    if item is None or item.deleted_at is not None:
+        raise api_error(404, "not_found", "条目不存在")
+    target_id = mark_target_id(item)
+    payload = await ctx.intro.detect_and_cache(db, item, target_id, refresh=refresh)
+    data = await _serialize(db, user.id, target_id, ctx)
+    data["detection"] = payload
+    return data
 
 
 @router.put("/items/{item_id}/skip-marks/{kind}")
 async def put_skip_mark(
-    item_id: str, kind: str, body: SkipMarkInput, user: CurrentUser, db: DbDep
+    item_id: str, kind: str, body: SkipMarkInput, user: CurrentUser, db: DbDep, ctx: CtxDep
 ) -> dict[str, Any]:
     if kind not in {"intro", "outro"}:
         raise api_error(422, "invalid_kind", "标记类型只能是 intro 或 outro")
@@ -124,11 +153,13 @@ async def put_skip_mark(
         row.end_ms = int(body.endMs)
         row.updated_at = utcnow()
     await db.commit()
-    return await _serialize(db, user.id, target_id)
+    return await _serialize(db, user.id, target_id, ctx)
 
 
 @router.delete("/items/{item_id}/skip-marks/{kind}")
-async def delete_skip_mark(item_id: str, kind: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+async def delete_skip_mark(
+    item_id: str, kind: str, user: CurrentUser, db: DbDep, ctx: CtxDep
+) -> dict[str, Any]:
     if kind not in {"intro", "outro"}:
         raise api_error(422, "invalid_kind", "标记类型只能是 intro 或 outro")
     item = await db.get(MediaItem, item_id)
@@ -149,4 +180,4 @@ async def delete_skip_mark(item_id: str, kind: str, user: CurrentUser, db: DbDep
     for row in rows:
         await db.delete(row)
     await db.commit()
-    return await _serialize(db, user.id, target_id)
+    return await _serialize(db, user.id, target_id, ctx)

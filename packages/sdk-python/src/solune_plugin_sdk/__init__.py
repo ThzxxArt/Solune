@@ -19,6 +19,7 @@ from solune_plugin_sdk.metadata import (
     MetadataQuery,
     MetadataResult,
 )
+from solune_plugin_sdk.storage import FoundFile, RemoteCacheBackend, RemoteFile
 
 __version__ = "0.1.0"
 API_VERSION = "1.0"
@@ -314,6 +315,7 @@ __all__ = [
     "DeclarativePlugin",
     "EpisodeInfo",
     "ExtensionPoints",
+    "FoundFile",
     "ManifestError",
     "MetadataCandidate",
     "MetadataProvider",
@@ -322,6 +324,8 @@ __all__ = [
     "Plugin",
     "PluginContext",
     "Registration",
+    "RemoteCacheBackend",
+    "RemoteFile",
     "is_api_compatible",
     "load_manifest",
     "manifest_permissions",

@@ -15,7 +15,7 @@ from ..images import VALID_SIZES
 from ..models import MediaFile, MediaItem, MediaStream, PlaybackSession
 from ..playback import file_stream_response
 from ..storage import safe_join
-from ..subtitles import subtitle_to_vtt_file
+from ..subtitles import subtitle_to_ass_file, subtitle_to_vtt_file
 from .deps import CtxDep, CurrentUser, DbDep, api_error
 
 router = APIRouter(prefix="/media", tags=["media"])
@@ -48,7 +48,7 @@ async def get_photo(
     item = await db.get(MediaItem, file.item_id)
     if item is None or not (item.kind or "").endswith(".image"):
         raise api_error(404, "image_not_found", "图片不存在")
-    source = Path(file.root_path).expanduser() / file.rel_path
+    source = await ctx.storages.path_for(db, file)
     if not source.is_file():
         raise api_error(404, "file_missing", "图片文件不存在")
     if size == "orig":
@@ -64,10 +64,9 @@ async def stream_file(file_id: str, request: Request, user: CurrentUser, ctx: Ct
     file = await db.get(MediaFile, file_id)
     if file is None or file.missing_at is not None:
         raise api_error(404, "file_not_found", "媒体文件不存在")
-    source = Path(file.root_path).expanduser() / file.rel_path
+    source = await ctx.storages.path_for(db, file)
     if not source.is_file():
         raise api_error(404, "file_missing", "媒体文件不存在，可能已被移动或删除")
-    _ = ctx
     return file_stream_response(request, source)
 
 
@@ -106,27 +105,36 @@ def _lang_from_name(name: str) -> str:
 
 
 async def _extract_embedded_subtitle(
-    ctx: CtxDep, source: Path, stream_idx: int, cache_path: Path
+    ctx: CtxDep,
+    source: Path,
+    stream_idx: int,
+    cache_path: Path,
+    *,
+    target_format: str = "webvtt",
 ) -> str | None:
     if cache_path.is_file():
         return cache_path.read_text(encoding="utf-8")
 
-    async def _read(fh) -> bytes:
-        return await fh.read()
-
+    args = [
+        ctx.settings.ffmpeg,
+        "-v",
+        "error",
+        "-nostdin",
+        "-i",
+        str(source),
+        "-map",
+        f"0:{stream_idx}",
+    ]
+    if target_format == "ass":
+        args += ["-c:s", "ass"]
+    args += [
+        "-f",
+        target_format,
+        "-",
+    ]
     try:
         proc = await asyncio.create_subprocess_exec(
-            ctx.settings.ffmpeg,
-            "-v",
-            "error",
-            "-nostdin",
-            "-i",
-            str(source),
-            "-map",
-            f"0:{stream_idx}",
-            "-f",
-            "webvtt",
-            "-",
+            *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             stdin=asyncio.subprocess.DEVNULL,
@@ -149,26 +157,50 @@ async def _extract_embedded_subtitle(
 
 
 @router.get("/subtitles/{stream_id}")
-async def get_subtitle(stream_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep) -> Response:
+async def get_subtitle(
+    stream_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep, format: str = "vtt"
+) -> Response:
     stream = await db.get(MediaStream, stream_id)
     if stream is None or stream.kind != "subtitle":
         raise api_error(404, "not_found", "字幕不存在")
     file = await db.get(MediaFile, stream.file_id)
     if file is None:
         raise api_error(404, "not_found", "字幕不存在")
+    want_ass = format.lower() in {"ass", "ssa", "raw"}
     if stream.is_external and stream.path:
         path = Path(stream.path)
         if not path.is_file():
             path = Path(file.root_path).expanduser() / stream.path
         if not path.is_file():
             raise api_error(404, "subtitle_missing", "外挂字幕文件不存在")
+        if want_ass:
+            text = await asyncio.to_thread(
+                subtitle_to_ass_file, path, stream.format or "", title=file.container or "Solune"
+            )
+            return PlainTextResponse(
+                text,
+                media_type="text/x-ssa; charset=utf-8",
+                headers={"Cache-Control": "private, max-age=86400"},
+            )
         text = await asyncio.to_thread(subtitle_to_vtt_file, path, stream.format or "")
         return PlainTextResponse(
             text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "private, max-age=86400"}
         )
-    source = Path(file.root_path).expanduser() / file.rel_path
+    source = await ctx.storages.path_for(db, file)
     if not source.is_file():
         raise api_error(404, "subtitle_missing", "媒体文件不存在，无法提取内封字幕")
+    if want_ass:
+        cache_ass = (
+            ctx.settings.cache_dir / "subtitles" / f"{file.id}_{stream.idx}_{int(file.mtime or 0)}.ass"
+        )
+        ass_text = await _extract_embedded_subtitle(ctx, source, stream.idx, cache_ass, target_format="ass")
+        if not ass_text:
+            raise api_error(500, "subtitle_extract_failed", "内封字幕提取失败（可能是图形字幕）")
+        return PlainTextResponse(
+            ass_text,
+            media_type="text/x-ssa; charset=utf-8",
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
     cache_path = ctx.settings.cache_dir / "subtitles" / f"{file.id}_{stream.idx}_{int(file.mtime or 0)}.vtt"
     text = await _extract_embedded_subtitle(ctx, source, stream.idx, cache_path)
     if not text:

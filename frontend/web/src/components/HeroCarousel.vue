@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ChevronLeft, ChevronRight, Info, Play, Star } from 'lucide-vue-next'
 import MediaImage from './MediaImage.vue'
 import type { Item } from '@/lib/types'
+import { t } from '@/lib/i18n'
 import { KIND_LABEL_FALLBACK, topKind } from '@/lib/media'
 import { useLibraryStore } from '@/stores/library'
 
@@ -98,11 +99,11 @@ function detail() {
           <div class="hero__actions">
             <button class="btn btn-primary hero__play" type="button" @click="play">
               <Play :size="18" fill="currentColor" stroke-width="0" />
-              立即播放
+              {{ t('立即播放') }}
             </button>
             <button class="btn btn-ghost" type="button" @click="detail">
               <Info :size="17" />
-              查看详情
+              {{ t('查看详情') }}
             </button>
           </div>
         </div>
@@ -110,10 +111,10 @@ function detail() {
     </div>
 
     <template v-if="items.length > 1">
-      <button class="hero__arrow left" type="button" aria-label="上一部" @click="go(index - 1)">
+      <button class="hero__arrow left" type="button" :aria-label="t('上一部')" @click="go(index - 1)">
         <ChevronLeft :size="22" />
       </button>
-      <button class="hero__arrow right" type="button" aria-label="下一部" @click="go(index + 1)">
+      <button class="hero__arrow right" type="button" :aria-label="t('下一部')" @click="go(index + 1)">
         <ChevronRight :size="22" />
       </button>
       <div class="hero__dots">
@@ -123,7 +124,7 @@ function detail() {
           class="hero__dot"
           :class="{ active: i === index }"
           type="button"
-          :aria-label="`切换到 ${item.title}`"
+          :aria-label="t('切换到 {title}', { title: item.title })"
           @click="go(i)"
         ></button>
       </div>

@@ -329,6 +329,61 @@ def test_metadata_enrich_applied_review_match_ignore_and_artwork(admin_client, m
     assert tc.post("/api/v1/admin/items/nope/match", json={"candidateId": "x"}).status_code == 404
 
 
+def test_metadata_series_seasons_cast_avatars_and_age_rating(admin_client, series_library, image_server):
+    tc = admin_client
+    series = series_library["series"]
+    season = series["children"][0]
+    assert season["id"]
+    result = MetadataResult(
+        provider="scripted",
+        external_id="tv-rich",
+        title="测试剧集",
+        year=2024,
+        age_rating=12,
+        cast=[
+            {
+                "name": "头像演员",
+                "role": "actor",
+                "character": "主角",
+                "avatar": f"{image_server}/ok.jpg",
+            }
+        ],
+        seasons=[
+            {
+                "season_number": 1,
+                "overview": "第一季完整简介",
+                "air_date": "2024-03-01",
+                "poster_url": f"{image_server}/ok.jpg",
+            },
+            {"season_number": 99, "overview": "不存在的季"},
+        ],
+        extra={"tagline": "主题标语", "external_ids": {"imdb_id": "tt9999999"}},
+    )
+    provider = ScriptedProvider(
+        candidates=[
+            MetadataCandidate(provider="scripted", external_id="tv-rich", title="测试剧集", year=2024)
+        ],
+        results={"tv-rich": result},
+    )
+    _register(tc, provider, name="rich-scripted", priority=90)
+    ctx = tc.app.state.ctx
+    try:
+        response = tc.post(f"/api/v1/admin/items/{series['id']}/enrich")
+        assert response.status_code == 200, response.text
+        detail = get_item(tc, series["id"])
+        assert detail["extra"]["tagline"] == "主题标语"
+        assert detail["externalIds"]["imdb_id"] == "tt9999999"
+        assert detail["ageRating"] == 12
+        member = next(c for c in detail["cast"] if c["name"] == "头像演员")
+        assert member["avatar"]
+        season_after = get_item(tc, season["id"])
+        assert season_after["overview"] == "第一季完整简介"
+        assert season_after["airDate"] == "2024-03-01"
+        assert season_after["poster"] != season["poster"]
+    finally:
+        tc.portal.call(_remove_plugin, ctx, "test.provider")
+
+
 def test_metadata_locked_fields_and_forced_apply(admin_client, movie_library):
     tc = admin_client
     item_id = movie_library["item"]["id"]
@@ -556,12 +611,31 @@ MOVIE_DETAIL = {
     "runtime": 132,
     "genres": [{"name": "剧情"}, {"name": "喜剧"}],
     "production_countries": [{"name": "中国大陆"}],
+    "tagline": "让子弹再飞一会儿",
+    "homepage": "https://movie.douban.com/subject/37451/",
+    "status": "Released",
+    "budget": 12000000,
+    "revenue": 680000000,
+    "keywords": {"keywords": [{"name": "民国"}, {"name": "土匪"}]},
+    "production_companies": [{"name": "不亦乐乎"}],
+    "spoken_languages": [{"english_name": "Mandarin", "name": "普通话"}],
+    "content_ratings": {"results": [{"iso_3166_1": "US", "rating": "R"}]},
+    "images": {
+        "logos": [
+            {"iso_639_1": "en", "file_path": "/logo-en.png", "vote_average": 6},
+            {"iso_639_1": "zh", "file_path": "/logo-zh.png", "vote_average": 8},
+        ]
+    },
     "credits": {
-        "cast": [{"name": "姜文", "character": "张麻子"}, {"name": "葛优", "character": "马邦德"}],
+        "cast": [
+            {"name": "姜文", "character": "张麻子", "profile_path": "/jiang.jpg"},
+            {"name": "葛优", "character": "马邦德"},
+        ],
         "crew": [
             {"name": "姜文", "job": "Director"},
             {"name": "述平", "job": "Writer"},
             {"name": "姜文", "job": "Director"},
+            {"name": "赵季平", "job": "Original Music Composer"},
         ],
     },
     "external_ids": {"imdb_id": "tt1533117", "tvdb_id": None},
@@ -571,15 +645,32 @@ TV_DETAIL = {
     "name": "庆余年",
     "original_name": "Joy of Life",
     "first_air_date": "2019-11-26",
+    "last_air_date": "2024-06-01",
     "overview": "范闲入京",
     "poster_path": "/tv.jpg",
     "vote_average": 8.0,
     "episode_run_time": [45],
+    "number_of_seasons": 2,
+    "number_of_episodes": 46,
+    "networks": [{"name": "腾讯视频"}],
     "genres": [{"name": "古装"}],
     "origin_country": ["CN"],
-    "credits": {"cast": [{"name": "张若昀", "character": "范闲"}], "crew": []},
+    "tagline": "活得久一点",
+    "content_ratings": {"results": [{"iso_3166_1": "CN", "rating": "15"}]},
+    "images": {"logos": [{"iso_639_1": "zh", "file_path": "/tv-logo.png", "vote_average": 7}]},
+    "credits": {"cast": [{"name": "张若昀", "character": "范闲", "profile_path": "/zy.jpg"}], "crew": []},
     "external_ids": {"tvdb_id": 12345},
-    "seasons": [{"season_number": 1}, {"season_number": 2}],
+    "seasons": [
+        {
+            "season_number": 1,
+            "name": "第一季",
+            "overview": "初入京都",
+            "air_date": "2019-11-26",
+            "poster_path": "/s1-poster.jpg",
+            "episode_count": 46,
+        },
+        {"season_number": 2},
+    ],
 }
 SEASON_1 = {
     "episodes": [
@@ -672,11 +763,28 @@ def test_tmdb_provider_search_and_fetch_with_fake_http():
         assert movie_result.genres == ["剧情", "喜剧"] and movie_result.countries == ["中国大陆"]
         assert movie_result.premiere_date == "2010-12-16"
         cast = movie_result.cast
-        assert {"name": "姜文", "role": "actor", "character": "张麻子"} in cast
-        assert {"name": "姜文", "role": "director", "character": ""} in cast
-        assert {"name": "述平", "role": "writer", "character": ""} in cast
+        assert any(
+            c["name"] == "姜文"
+            and c["role"] == "actor"
+            and c["character"] == "张麻子"
+            and c.get("avatar") == "https://image.tmdb.org/t/p/w185/jiang.jpg"
+            for c in cast
+        )
+        assert any(c["name"] == "姜文" and c["role"] == "director" and c["character"] == "" for c in cast)
+        assert any(c["name"] == "述平" and c["role"] == "writer" and c["character"] == "" for c in cast)
+        assert any(c["name"] == "赵季平" and c["role"] == "composer" for c in cast)
         assert sum(1 for c in cast if c["name"] == "姜文" and c["role"] == "director") == 1
-        assert movie_result.extra == {"external_ids": {"imdb_id": "tt1533117"}}
+        assert movie_result.extra["external_ids"] == {"imdb_id": "tt1533117"}
+        assert movie_result.extra["tagline"] == "让子弹再飞一会儿"
+        assert movie_result.extra["homepage"].startswith("https://movie.douban.com/")
+        assert movie_result.extra["status"] == "Released"
+        assert movie_result.extra["keywords"] == ["民国", "土匪"]
+        assert movie_result.extra["productionCompanies"] == ["不亦乐乎"]
+        assert movie_result.extra["languages"] == ["Mandarin"]
+        assert movie_result.extra["budget"] == 12000000 and movie_result.extra["revenue"] == 680000000
+        assert movie_result.logo_url == "https://image.tmdb.org/t/p/w500/logo-zh.png"
+        assert movie_result.age_rating == 18
+        assert movie_result.seasons == []
         assert movie_result.episodes == []
 
         # ---- tv fetch with seasons ----
@@ -690,6 +798,14 @@ def test_tmdb_provider_search_and_fetch_with_fake_http():
         ]
         assert tv_result.episodes[0].still_url == "https://image.tmdb.org/t/p/w780/s1.jpg"
         assert tv_result.episodes[0].air_date == "2019-11-26"
+        assert tv_result.cast[0]["avatar"] == "https://image.tmdb.org/t/p/w185/zy.jpg"
+        assert tv_result.seasons[0]["poster_url"] == "https://image.tmdb.org/t/p/w780/s1-poster.jpg"
+        assert tv_result.seasons[0]["overview"] == "初入京都" and tv_result.seasons[0]["episode_count"] == 46
+        assert tv_result.logo_url == "https://image.tmdb.org/t/p/w500/tv-logo.png"
+        assert tv_result.extra["networks"] == ["腾讯视频"]
+        assert tv_result.extra["seasonCount"] == 2 and tv_result.extra["episodeCount"] == 46
+        assert tv_result.extra["lastAirDate"] == "2024-06-01"
+        assert tv_result.age_rating == 16
 
         # fetch guard: missing external id
         assert await provider.fetch(MetadataCandidate(external_id="")) is None
@@ -743,6 +859,11 @@ DOUBAN_HTML = """
 <span property="v:initialReleaseDate" content="2010-12-16">2010-12-16(中国大陆)</span>
 <span property="v:runtime" content="132">132分钟</span>
 <span class="pl">又名:</span> 让子弹飞一会儿 / 火烧云<br/>
+<span class="pl">IMDb:</span> tt1533117<br/>
+<span class="pl">语言:</span> 四川话 / 汉语普通话<br/>
+<span class="pl">集数:</span> 12<br/>
+<span class="pl">季数:</span> 2<br/>
+<strong property="v:votes"> 123456 </strong>
 <a rel="v:directedBy">姜文</a><a rel="v:starring">姜文</a><a rel="v:starring">葛优</a>
 </body></html>
 """
@@ -814,6 +935,11 @@ def test_douban_provider_search_fetch_and_errors():
         assert result.tags == ["让子弹飞一会儿", "火烧云"]
         assert {"name": "姜文", "role": "director", "character": ""} in result.cast
         assert {"name": "葛优", "role": "actor", "character": ""} in result.cast
+        assert result.extra["imdb_id"] == "tt1533117"
+        assert result.extra["external_ids"] == {"imdb_id": "tt1533117"}
+        assert result.extra["votes"] == 123456
+        assert result.extra["languages"] == ["四川话", "汉语普通话"]
+        assert result.extra["episodeCount"] == 12 and result.extra["seasonCount"] == 2
 
         # cached subject page
         calls_before = len(http.calls)

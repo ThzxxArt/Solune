@@ -15,6 +15,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-vue-next'
+import { t } from '@/lib/i18n'
 import { formatClock, formatDuration, gradientFor } from '@/lib/media'
 import { usePlayerStore } from '@/stores/player'
 
@@ -26,7 +27,7 @@ const track = computed(() => player.current)
 const artGradient = computed(() => gradientFor(track.value?.album || track.value?.title || 'solune'))
 const glyph = computed(() => (track.value?.album || track.value?.title || '拾').slice(0, 1))
 const repeatLabel = computed(() =>
-  player.repeat === 'one' ? '单曲循环' : player.repeat === 'all' ? '列表循环' : '顺序播放',
+  player.repeat === 'one' ? t('单曲循环') : player.repeat === 'all' ? t('列表循环') : t('顺序播放'),
 )
 const queueLength = computed(() => player.queue.length)
 
@@ -42,7 +43,7 @@ function onVolume(event: Event) {
 </script>
 
 <template>
-  <div v-if="track" class="mbar" role="region" aria-label="音乐播放器">
+  <div v-if="track" class="mbar" role="region" :aria-label="t('音乐播放器')">
     <span class="mbar__glow"></span>
     <div class="mbar__inner">
       <div class="mbar__meta">
@@ -50,7 +51,7 @@ function onVolume(event: Event) {
           class="mbar__cover"
           type="button"
           :style="{ background: artGradient }"
-          aria-label="展开正在播放"
+          :aria-label="t('展开正在播放')"
           @click="player.expanded = true"
         >
           <Music :size="17" />
@@ -59,7 +60,7 @@ function onVolume(event: Event) {
         <div class="mbar__text">
           <strong class="clamp-1">{{ track.title }}</strong>
           <span class="clamp-1">
-            {{ track.artist || '未知歌手' }}<template v-if="track.album"> · {{ track.album }}</template>
+            {{ track.artist || t('未知歌手') }}<template v-if="track.album"> · {{ track.album }}</template>
           </span>
         </div>
       </div>
@@ -77,28 +78,28 @@ function onVolume(event: Event) {
             <Repeat1 v-if="player.repeat === 'one'" :size="17" />
             <Repeat v-else :size="17" />
           </button>
-          <button class="mbar__btn" type="button" aria-label="上一首" @click="player.prev()">
+          <button class="mbar__btn" type="button" :aria-label="t('上一首')" @click="player.prev()">
             <SkipBack :size="19" fill="currentColor" />
           </button>
           <button
             class="mbar__play"
             type="button"
-            :aria-label="player.playing ? '暂停' : '播放'"
+            :aria-label="player.playing ? t('暂停') : t('播放')"
             @click="player.toggle()"
           >
             <Loader2 v-if="player.loading" class="spin" :size="18" />
             <Pause v-else-if="player.playing" :size="19" fill="currentColor" />
             <Play v-else :size="19" fill="currentColor" class="nudge" />
           </button>
-          <button class="mbar__btn" type="button" aria-label="下一首" @click="player.next()">
+          <button class="mbar__btn" type="button" :aria-label="t('下一首')" @click="player.next()">
             <SkipForward :size="19" fill="currentColor" />
           </button>
           <button
             class="mbar__btn hide-sm"
             :class="{ on: player.shuffle }"
             type="button"
-            title="随机播放"
-            aria-label="随机播放"
+            :title="t('随机播放')"
+            :aria-label="t('随机播放')"
             @click="player.toggleShuffle()"
           >
             <Shuffle :size="16" />
@@ -113,7 +114,7 @@ function onVolume(event: Event) {
             max="1000"
             :value="Math.round(player.progress * 1000)"
             :style="{ '--p': `${player.progress * 100}%` }"
-            aria-label="播放进度"
+            :aria-label="t('播放进度')"
             @input="onSeek"
           />
           <span class="time">{{ formatClock(player.duration) }}</span>
@@ -121,7 +122,7 @@ function onVolume(event: Event) {
       </div>
 
       <div class="mbar__side">
-        <button class="mbar__btn hide-sm" type="button" :aria-label="player.muted ? '取消静音' : '静音'" @click="player.toggleMute()">
+        <button class="mbar__btn hide-sm" type="button" :aria-label="player.muted ? t('取消静音') : t('静音')" @click="player.toggleMute()">
           <VolumeX v-if="player.muted" :size="18" />
           <Volume2 v-else :size="18" />
         </button>
@@ -132,13 +133,13 @@ function onVolume(event: Event) {
           max="100"
           :value="Math.round(player.volume * 100)"
           :style="{ '--p': `${player.volume * 100}%` }"
-          aria-label="音量"
+          :aria-label="t('音量')"
           @input="onVolume"
         />
-        <button class="mbar__btn" type="button" title="播放队列" aria-label="展开正在播放" @click="player.expanded = true">
+        <button class="mbar__btn" type="button" :title="t('播放队列')" :aria-label="t('展开正在播放')" @click="player.expanded = true">
           <span class="mbar__count">{{ queueLength }}</span>
         </button>
-        <button class="mbar__btn hide-sm" type="button" title="收起播放器" aria-label="关闭播放器" @click="player.close()">
+        <button class="mbar__btn hide-sm" type="button" :title="t('收起播放器')" :aria-label="t('关闭播放器')" @click="player.close()">
           <X :size="18" />
         </button>
       </div>
@@ -147,17 +148,17 @@ function onVolume(event: Event) {
 
   <Teleport to="body">
     <transition name="np">
-      <div v-if="player.expanded && track" class="np" role="dialog" aria-modal="true" aria-label="正在播放">
+      <div v-if="player.expanded && track" class="np" role="dialog" aria-modal="true" :aria-label="t('正在播放')">
         <div class="np__bg" :style="{ background: artGradient }"></div>
         <header class="np__top">
-          <button class="btn-icon" type="button" aria-label="收起" @click="player.expanded = false">
+          <button class="btn-icon" type="button" :aria-label="t('收起')" @click="player.expanded = false">
             <ChevronDown :size="20" />
           </button>
           <div class="np__top-title">
-            <span>正在播放</span>
-            <small>播放队列 · {{ queueLength }} 首</small>
+            <span>{{ t('正在播放') }}</span>
+            <small>{{ t('播放队列 · {count} 首', { count: queueLength }) }}</small>
           </div>
-          <button class="btn-icon" type="button" aria-label="关闭播放器" @click="player.close()">
+          <button class="btn-icon" type="button" :aria-label="t('关闭播放器')" @click="player.close()">
             <X :size="18" />
           </button>
         </header>
@@ -171,7 +172,7 @@ function onVolume(event: Event) {
             <div class="np__info">
               <h2 class="clamp-1">{{ track.title }}</h2>
               <p class="clamp-1">
-                {{ track.artist || '未知歌手' }}<template v-if="track.album"> · {{ track.album }}</template>
+                {{ track.artist || t('未知歌手') }}<template v-if="track.album"> · {{ track.album }}</template>
               </p>
             </div>
             <div class="np__progress">
@@ -182,7 +183,7 @@ function onVolume(event: Event) {
                 max="1000"
                 :value="Math.round(player.progress * 1000)"
                 :style="{ '--p': `${player.progress * 100}%` }"
-                aria-label="播放进度"
+                :aria-label="t('播放进度')"
                 @input="onSeek"
               />
               <div class="np__times">
@@ -191,18 +192,18 @@ function onVolume(event: Event) {
               </div>
             </div>
             <div class="np__controls">
-              <button class="np__ctrl" :class="{ on: player.shuffle }" type="button" aria-label="随机播放" @click="player.toggleShuffle()">
+              <button class="np__ctrl" :class="{ on: player.shuffle }" type="button" :aria-label="t('随机播放')" @click="player.toggleShuffle()">
                 <Shuffle :size="20" />
               </button>
-              <button class="np__ctrl" type="button" aria-label="上一首" @click="player.prev()">
+              <button class="np__ctrl" type="button" :aria-label="t('上一首')" @click="player.prev()">
                 <SkipBack :size="26" fill="currentColor" />
               </button>
-              <button class="np__play" type="button" :aria-label="player.playing ? '暂停' : '播放'" @click="player.toggle()">
+              <button class="np__play" type="button" :aria-label="player.playing ? t('暂停') : t('播放')" @click="player.toggle()">
                 <Loader2 v-if="player.loading" class="spin" :size="28" />
                 <Pause v-else-if="player.playing" :size="28" fill="currentColor" />
                 <Play v-else :size="28" fill="currentColor" class="nudge" />
               </button>
-              <button class="np__ctrl" type="button" aria-label="下一首" @click="player.next()">
+              <button class="np__ctrl" type="button" :aria-label="t('下一首')" @click="player.next()">
                 <SkipForward :size="26" fill="currentColor" />
               </button>
               <button class="np__ctrl" :class="{ on: player.repeat !== 'off' }" type="button" :aria-label="repeatLabel" @click="player.cycleRepeat()">
@@ -213,7 +214,7 @@ function onVolume(event: Event) {
           </div>
 
           <aside class="np__queue">
-            <h3>播放队列</h3>
+            <h3>{{ t('播放队列') }}</h3>
             <ul>
               <li v-for="(item, i) in player.queue" :key="`${item.id}-${i}`">
                 <button
@@ -228,7 +229,7 @@ function onVolume(event: Event) {
                   </span>
                   <span class="np__qtext">
                     <strong class="clamp-1">{{ item.title }}</strong>
-                    <small class="clamp-1">{{ item.artist || '未知歌手' }}</small>
+                    <small class="clamp-1">{{ item.artist || t('未知歌手') }}</small>
                   </span>
                   <span class="np__qdur">{{ formatDuration(item.durationMs) }}</span>
                 </button>

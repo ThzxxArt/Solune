@@ -4,8 +4,14 @@ import vue from '@vitejs/plugin-vue'
 
 const backend = process.env.SOLUNE_BACKEND || 'http://127.0.0.1:8000'
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  // Production builds use relative asset URLs so the backend can inject <base href> at runtime
+  // for sub-path deployments (SOLUNE_BASE_PATH=/solune).
+  base: command === 'build' ? './' : '/',
   plugins: [vue()],
+  worker: {
+    format: 'es',
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
@@ -21,7 +27,7 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    chunkSizeWarningLimit: 1400,
+    chunkSizeWarningLimit: 1600,
     rollupOptions: {
       output: {
         manualChunks: {
@@ -31,4 +37,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

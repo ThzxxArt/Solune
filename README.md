@@ -18,13 +18,13 @@
   </p>
   <p>
     <img src="https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
-    <img src="https://img.shields.io/badge/Built--in%20Plugins-18-8b6cff?style=for-the-badge" alt="18 built-in plugins" />
-    <img src="https://img.shields.io/badge/Status-M3%20%C2%B7%20Active-3ecf8e?style=for-the-badge" alt="Status: M3 active" />
+    <img src="https://img.shields.io/badge/Built--in%20Plugins-21-8b6cff?style=for-the-badge" alt="21 built-in plugins" />
+    <img src="https://img.shields.io/badge/Status-M4%20%C2%B7%20Active-3ecf8e?style=for-the-badge" alt="Status: M4 active" />
     <img src="https://img.shields.io/badge/PRs-Welcome-f08a4b?style=for-the-badge" alt="PRs welcome" />
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Tests-96%20backend%20%C2%B7%20472%20frontend%20%C2%B7%2040%20E2E-f6b64b?style=for-the-badge" alt="Tests: 96 backend, 472 frontend, 40 E2E" />
-    <img src="https://img.shields.io/badge/Coverage-Backend%2087%25%20%C2%B7%20Web%2099.7%25%20%C2%B7%20Admin%20100%25-3ecf8e?style=for-the-badge" alt="Coverage" />
+    <img src="https://img.shields.io/badge/Tests-113%20backend%20%C2%B7%20490%20frontend%20%C2%B7%2046%20E2E-f6b64b?style=for-the-badge" alt="Tests: 113 backend, 490 frontend, 46 E2E" />
+    <img src="https://img.shields.io/badge/Coverage-Backend%2087.5%25%20%C2%B7%20Web%2099.4%25%20%C2%B7%20Admin%2099.5%25-3ecf8e?style=for-the-badge" alt="Coverage" />
     <img src="https://img.shields.io/badge/E2E-Playwright%20%C2%B7%20Visual%20Baselines-2EAD33?style=for-the-badge&logo=playwright&logoColor=white" alt="Playwright E2E & visual baselines" />
   </p>
 
@@ -39,7 +39,8 @@
     <a href="docs/设计方案.md">设计方案</a> ·
     <a href="docs/插件开发指南.md">插件开发指南</a> ·
     <a href="docs/部署指南.md">部署指南</a> ·
-    <a href="docs/API.md">API 参考</a>
+    <a href="docs/API.md">API 参考</a> ·
+    <a href="docs/测试报告.md">测试报告</a>
   </p>
 </div>
 
@@ -66,7 +67,7 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 
 ## 📸 界面预览
 
-> 以下截图均由真实运行中的拾光 + 演示媒体（`scripts/seed_demo.py` 生成）在浏览器中自动截取（`e2e/tests/docs.screenshots.spec.ts`），位于 [`docs/screenshots`](docs/screenshots)；`e2e/tests/visual.spec.ts` 另维护 39 张 Playwright 视觉回归基线。
+> 以下截图均由真实运行中的拾光 + 演示媒体（`scripts/seed_demo.py` 生成）在浏览器中自动截取（`e2e/tests/docs.screenshots.spec.ts`），位于 [`docs/screenshots`](docs/screenshots)；`e2e/tests/visual.spec.ts` 另维护 42 张 Playwright 视觉回归基线。
 
 <table>
   <tr>
@@ -74,7 +75,7 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
     <td width="50%"><img src="docs/screenshots/04-detail.jpg" alt="详情页" /><br /><sub><b>电影详情</b> · 氛围背景、多来源评分、类型标签、继续观看、收藏 / 加入片单、演职员与相似推荐</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/26-share-poster.jpg" alt="分享海报" /><br /><sub><b>分享海报</b> · 服务端用 Pillow 实时合成 1080×1440 海报，可预览与下载</sub></td>
+    <td width="50%"><img src="docs/screenshots/26-share-poster.jpg" alt="分享海报" /><br /><sub><b>分享海报</b> · 服务端用 Pillow 实时合成 1080×1440 海报，支持四套模板与强调色、可预览与下载</sub></td>
     <td width="50%"><img src="docs/screenshots/28-shared-collection.jpg" alt="公开分享片单" /><br /><sub><b>公开分享片单</b> · 无需登录的只读分享页，一键复制链接 / 导出 JSON / 邀请协作者</sub></td>
   </tr>
   <tr>
@@ -103,7 +104,7 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/10b-photo-album.jpg" alt="相册" /><br /><sub><b>图片 · 相册</b> · 按文件夹成册、按需生成多尺寸缩略图，点击进入自定义灯箱</sub></td>
-    <td width="50%"><img src="docs/screenshots/32-admin-plugins.jpg" alt="插件中心" /><br /><sub><b>管理后台 · 插件中心</b> · 18 个内置插件热启停、权限审阅、Schema 自动生成配置表单、扩展点注册表</sub></td>
+    <td width="50%"><img src="docs/screenshots/32-admin-plugins.jpg" alt="插件中心" /><br /><sub><b>管理后台 · 插件中心</b> · 21 个内置插件热启停、权限审阅、Schema 自动生成配置表单、扩展点注册表</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/01-login.jpg" alt="登录页" /><br /><sub><b>登录 / 初始化</b> · 日月光晕、双栏品牌展示</sub></td>
@@ -111,7 +112,7 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
   </tr>
 </table>
 
-更多截图：[媒体库列表](docs/screenshots/03-browse.jpg) · [音乐专辑](docs/screenshots/08-album.jpg) · [音乐库](docs/screenshots/07-music.jpg) · [图片库](docs/screenshots/10-photos.jpg) · [图片灯箱](docs/screenshots/11-lightbox.jpg) · [全局搜索](docs/screenshots/13-search.jpg) · [播放记录与收藏](docs/screenshots/14-my.jpg) · [加入片单弹窗](docs/screenshots/23-add-to-collection.jpg) · [设置（墨夜）](docs/screenshots/17-settings.jpg) · [移动端短视频](docs/screenshots/21-mobile-shorts.jpg) · [移动端音乐](docs/screenshots/22-mobile-music.jpg) · [管理后台 · 媒体库](docs/screenshots/31-admin-libraries.jpg) · [插件配置抽屉](docs/screenshots/32b-admin-plugin-config.jpg) · [管理后台 · 任务中心](docs/screenshots/33-admin-jobs.jpg) · [管理后台 · 用户](docs/screenshots/34-admin-users.jpg) · [管理后台 · 系统与转码编码器](docs/screenshots/35-admin-system.jpg)
+更多截图：[媒体库列表](docs/screenshots/03-browse.jpg) · [音乐专辑](docs/screenshots/08-album.jpg) · [音乐库](docs/screenshots/07-music.jpg) · [图片库](docs/screenshots/10-photos.jpg) · [图片灯箱](docs/screenshots/11-lightbox.jpg) · [全局搜索](docs/screenshots/13-search.jpg) · [播放记录与收藏](docs/screenshots/14-my.jpg) · [加入片单弹窗](docs/screenshots/23-add-to-collection.jpg) · [影院银幕海报模板](docs/screenshots/29-share-poster-cinema.jpg) · [English 界面首页](docs/screenshots/38-home-english.jpg) · [设置（墨夜）](docs/screenshots/17-settings.jpg) · [移动端短视频](docs/screenshots/21-mobile-shorts.jpg) · [移动端音乐](docs/screenshots/22-mobile-music.jpg) · [管理后台 · 媒体库](docs/screenshots/31-admin-libraries.jpg) · [管理后台 · 存储](docs/screenshots/39-admin-storages.jpg) · [插件配置抽屉](docs/screenshots/32b-admin-plugin-config.jpg) · [管理后台 · 任务中心](docs/screenshots/33-admin-jobs.jpg) · [管理后台 · 用户](docs/screenshots/34-admin-users.jpg) · [管理后台 · 系统与转码编码器](docs/screenshots/35-admin-system.jpg)
 
 ---
 
@@ -135,7 +136,7 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 - **热启停**：管理侧启用/禁用/重启插件无需重启进程；扩展点、事件订阅、任务、API 路由即时挂载/卸载。
 - **落盘插件**：把带 `solune-plugin.toml` 的文件夹丢进 `<data_dir>/plugins/`，在管理侧点一下「重新扫描插件源」即可使用。
 - **UI 插槽**：`example.hello-ui` 用一份手写 ES Module 在首页 `home.sections` 注册「每日拾光」卡片 —— 不构建前端、不改内核；管理侧禁用它，卡片即消失。
-- 当前内置 **18 个插件**、**23 个扩展实现**，详见下方[插件系统](#-插件系统)与 [`docs/插件开发指南.md`](docs/插件开发指南.md)。
+- 当前内置 **21 个插件**、**26 个扩展实现**，详见下方[插件系统](#-插件系统)与 [`docs/插件开发指南.md`](docs/插件开发指南.md)。
 
 ### 🀄 为中文而生
 
@@ -156,10 +157,10 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 - 客户端能力探测（容器、视频/音频编码、最大分辨率、估算带宽）由 Web 端上报，服务端给出**带原因码**的决策，并在播放器「播放信息」面板中展示。
 - 内置 `auto / 1080p / 720p / 480p` 档位，低带宽自动降档；插件可通过 `transcode.profile` 覆盖或新增。
 - 转码会话有独立 token 与心跳，空闲 60 秒自动回收并清理分片；每个会话的 HLS 清单只在 `transcodes/{sessionId}/` 下白名单托管。
-- 字幕：外挂 SRT / ASS / VTT 与内封文本字幕统一转 WebVTT 输出（内封通过 ffmpeg 提取并缓存），可选轨道列表随决策返回。
+- 字幕：外挂 SRT / ASS / VTT 与内封文本字幕统一转 WebVTT；**ASS / SSA 特效字幕由 JASSUB（libass WASM + Worker/WebGL）原生渲染**，保留字体、定位与特效，加载失败自动回退 WebVTT。
 - 续播：进度每 5 秒（以及暂停、结束、离开时）上报；「继续观看」按剧集聚合，只显示每部作品最近的一集。
 - 外挂字幕既支持 `影片名.zh-Hans.srt` 同前缀，也支持 `剧名.S01E02.zh-Hans.srt` 与 `剧名.S01E02.1080p.mkv` 这种常见命名，并按语言显示轨道名（如「简体中文」）。
-- 硬件加速：启动时自动探测 NVENC / QSV / AMF / VideoToolbox，转码优先使用可用硬件编码器，失败时自动回退 `libx264` 并在任务中说明；管理侧「系统」页展示当前编码器与探测结果。
+- 硬件加速：启动时逐个自检 NVENC / QSV / AMF / VAAPI / VideoToolbox，转码优先使用可用硬件编码器并支持 VA-API 设备节点，失败时自动回退 `libx264`；超出 `SOLUNE_TRANSCODE_MAX_CONCURRENT` 的会话排队等待；管理侧「系统」页展示当前编码器、并发槽位与每会话 CPU / 分片负载。
 
 ### 👥 一起看 · 片单 · 个性化（M2）
 
@@ -186,6 +187,19 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 - **TV 焦点模式**：设置页开关或 `?tv=1` 启用，方向键在可聚焦元素间空间导航、焦点高亮与更大字号，适合大屏与遥控器。
 - **原生壳**：官方 Tauri 2 桌面壳（`desktop/tauri`）与 Capacitor 6 移动壳（`mobile/capacitor`）脚手架，指向自托管 Solune 服务。
 - **内容源扩展**：新增 `metadata.bangumi`（Bangumi v0 API，搜索 / 条目 / 分集，默认关闭）与 `danmaku.dandanplay`、`subtitle.opensubtitles`、`subtitle.assrt`、`ai.openai` 等 7 个官方插件。
+
+### 🌐 M4 剩余项收尾（本次增量）
+
+- **远程存储插件**：`storage.backend` 扩展点 + 官方 `storage.webdav`（PROPFIND 递归 + GET）、`storage.smb`（smbprotocol）、`storage.cloud`（阿里云盘 / 115 / 夸克，使用自有凭据）；内核按需下载到本地缓存后探测/刮削/播放；管理侧新增「存储」页并支持媒体库路径存储下拉；`RemoteCacheBackend` SDK（manifest + 路径防穿越 + 失败跳过）。**注意：WebDAV/SMB/云盘的真实服务器连通性取决于部署环境，单元测试使用假 HTTP / 假 SMB / 假云盘响应验证。**
+- **PostgreSQL 全文检索适配**：`ensure_fts` 按方言建表；PostgreSQL 使用 `to_tsvector('simple', text)` GIN 索引 + `to_tsquery` 相关度排序与拼音列前缀索引；`SearchService` 自动切换索引 upsert 与查询 SQL。**当前 CI 环境没有真实 PostgreSQL 实例，已通过方言 DDL/查询构建与假 session 单测验证，真实 PG 端到端仍建议部署前复测。**
+- **English i18n**：用户侧与管理侧全部界面文案接入轻量响应式 `t()` 词典（约 1,100+ 条），设置页「界面语言」与管理侧顶栏 `EN / 中文` 实时切换并持久化，日期格式与 Naive UI locale 同步，默认中文输出保持完全一致；新增 English 首页视觉基线。
+- **ASS 特效字幕**：后端 `format=ass` 返回原始 ASS / SRT 转 ASS / 内封 ASS 提取缓存；前端 `ass.ts` 集成 JASSUB 2（随构建打包 Worker/WASM 资源），播放器字幕菜单显示 `ASS` 标记并自动回退 WebVTT。
+- **跳过片头自动探测**：`intro_detect.py` 解析 ffprobe 章节，或对每集首尾 PCM 做 Goertzel 频带能量指纹、跨集对齐取重复段中位数；`POST /items/{id}/skip-marks/auto` 结果缓存 7 天并进入推荐/自动建议，播放器跳过菜单一键「自动探测」。
+- **硬件加速进阶**：新增 VA-API（`h264_vaapi` + `SOLUNE_HWACCEL_DEVICE`），编码器逐个自检并继续尝试下一候选；并发转码槽位真正生效；系统页新增实时转码会话负载面板。**实际 GPU/VAAPI 设备在本环境不可用，硬件编码路径通过参数/探测/回退单测验证，软件编码完整实测。**
+- **分享海报自定义模板**：`classic / cinema / minimal / aurora` 四套模板 + 强调色色板，`GET /posters/templates`；详情页弹窗实时切换预览与下载。
+- **TMDB / 豆瓣字段补全**：TMDB 演职员头像、多语言 Logo、季海报/简介、keywords / networks / companies / languages、tagline / homepage / status / 预算票房、content rating 映射年龄分级；豆瓣 IMDb ID / 语言 / 集数 / 季数 / 投票数；元数据管线支持季回填、头像下载与 `extra.external_ids`，详情页展示标语与演员头像。
+- **子路径部署 `SOLUNE_BASE_PATH`**：ASGI 中间件兼容保留/剥离前缀的反向代理与 WebSocket，注入 `<base>` 与运行时配置，Cookie `Path`、PWA manifest、Service Worker、Vite 相对资源路径、前端 Router/API/分享/插件 URL 全链路贯通，后端流媒体与字幕 URL 自动带前缀。
+- **进程外插件 OS 沙箱**：有 `bubblewrap` 时使用独立 namespace、只读挂载、清空环境与按 `net.outbound` 权限的网络隔离；否则回退 POSIX rlimits（AS/CPU/FSIZE/NOFILE/NPROC）+ `PR_SET_NO_NEW_PRIVS` + 最小环境；manifest 可配置沙箱模式与资源上限，系统页展示可用后端。**当前环境未安装 bwrap，bwrap 路径通过命令构造单测验证，rlimits 路径已实际运行。**
 
 ### 🎨 「日月拾光」设计语言
 
@@ -238,7 +252,7 @@ docker compose up -d --build
 git clone https://github.com/ThzxxArt/Solune.git
 cd Solune
 
-uv sync --all-packages                  # 内核 + 插件 SDK + 18 个官方插件
+uv sync --all-packages                  # 内核 + 插件 SDK + 21 个官方插件
 pnpm --dir frontend install
 pnpm --dir frontend build               # 产出 frontend/web/dist 与 frontend/admin/dist
 
@@ -277,9 +291,9 @@ uv run python scripts/seed_demo.py --out demo-media
 | `capability` 能力声明型 | 只有 `solune-plugin.toml` | 媒体类型（`kinds.core`）、解析规则（`parser.zh`）、主题（`theme.aurora`） |
 | `code` 代码型 | Python 包 + entry point `solune.plugins` | TMDB / 豆瓣 / NFO 刮削源、推荐打分器 |
 | `ui` 界面型 | 清单 + 远程 ES Module（`window.Solune.vue` + `ctx.registerSlot`） | `example.hello-ui` 在首页注册「每日拾光」 |
-| `service` 服务型 | 独立进程 + JSON-RPC | 规划中（M3） |
+| `service` 服务型 | 独立子进程 + JSON-RPC + OS 沙箱 | `runtime = "process"` 落盘插件（metadata / notification / danmaku / subtitle 代理） |
 
-### 内置插件（18 个，随仓库发布、默认启用）
+### 内置插件（21 个，随仓库发布、默认启用）
 
 | 插件 ID | 名称 | 类型 | 扩展点 | 说明 |
 |---|---|---|---|---|
@@ -299,6 +313,9 @@ uv run python scripts/seed_demo.py --out demo-media
 | `subtitle.opensubtitles` | 字幕搜索 · OpenSubtitles | 代码 | `subtitle.provider` | OpenSubtitles.com REST API 搜索与下载多语言字幕；需填写自己的 API Key |
 | `subtitle.assrt` | 字幕搜索 · 伪射手 | 代码 | `subtitle.provider` | 伪射手（assrt.net）开放 API 搜索与下载中文字幕；需填写自己的 Token |
 | `ai.openai` | AI 助手 · OpenAI 兼容 | 代码 | `search.assistant` + `subtitle.processor` | 兼容 OpenAI `/chat/completions`：自然语言搜索解析与字幕翻译；未填 API Key 时回退本地理解 |
+| `storage.webdav` | 存储后端 · WebDAV | 代码 | `storage.backend` | 递归 PROPFIND + GET 读取 WebDAV / Nextcloud / 坚果云目录，按需缓存到本地；填写地址与账号 |
+| `storage.smb` | 存储后端 · SMB / CIFS | 代码 | `storage.backend` | 通过 smbprotocol 读取 Windows 共享 / NAS / Samba 共享并缓存；填写服务器、共享名与账号 |
+| `storage.cloud` | 存储后端 · 云盘 | 代码 | `storage.backend` | 使用自有账号凭据读取阿里云盘、115 或夸克网盘（refresh_token / cookie）并缓存 |
 | `theme.aurora` | 流光极光 · 默认主题 | 声明式 | `theme` | 通过 `tokens` 注入品牌色 CSS 变量 |
 | `example.hello-ui` | 每日拾光 · 首页示例插件 | 界面 + 声明式 | `ui.slot` | 演示远程 ESM 前端扩展，禁用即从首页消失 |
 
@@ -365,7 +382,7 @@ export default {
  │  ├ 核心服务：媒体库 · 扫描/识别/刮削 · 播放决策 · HLS 会话  ┤  │
  │  │      一起看放映厅(WebSocket) · 片单 · 跳过标记 · 硬件探测 ┤  │
  │  │      统一搜索(FTS5) · 图片管线 · 收藏/进度               ┤  │
- │  ├ 基础设施：SQLite(WAL) + Alembic · 本地存储 · KV 缓存    ┤  │
+ │  ├ 基础设施：SQLite(WAL)/PostgreSQL + Alembic · 存储管理器（本地/远程缓存） ┤  │
  │  └──────────────┬───────────────────────┬────────────────┘  │
  └─────────────────┼───────────────────────┼───────────────────┘
                    │ 只读                       │ 按需
@@ -377,9 +394,9 @@ export default {
 
 ```
 Solune/
-├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 96 项 pytest 测试，覆盖率 87%）
-├── packages/sdk-python/        # solune-plugin-sdk：插件唯一稳定契约（清单、Plugin、PluginContext、Metadata 类型、扩展点常量）
-├── plugins/                    # 18 个官方插件（声明式 TOML 包 + Python 包 + 一个远程 ESM 界面插件）
+├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 113 项 pytest 测试，覆盖率 87.5%）
+├── packages/sdk-python/        # solune-plugin-sdk：插件唯一稳定契约（清单、Plugin、PluginContext、Metadata/Storage 类型、扩展点常量）
+├── plugins/                    # 21 个官方插件（声明式 TOML 包 + Python 包 + 一个远程 ESM 界面插件）
 ├── frontend/
 │   ├── tokens/tokens.css       # 「日月拾光」设计令牌（用户侧与管理侧共用，含宣纸白浅色覆盖）
 │   ├── web/                    # 用户侧 SPA（Vue 3 + Pinia + Vue Query + Artplayer + hls.js）+ Vitest 测试
@@ -398,14 +415,14 @@ Solune/
 
 | 层 | 选型 |
 |---|---|
-| 后端 | Python 3.13、FastAPI、Pydantic v2、SQLAlchemy 2.0 async、Alembic、SQLite（WAL + FTS5） |
-| 媒体 | ffmpeg / ffprobe、Pillow + pillow-heif、mutagen、jieba、pypinyin、OpenCC |
-| 安全 | Argon2id、PyJWT、单次使用轮换刷新令牌、个人 API Key |
-| 前端 | Vue 3.5 + TypeScript + Vite、Pinia、TanStack Vue Query、Artplayer、hls.js、自研相册灯箱（键盘/滑动切换）、Naive UI（管理侧） |
-| 工具链 | uv workspace、pnpm workspace、ruff、vue-tsc、pytest + pytest-cov（thread + greenlet）、Vitest + @vue/test-utils + jsdom、Playwright（E2E + 视觉基线）、cryptography（Ed25519 签名校验）、GitHub Actions、Docker 多阶段构建 |
-| 部署 | Docker 多阶段构建、docker compose、Caddy / Nginx 示例 |
+| 后端 | Python 3.13、FastAPI、Pydantic v2、SQLAlchemy 2.0 async、Alembic、SQLite（WAL + FTS5）/ PostgreSQL（tsvector GIN） |
+| 媒体 | ffmpeg / ffprobe、Pillow + pillow-heif、mutagen、jieba、pypinyin、OpenCC、smbprotocol、httpx |
+| 安全 | Argon2id、PyJWT、单次使用轮换刷新令牌、个人 API Key、cryptography（Ed25519）、bubblewrap / POSIX rlimits |
+| 前端 | Vue 3.5 + TypeScript + Vite、Pinia、TanStack Vue Query、Artplayer、hls.js、JASSUB（ASS 特效字幕）、自研相册灯箱（键盘/滑动切换）、Naive UI（管理侧）、自研响应式 i18n（zh-CN / en） |
+| 工具链 | uv workspace、pnpm workspace、ruff、vue-tsc、pytest + pytest-cov（thread + greenlet）、Vitest + @vue/test-utils + jsdom、Playwright（E2E + 视觉基线）、GitHub Actions、Docker 多阶段构建 |
+| 部署 | Docker 多阶段构建、docker compose、Caddy / Nginx 示例、子路径 `SOLUNE_BASE_PATH`、Tauri / Capacitor 壳 |
 
-**代码规模速览**（v0.1.0 · M2 + M3）：后端、插件 SDK 与 18 个官方插件合计约 2.34 万行 Python；用户侧约 1.55 万行、管理侧约 0.44 万行 Vue/TS；测试侧包含 96 项后端 pytest（约 7,400 行，12 个测试文件）、472 项前端 Vitest（335 + 137，约 1.6 万行，57 个测试文件）与 40 项 Playwright E2E / 视觉测试（39 张视觉基线截图 + 40 张文档截图）。
+**代码规模速览**（v0.1.0 · M2 + M3 + M4 收尾）：后端、插件 SDK 与 21 个官方插件合计约 2.8 万行 Python；用户侧约 1.9 万行、管理侧约 0.55 万行 Vue/TS；测试侧包含 113 项后端 pytest（约 10,000 行，13 个测试文件）、490 项前端 Vitest（346 + 144，约 1.8 万行，61 个测试文件）与 46 项 Playwright E2E / 视觉 / 质量巡检测试（42 张视觉基线截图 + 43 张文档截图）。
 
 ---
 
@@ -415,17 +432,18 @@ Solune/
 
 | 层级 | 工具与位置 | 规模 | 覆盖率 / 视觉基线 |
 |---|---|---|---|
-| 后端（内核 + SDK + 18 个插件） | pytest · `backend/tests/` | 96 项 / 12 个测试文件 | **87%**（语句 + 分支，`--cov-fail-under=85`） |
-| 用户侧 Web | Vitest + @vue/test-utils + jsdom · `frontend/web/tests/` | 335 项 / 40 个文件 | 语句 99.7% · 分支 94.7% · 函数 99.0%（阈值 85%） |
-| 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 137 项 / 17 个文件 | 语句 100% · 分支 98.2% · 函数 92.5%（阈值 85%） |
-| E2E 与视觉回归 | Playwright · `e2e/` | 40 项（用户侧 9、管理侧 5、移动端 2、一起看 1、视觉 23） | **39 张** `toHaveScreenshot` 基线（桌面 + 移动 + 深色 / 浅色主题 + 弹窗） |
+| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 113 项 / 13 个测试文件 | **87.5%**（语句 + 分支，`--cov-fail-under=85`） |
+| 用户侧 Web | Vitest + @vue/test-utils + jsdom · `frontend/web/tests/` | 346 项 / 43 个文件 | 语句 99.4% · 分支 93.9% · 函数 99.1%（阈值 85%） |
+| 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 144 项 / 18 个文件 | 语句 99.5% · 分支 94.0% · 函数 91.8%（阈值 85%） |
+| E2E 与视觉回归 | Playwright · `e2e/` | 46 项（用户侧 9、管理侧 7、移动端 2、一起看 1、视觉 25、全页面质量巡检 2） | **42 张** `toHaveScreenshot` 基线（桌面 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页） |
 | CI | GitHub Actions · `.github/workflows/ci.yml` | 4 个 Job | 后端 lint / format / 覆盖率、前端 typecheck / 单测覆盖率 / 构建、Playwright E2E + 视觉基线、Docker 镜像构建 |
 
-- 后端测试真实运行 ffmpeg / ffprobe 合成媒体（非 mock）：覆盖认证与权限、扫描 / 移动追踪 / 刮削（TMDB / 豆瓣 / NFO 假 HTTP）、待确认队列、播放决策与 HLS、字幕转换与内封提取、搜索（FTS5 / 拼音 / 繁简）、片单（含分享 / 协作 / 导入导出）、一起看 WebSocket、跳过标记与社区建议、硬件编码探测与回退、插件运行时权限网关、SPA 托管、CLI、弹幕聚合、在线字幕搜索与翻译、AI 自然语言搜索、插件市场（签名 / 镜像 / 安装更新卸载 / 安全解压）、进程外插件 JSON-RPC、DLNA 投屏与家长分级。
+- 后端测试真实运行 ffmpeg / ffprobe 合成媒体（非 mock）：覆盖认证与权限、扫描 / 移动追踪 / 刮削（TMDB / 豆瓣 / NFO 假 HTTP）、待确认队列、播放决策与 HLS、字幕转换与内封提取、ASS 原始字幕、搜索（FTS5 / PostgreSQL 方言 / 拼音 / 繁简）、片单（含分享 / 协作 / 导入导出）、一起看 WebSocket、跳过标记 / 社区建议 / 自动探测算法、硬件编码探测（VA-API 参数与回退）、转码并发槽位与负载统计、海报四模板、远程存储插件（WebDAV / SMB / 云盘假客户端与完整远程扫描/播放链路）、插件运行时权限网关、SPA 托管与 `base_path` 子路径、CLI、弹幕聚合、在线字幕搜索与翻译、AI 自然语言搜索、插件市场（签名 / 镜像 / 安装更新卸载 / 安全解压）、进程外插件 JSON-RPC 与 OS 沙箱规格、DLNA 投屏与家长分级。
 - 覆盖率配置为 `concurrency = ["thread", "greenlet"]`，以正确追踪 SQLAlchemy 异步会话跨越 greenlet 的代码行。
 - 前端测试覆盖全部 `src/**/*.ts` 与 `.vue`（lib、stores、components、views、router、main），mock `@/lib/api`、Artplayer、hls.js、Naive UI 等外部依赖。
 - E2E 使用 `e2e/scripts/start-server.mjs` 启动真实 `solune serve`（独立临时数据目录 + 已构建的两个前端），`e2e/scripts/seed.mjs` 仅通过公开 HTTP API 生成 7 个媒体库、观看进度、收藏、片单、跳过标记、第二个用户与插件配置；`prefers-reduced-motion` + 固定时钟 + 动态区域遮罩保证视觉基线稳定。
-- 视觉回归基线位于 `e2e/tests/visual.spec.ts-snapshots/`；文档截图 `docs/screenshots/` 由 `e2e/tests/docs.screenshots.spec.ts` 真实运行生成。
+- **全页面质量巡检**（`e2e/tests/quality.spec.ts`）：遍历用户侧 15 个页面与管理侧 10 个页面，检查运行时 `pageerror`、页面内容、横向溢出与交互控件可访问名称（已借此修复设置页开关缺少 `aria-label` 与后台任务页 6px 溢出）；移动端 9 个页面在 390×844 下检查无横向溢出。
+- 视觉回归基线位于 `e2e/tests/visual.spec.ts-snapshots/`；文档截图 `docs/screenshots/` 由 `e2e/tests/docs.screenshots.spec.ts` 真实运行生成。完整多维测试报告见 [`docs/测试报告.md`](docs/测试报告.md)。
 
 ```bash
 # 后端：lint + 格式 + 覆盖率门槛
@@ -441,7 +459,7 @@ pnpm --dir frontend build
 # E2E + 视觉回归（需先构建前端；首次会自动生成 demo-media 并初始化数据）
 cd e2e && npm ci && npx playwright install chromium && npx playwright test
 
-# 重新生成 docs/screenshots（40 张真实截图）
+# 重新生成 docs/screenshots（43 张真实截图）
 cd e2e && npm run docs:screenshots
 # 视觉基线有意变更时更新基线
 cd e2e && npm run test:update
@@ -453,7 +471,7 @@ cd e2e && npm run test:update
 
 拾光从 `0.1.0` 起步，以下如实区分「已经可用」与「仍在路上」。
 
-### ✅ 已实现（v0.1.0 基础 + M2 + M3）
+### ✅ 已实现（v0.1.0 基础 + M2 + M3 + M4 收尾）
 
 - [x] 插件运行时：entry points 发现、清单校验与 `solune_api` 兼容检查、依赖排序、权限声明、事件总线、任务队列、热启停、API 路由热挂载
 - [x] 声明式能力：`media.kind`、`filename.parser`、`theme`、`transcode.profile`；落盘插件目录与重新扫描
@@ -485,21 +503,26 @@ cd e2e && npm run test:update
 - [x] M3 · 多用户访问控制与家长分级：受限媒体库 + 白名单、条目年龄分级与 `parentalMaxAge`，全链路过滤
 - [x] M3 · DLNA 投屏：SSDP 发现、AVTransport SOAP 控制、播放器投屏面板
 - [x] M3 · 原生壳：Tauri 2 桌面壳（`desktop/tauri`）与 Capacitor 6 移动壳（`mobile/capacitor`）脚手架
-- [x] 工程化：Dockerfile/compose、反向代理示例、CI（后端 lint/format/覆盖率 + 前端 typecheck/单测覆盖率/构建 + Playwright E2E/视觉基线 + Docker 构建）、96 项后端测试、472 项前端 Vitest、40 项 Playwright 测试与 39 张视觉基线、品牌资产、演示媒体生成器
-- [x] 文档：设计方案（M2/M3 附录）、插件开发指南、部署指南、API 参考、真实截图
+- [x] M4 · 远程存储插件：WebDAV / SMB / 阿里云盘 / 115 / 夸克（`storage.backend` 扩展点、按需缓存、管理侧「存储」页与媒体库存储选择）
+- [x] M4 · PostgreSQL 全文检索方言适配：`tsvector` + GIN + `to_tsquery` 与拼音前缀索引（方言 DDL / 查询与 SearchService 分支测试）
+- [x] M4 · English i18n：用户侧与管理侧完整英文词典、界面语言切换与持久化、日期与 Naive UI locale 同步
+- [x] M4 · ASS 特效字幕：JASSUB（libass WASM）渲染、原始 ASS 接口、内封 ASS 提取、WebVTT 回退
+- [x] M4 · 跳过片头自动探测：章节解析 + 跨集音频指纹对齐、缓存与播放器一键探测
+- [x] M4 · 硬件加速进阶：VA-API 编码器与设备节点、编码器逐个自检回退、并发转码槽位排队、每会话 CPU / 分片负载统计
+- [x] M4 · 分享海报自定义模板：四套模板 + 强调色 + 模板列表 API + 详情页切换
+- [x] M4 · TMDB / 豆瓣更多字段：演职员头像、Logo、季海报、keywords / networks / companies / languages、tagline / homepage / 预算票房、年龄分级映射、IMDb / 语言 / 集数 / 季数 / 投票数
+- [x] M4 · 子路径部署：`SOLUNE_BASE_PATH` 贯通后端中间件、Cookie、HTML `<base>` 注入、manifest、Service Worker、Vite 相对资源、前端 Router / API / 分享 / 隐藏链接
+- [x] M4 · 进程外插件 OS 沙箱：bubblewrap 命名空间 / 只读挂载 / 网络权限隔离 + POSIX rlimits / `no_new_privs` 回退与可配置资源限额
+- [x] 工程化：Dockerfile/compose、反向代理示例、CI（后端 lint/format/覆盖率 + 前端 typecheck/单测覆盖率/构建 + Playwright E2E/视觉基线 + Docker 构建）、113 项后端测试、490 项前端 Vitest、46 项 Playwright 测试与 42 张视觉基线、品牌资产、演示媒体生成器
+- [x] 文档：设计方案（M2/M3 附录 + M4 附录 C）、插件开发指南、部署指南、API 参考、43 张真实截图
 
-### 🚧 仍未完成（如实记录）
+### 🚧 仍未完成 / 环境待复测（如实记录）
 
-- [ ] **官方存储插件**：WebDAV、SMB、阿里云盘 / 115 / 夸克（用户自有账号）——扫描与播放仍基于本地/已挂载文件系统
-- [ ] **PostgreSQL 全文检索适配与完整验证**：搜索当前以 SQLite FTS5 为主路径
-- [ ] **i18n（English）**：界面文案仍以中文为主
-- [ ] **ASS 特效字幕**：JASSUB（libass wasm）渲染，保留字幕组特效与字体（当前 ASS 会降级转换为 WebVTT）
-- [ ] **跳过片头自动探测算法**：基于音频指纹 / 章节元数据自动建议（当前为其他用户标记的社区建议）
-- [ ] **硬件加速进阶**：并行转码档位、VAAPI / QSV 完整实测与按会话统计编码器负载
-- [ ] **分享海报自定义模板**、更好的空状态与引导
-- [ ] TMDB / 豆瓣刮削源的更多实测与字段补全（演职员头像、季海报等）
-- [ ] **子路径（base_path）部署**：配置项已预留但未贯通前后端；M4 继续
-- [ ] 进程外插件的 OS 级强沙箱（当前为子进程隔离 + 最小环境变量）
+- [ ] **实体遥控器硬件适配**：TV 焦点模式已支持方向键空间导航，但红外 / 蓝牙遥控器键值映射与各品牌电视适配未做
+- [ ] **Granian 运行时验证**：当前以 uvicorn 启动，Granian 尚未纳入启动脚本与 CI
+- [ ] **更丰富的空状态与新手引导**：部分空状态已补文案，但交互式新手引导尚未实现
+- [ ] **真实环境复测**：PostgreSQL 端到端、VAAPI / QSV / NVENC 硬件编码实测、bubblewrap 容器内运行在当前开发/CI 环境缺少对应服务或硬件，已通过方言/参数/命令构造单测与自动回退覆盖，部署前建议在目标环境复测
+- [ ] 官方云盘 / TMDB / 豆瓣 / 在线字幕 / AI 插件的真实网络服务会随第三方接口与部署者凭据变化，自带凭据与失败回退逻辑已实现
 
 > 路线图会根据反馈调整；欢迎在 Issues / Discussions 里投票与提需求。
 

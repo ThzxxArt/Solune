@@ -664,6 +664,94 @@ describe('PlayerView', () => {
     })
   })
 
+  it('auto-detects skip marks from the skip menu and renders auto suggestions', async () => {
+    const detected: SkipMarks = {
+      targetId: 'it1',
+      intro: null,
+      outro: null,
+      suggested: {
+        intro: { startMs: 5000, endMs: 35000, count: 2, source: 'auto' },
+        outro: null,
+      },
+      auto: {
+        intro: { startMs: 5000, endMs: 35000, count: 2, source: 'auto' },
+        outro: null,
+      },
+      detection: {
+        episodes: 2,
+        intro: { startMs: 5000, endMs: 35000, count: 2, source: 'chapters' },
+        notes: [],
+      },
+    }
+    const { wrapper } = await mountPlayer()
+    const baseImpl = mockedApi.getMockImplementation()!
+    let autoCalls = 0
+    mockedApi.mockImplementation(async (path: string, options?: any) => {
+      if (path === '/items/it1/skip-marks/auto' && options?.method === 'POST') {
+        autoCalls += 1
+        return detected
+      }
+      return baseImpl(path, options)
+    })
+    const art = lastArt()
+    controlVideo(art)
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    art.emit('ready')
+    const skipBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('跳过'))!
+    await skipBtn.trigger('click')
+    const menu = wrapper.find('.player-menu--wide')
+    await menu.find('.skip-detect').trigger('click')
+    await flushPromises()
+    expect(autoCalls).toBe(1)
+    expect(mockedApi).toHaveBeenCalledWith('/items/it1/skip-marks/auto', { method: 'POST' })
+    expect(menu.text()).toContain('自动探测')
+    expect(menu.text()).toContain('0:05 – 0:35')
+    expect(menu.text()).toContain('2 集')
+    expect(menu.text()).toContain('采纳推荐')
+    expect(toastSpy).toHaveBeenCalledWith('自动探测完成：片头（分析了 2 集）', 'success', 2400)
+
+    // Empty detection shows the backend note and error responses surface an error toast.
+    mockedApi.mockImplementationOnce(async () => ({
+      ...detected,
+      suggested: { intro: null, outro: null },
+      auto: { intro: null, outro: null },
+      detection: { episodes: 0, notes: ['没有可分析的视频文件'] },
+    }))
+    await menu.find('.skip-detect').trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('没有可分析的视频文件', 'info', 2400)
+    mockedApi.mockImplementationOnce(async () => {
+      throw new Error('探测失败')
+    })
+    await menu.find('.skip-detect').trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('探测失败', 'error')
+  })
+
+  it('shows the ASS badge and falls back to WebVTT when JASSUB is unavailable', async () => {
+    const assSub = {
+      ...subs[0],
+      id: 'sub-ass',
+      title: 'ASS 特效字幕',
+      format: 'ass',
+      ass: true,
+      assUrl: 'https://media.test/sub-ass.ass',
+    }
+    const { wrapper } = await mountPlayer({ api: { decision: makeDecision({ subtitles: [assSub] }) } })
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    await flushPromises()
+    const track = art.video.querySelector('track[data-solune]') as HTMLTrackElement | null
+    expect(track).toBeTruthy()
+    expect(track?.src).toContain('sub1.vtt')
+    const subBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await subBtn.trigger('click')
+    expect(wrapper.find('.sub-tag').text()).toBe('ASS')
+    expect(wrapper.find('.player-menu').text()).toContain('ASS 特效字幕')
+  })
+
   it('handles skip menu when marks are missing and save/clear errors', async () => {
     const { wrapper } = await mountPlayer({ api: { marksError: new Error('no marks') } })
     const art = lastArt()

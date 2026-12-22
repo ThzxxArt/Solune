@@ -4,8 +4,9 @@ import vue from '@vitejs/plugin-vue'
 
 const backend = process.env.SOLUNE_BACKEND || 'http://127.0.0.1:8000'
 
-export default defineConfig({
-  base: '/admin/',
+export default defineConfig(({ command }) => ({
+  // Dev serves the admin SPA under /admin/; production builds use relative URLs + backend <base href>.
+  base: command === 'build' ? './' : '/admin/',
   plugins: [vue()],
   resolve: {
     alias: {
@@ -22,6 +23,6 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    chunkSizeWarningLimit: 1600,
+    chunkSizeWarningLimit: 1800,
   },
-})
+}))

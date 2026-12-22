@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import mimetypes
+import os
 import secrets
 import shutil
 import time
@@ -294,10 +295,15 @@ def build_ffmpeg_args(
     source_height: int,
     has_video: bool = True,
     video_encoder: str = "libx264",
+    hwaccel_device: str = "/dev/dri/renderD128",
 ) -> list[str]:
     """Build the ffmpeg argument vector for an HLS (fMP4) transcode or remux session."""
 
-    args: list[str] = [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(source)]
+    args: list[str] = [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    encoder = video_encoder or "libx264"
+    if has_video and not video_copy and encoder == "h264_vaapi":
+        args += ["-vaapi_device", hwaccel_device]
+    args += ["-i", str(source)]
     if has_video:
         args += ["-map", "0:v:0?"]
     args += ["-map", "0:a:0?", "-sn", "-dn"]
@@ -306,11 +312,11 @@ def build_ffmpeg_args(
         if video_copy:
             args += ["-c:v", "copy"]
         else:
-            encoder = video_encoder or "libx264"
             preset = str(profile.get("preset") or "veryfast")
             crf = str(profile.get("crf") or 23)
             maxrate = int(profile.get("maxrate_kbps") or 5000)
             rate = ["-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate * 2}k"]
+            needs_scale = bool(source_height and source_height > max_height)
             if encoder == "h264_nvenc":
                 args += [
                     "-c:v",
@@ -357,6 +363,20 @@ def build_ffmpeg_args(
                     "-pix_fmt",
                     "yuv420p",
                 ]
+            elif encoder == "h264_vaapi":
+                args += [
+                    "-c:v",
+                    "h264_vaapi",
+                    "-b:v",
+                    f"{maxrate}k",
+                    *rate,
+                    "-profile:v",
+                    "high",
+                ]
+                filters = ["format=nv12", "hwupload"]
+                if needs_scale:
+                    filters.insert(0, f"scale=-2:{max_height}")
+                args += ["-vf", ",".join(filters)]
             elif encoder == "h264_videotoolbox":
                 args += [
                     "-c:v",
@@ -383,7 +403,7 @@ def build_ffmpeg_args(
                     "high",
                     *rate,
                 ]
-            if source_height and source_height > max_height:
+            if needs_scale and encoder != "h264_vaapi":
                 args += ["-vf", f"scale=-2:{max_height}"]
     if audio_copy:
         args += ["-c:a", "copy"]
@@ -410,7 +430,7 @@ def build_ffmpeg_args(
 
 
 class TranscodeManager:
-    """Owns ffmpeg HLS processes and their temporary directories."""
+    """Owns ffmpeg HLS processes, their temporary directories and concurrency slots."""
 
     def __init__(self, ctx: AppContext) -> None:
         self.ctx = ctx
@@ -418,10 +438,48 @@ class TranscodeManager:
         self._procs: dict[str, asyncio.subprocess.Process] = {}
         self._last_access: dict[str, float] = {}
         self._reaper: asyncio.Task[None] | None = None
+        self._semaphore: asyncio.Semaphore | None = None
+        self._slot_holders: set[str] = set()
+        self._queued: set[str] = set()
+        self._session_meta: dict[str, dict[str, Any]] = {}
+        self._watchers: dict[str, asyncio.Task[None]] = {}
 
     def start(self) -> None:
+        if self._semaphore is None:
+            self._semaphore = asyncio.Semaphore(self._max_concurrent())
         if self._reaper is None or self._reaper.done():
             self._reaper = asyncio.create_task(self._reap_loop(), name="solune-transcode-reaper")
+
+    def _max_concurrent(self) -> int:
+        return max(1, int(getattr(self.settings, "transcode_max_concurrent", 2) or 1))
+
+    def _sem(self) -> asyncio.Semaphore:
+        if self._semaphore is None:
+            self._semaphore = asyncio.Semaphore(self._max_concurrent())
+        return self._semaphore
+
+    async def _acquire_slot(self, session_id: str) -> None:
+        self._queued.add(session_id)
+        try:
+            await self._sem().acquire()
+        finally:
+            self._queued.discard(session_id)
+        self._slot_holders.add(session_id)
+
+    def _release_slot(self, session_id: str) -> None:
+        if session_id in self._slot_holders:
+            self._slot_holders.discard(session_id)
+            self._sem().release()
+
+    async def _watch_proc(self, session_id: str, proc: asyncio.subprocess.Process) -> None:
+        """Release the concurrency slot as soon as ffmpeg finishes (HLS files stay until idle reaping)."""
+
+        try:
+            await proc.wait()
+        except asyncio.CancelledError:
+            return
+        finally:
+            self._release_slot(session_id)
 
     async def stop(self) -> None:
         if self._reaper is not None:
@@ -429,12 +487,79 @@ class TranscodeManager:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._reaper
             self._reaper = None
+        for watcher in list(self._watchers.values()):
+            watcher.cancel()
+        self._watchers.clear()
         for session_id in list(self._procs):
             await self.stop_session(session_id, mark_db=False)
+        for session_id in list(self._slot_holders):
+            self._release_slot(session_id)
+        self._queued.clear()
 
     def touch(self, session_id: str) -> None:
         if session_id in self._last_access:
             self._last_access[session_id] = time.monotonic()
+
+    @staticmethod
+    def _proc_cpu_seconds(pid: int | None) -> float | None:
+        if not pid:
+            return None
+        try:
+            fields = (Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")).split()
+            ticks = int(fields[13]) + int(fields[14])
+            return ticks / float(os.sysconf("SC_CLK_TCK"))
+        except Exception:
+            return None
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return live transcode queue/session stats (encoder, CPU time, output size)."""
+
+        now = time.monotonic()
+        sessions: list[dict[str, Any]] = []
+        for session_id in sorted(self._slot_holders | self._queued | set(self._session_meta)):
+            meta = self._session_meta.get(session_id, {})
+            if session_id in self._queued:
+                state = "queued"
+            elif session_id in self._slot_holders:
+                state = "active"
+            else:
+                state = "completed"
+            hls_dir = self.settings.transcodes_dir / session_id
+            segments = 0
+            size_bytes = 0
+            if hls_dir.is_dir():
+                for candidate in hls_dir.glob("seg_*.m4s"):
+                    with contextlib.suppress(OSError):
+                        segments += 1
+                        size_bytes += candidate.stat().st_size
+            proc = self._procs.get(session_id)
+            pid = proc.pid if proc is not None else meta.get("pid")
+            cpu = self._proc_cpu_seconds(pid)
+            base_cpu = meta.get("cpuBase")
+            sessions.append(
+                {
+                    "sessionId": session_id,
+                    "state": state,
+                    "mode": meta.get("mode", ""),
+                    "encoder": meta.get("encoder", ""),
+                    "profileId": meta.get("profileId", ""),
+                    "pid": pid,
+                    "elapsedSeconds": round(max(0.0, now - float(meta.get("startedAt") or now)), 2),
+                    "cpuSeconds": (
+                        round(max(0.0, cpu - float(base_cpu)), 2)
+                        if cpu is not None and base_cpu is not None
+                        else None
+                    ),
+                    "segments": segments,
+                    "bytes": size_bytes,
+                }
+            )
+        return {
+            "maxConcurrent": self._max_concurrent(),
+            "active": len(self._slot_holders),
+            "queued": len(self._queued),
+            "sessions": sessions,
+        }
 
     async def _launch(
         self,
@@ -456,6 +581,7 @@ class TranscodeManager:
             source_height=int(file.height or 0),
             has_video=bool(decision.get("hasVideo", True)),
             video_encoder=encoder,
+            hwaccel_device=self.settings.hwaccel_device,
         )
         log_path = hls_dir / "ffmpeg.log"
         with log_path.open("ab") as log_file:
@@ -495,48 +621,83 @@ class TranscodeManager:
             started_at=utcnow(),
             last_heartbeat=utcnow(),
         )
-        if mode != "direct":
-            hls_dir.mkdir(parents=True, exist_ok=True)
-            source = Path(file.root_path).expanduser() / file.rel_path
-            preferred = "libx264" if decision.get("videoCopy") else self.ctx.hardware.encoder
-            encoders = [preferred] if preferred == "libx264" else [preferred, "libx264"]
-            log_path = hls_dir / "ffmpeg.log"
-            ready = False
-            last_error = ""
-            for encoder in encoders:
-                try:
-                    proc, log_path = await self._launch(hls_dir, source, decision, profile, file, encoder)
-                except (FileNotFoundError, OSError) as exc:
-                    await asyncio.to_thread(shutil.rmtree, hls_dir, True)
-                    raise RuntimeError("无法启动 ffmpeg，请确认服务器已安装 ffmpeg") from exc
-                self._procs[session_id] = proc
-                self._last_access[session_id] = time.monotonic()
-                ready = await self._wait_ready(hls_dir, proc)
-                if ready:
-                    if encoder != "libx264":
-                        logger.info(
-                            "transcoding with hardware encoder", encoder=encoder, session_id=session_id
-                        )
-                    break
-                with contextlib.suppress(Exception):
-                    proc.kill()
-                    await proc.wait()
-                self._procs.pop(session_id, None)
-                self._last_access.pop(session_id, None)
-                tail = await asyncio.to_thread(self._tail_log, log_path)
-                last_error = tail or "ffmpeg 未生成播放列表"
-                await asyncio.to_thread(shutil.rmtree, hls_dir, True)
+        acquired = False
+        try:
+            if mode != "direct":
+                # Queue behind other HLS sessions when the concurrency limit is reached.
+                await self._acquire_slot(session_id)
+                acquired = True
+                self._session_meta[session_id] = {
+                    "mode": mode,
+                    "encoder": "copy" if decision.get("videoCopy") else "libx264",
+                    "profileId": str(profile.get("id") or ""),
+                    "startedAt": time.monotonic(),
+                    "cpuBase": None,
+                    "pid": None,
+                }
                 hls_dir.mkdir(parents=True, exist_ok=True)
-                if encoder == "libx264":
-                    break
-                logger.warning(
-                    "hardware transcode failed, falling back to libx264",
-                    encoder=encoder,
-                    session_id=session_id,
+                async with self.ctx.sessionmaker() as lookup_session:
+                    source = await self.ctx.storages.path_for(lookup_session, file)
+                preferred = "libx264" if decision.get("videoCopy") else self.ctx.hardware.encoder
+                encoders = [preferred] if preferred == "libx264" else [preferred, "libx264"]
+                log_path = hls_dir / "ffmpeg.log"
+                ready = False
+                last_error = ""
+                for encoder in encoders:
+                    try:
+                        proc, log_path = await self._launch(hls_dir, source, decision, profile, file, encoder)
+                    except (FileNotFoundError, OSError) as exc:
+                        await asyncio.to_thread(shutil.rmtree, hls_dir, True)
+                        raise RuntimeError("无法启动 ffmpeg，请确认服务器已安装 ffmpeg") from exc
+                    self._procs[session_id] = proc
+                    self._last_access[session_id] = time.monotonic()
+                    meta = self._session_meta[session_id]
+                    meta["encoder"] = "copy" if decision.get("videoCopy") else encoder
+                    meta["pid"] = proc.pid
+                    cpu_now = self._proc_cpu_seconds(proc.pid)
+                    meta["cpuBase"] = cpu_now if cpu_now is not None else 0.0
+                    ready = await self._wait_ready(hls_dir, proc)
+                    if ready:
+                        if encoder != "libx264":
+                            logger.info(
+                                "transcoding with hardware encoder",
+                                encoder=encoder,
+                                session_id=session_id,
+                            )
+                        break
+                    with contextlib.suppress(Exception):
+                        proc.kill()
+                        await proc.wait()
+                    self._procs.pop(session_id, None)
+                    self._last_access.pop(session_id, None)
+                    tail = await asyncio.to_thread(self._tail_log, log_path)
+                    last_error = tail or "ffmpeg 未生成播放列表"
+                    await asyncio.to_thread(shutil.rmtree, hls_dir, True)
+                    hls_dir.mkdir(parents=True, exist_ok=True)
+                    if encoder == "libx264":
+                        break
+                    logger.warning(
+                        "hardware transcode failed, falling back to libx264",
+                        encoder=encoder,
+                        session_id=session_id,
+                    )
+                if not ready:
+                    await asyncio.to_thread(shutil.rmtree, hls_dir, True)
+                    raise RuntimeError(f"转码启动失败：{last_error}")
+        except Exception:
+            if acquired:
+                self._release_slot(session_id)
+            self._session_meta.pop(session_id, None)
+            raise
+        if mode != "direct":
+            proc = self._procs.get(session_id)
+            if proc is not None:
+                old = self._watchers.pop(session_id, None)
+                if old is not None and not old.done():
+                    old.cancel()
+                self._watchers[session_id] = asyncio.create_task(
+                    self._watch_proc(session_id, proc), name=f"solune-transcode-watch-{session_id}"
                 )
-            if not ready:
-                await asyncio.to_thread(shutil.rmtree, hls_dir, True)
-                raise RuntimeError(f"转码启动失败：{last_error}")
         async with self.ctx.sessionmaker() as session_db:
             session_db.add(session)
             await session_db.commit()
@@ -555,6 +716,9 @@ class TranscodeManager:
         return session
 
     async def stop_session(self, session_id: str, *, mark_db: bool = True) -> None:
+        watcher = self._watchers.pop(session_id, None)
+        if watcher is not None and not watcher.done():
+            watcher.cancel()
         proc = self._procs.pop(session_id, None)
         if proc is not None and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
@@ -566,6 +730,8 @@ class TranscodeManager:
                     proc.kill()
                 await proc.wait()
         self._last_access.pop(session_id, None)
+        self._session_meta.pop(session_id, None)
+        self._release_slot(session_id)
         hls_dir = (self.settings.transcodes_dir / session_id).resolve()
         if self.settings.transcodes_dir.resolve() in hls_dir.parents:
             await asyncio.to_thread(shutil.rmtree, hls_dir, True)

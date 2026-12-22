@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .jobs import JobCancelled, JobContext
 from .kinds import KindSpec, episode_kind, image_kind, kind_for_library, season_kind, track_kind
-from .models import Library, LibraryPath, MediaFile, MediaItem, MediaStream, Subscription, utcnow
+from .models import Library, LibraryPath, MediaFile, MediaItem, MediaStream, Storage, Subscription, utcnow
 from .naming import (
     NameParser,
     ParsedName,
@@ -162,7 +162,21 @@ class Scanner:
                 .scalars()
                 .all()
             )
-            path_specs = [(row.storage_id, row.root_path, list(row.exclude or [])) for row in path_rows]
+            storage_rows = {row.id: row for row in (await session.execute(select(Storage))).scalars().all()}
+            path_specs: list[tuple[str, str, list[str], object]] = []
+            for row in path_rows:
+                storage_row = storage_rows.get(row.storage_id)
+                plugin_id = storage_row.plugin_id if storage_row is not None else "local"
+                config = dict(storage_row.config or {}) if storage_row is not None else {}
+                backend = self.ctx.storages.backend_for(plugin_id, config, storage_id=row.storage_id)
+                if backend is None:
+                    logger.warning(
+                        "storage backend unavailable for library path",
+                        storage=plugin_id,
+                        path=row.root_path,
+                    )
+                    backend = self.ctx.storages.get("local")
+                path_specs.append((row.storage_id, row.root_path, list(row.exclude or []), backend))
             existing_episode_ids = set(
                 (
                     await session.execute(
@@ -182,7 +196,7 @@ class Scanner:
         await self._report(progress, 0.06, f"发现 {len(entries)} 个媒体文件，正在比对…")
 
         changed_ids, new_entries = await self._reconcile(
-            spec, entries, stats, [root for _sid, root, _ex in path_specs]
+            spec, entries, stats, [root for _sid, root, _ex, _backend in path_specs]
         )
         await self._report(
             progress, 0.1, f"新增 {len(new_entries)}，变更 {len(changed_ids)}，移动 {stats.moved}"
@@ -305,13 +319,14 @@ class Scanner:
 
     # -- enumeration / reconciliation -------------------------------------------------
 
-    def _enumerate(self, spec: KindSpec, path_specs: list[tuple[str, str, list[str]]]) -> list[FoundEntry]:
+    def _enumerate(
+        self, spec: KindSpec, path_specs: list[tuple[str, str, list[str], object]]
+    ) -> list[FoundEntry]:
         extensions = set(spec.extensions)
         out: list[FoundEntry] = []
-        backend = self.ctx.storages.get("local")
-        for storage_id, root_path, excludes in path_specs:
+        for storage_id, root_path, excludes, backend in path_specs:
             try:
-                for found in backend.walk(root_path, extensions, excludes):
+                for found in backend.walk(root_path, extensions, excludes):  # type: ignore[attr-defined]
                     out.append(
                         FoundEntry(
                             storage_id=storage_id,
@@ -968,6 +983,9 @@ class Scanner:
             rel = f"{rel_dir}/{sibling.name}" if rel_dir else sibling.name
             label = sib_stem[len(stem) :]
             language = guess_language(label) or guess_language(sibling.name)
+            stored_path = (
+                str(sibling) if entry.storage_id != "local" else f"{entry.root_path.rstrip('/')}/{rel}"
+            )
             session.add(
                 MediaStream(
                     file_id=file.id,
@@ -977,7 +995,7 @@ class Scanner:
                     language=language,
                     title=None,
                     is_external=True,
-                    path=f"{entry.root_path.rstrip('/')}/{rel}",
+                    path=stored_path,
                     format=ext,
                 )
             )

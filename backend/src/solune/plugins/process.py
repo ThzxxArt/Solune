@@ -21,7 +21,6 @@ import asyncio
 import contextlib
 import dataclasses
 import json
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +34,8 @@ from solune_plugin_sdk import (
     Plugin,
 )
 
+from .sandbox import SandboxSpec, clean_env, sandbox_status
+
 if TYPE_CHECKING:
     from solune_plugin_sdk import PluginContext
 
@@ -45,12 +46,7 @@ RPC_TIMEOUT = 30.0
 
 
 def _clean_env(plugin_id: str) -> dict[str, str]:
-    keep = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "PYTHONPATH", "VIRTUAL_ENV")
-    env = {key: value for key, value in os.environ.items() if key in keep}
-    env["SOLUNE_PLUGIN_ID"] = plugin_id
-    env["PYTHONUNBUFFERED"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    return env
+    return clean_env(plugin_id)
 
 
 def candidate_from_dict(data: dict[str, Any]) -> MetadataCandidate:
@@ -102,7 +98,9 @@ def result_from_dict(data: dict[str, Any]) -> MetadataResult:
         countries=[str(x) for x in data.get("countries") or []],
         premiere_date=data.get("premiere_date") or data.get("premiereDate"),
         runtime_ms=data.get("runtime_ms") or data.get("runtimeMs"),
+        age_rating=int(data["age_rating"]) if data.get("age_rating") is not None else None,
         cast=[c for c in (data.get("cast") or []) if isinstance(c, dict)],
+        seasons=[s for s in (data.get("seasons") or []) if isinstance(s, dict)],
         episodes=episodes,
         extra=dict(data.get("extra") or {}),
     )
@@ -111,10 +109,21 @@ def result_from_dict(data: dict[str, Any]) -> MetadataResult:
 class ProcessRpc:
     """Line-delimited JSON-RPC client bound to one worker subprocess."""
 
-    def __init__(self, plugin_id: str, cwd: Path, command: list[str]) -> None:
+    def __init__(
+        self,
+        plugin_id: str,
+        cwd: Path,
+        command: list[str],
+        *,
+        sandbox: SandboxSpec | None = None,
+    ) -> None:
         self.plugin_id = plugin_id
         self.cwd = cwd
         self.command = command
+        self.sandbox = sandbox or SandboxSpec(
+            plugin_id=plugin_id, cwd=cwd, command=command, env=clean_env(plugin_id)
+        )
+        self.sandbox_backend = ""
         self.process: asyncio.subprocess.Process | None = None
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._next_id = 0
@@ -123,15 +132,21 @@ class ProcessRpc:
         self._write_lock = asyncio.Lock()
 
     async def start(self) -> None:
-        self.process = await asyncio.create_subprocess_exec(
-            *self.command,
-            cwd=str(self.cwd),
-            env=_clean_env(self.plugin_id),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            limit=MAX_RESPONSE_BYTES,
-        )
+        argv, env, preexec, backend = self.sandbox.launch()
+        self.sandbox_backend = backend
+        kwargs: dict[str, Any] = {
+            "cwd": str(self.cwd),
+            "env": env,
+            "stdin": asyncio.subprocess.PIPE,
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+            "limit": MAX_RESPONSE_BYTES,
+        }
+        if preexec is not None:
+            kwargs["preexec_fn"] = preexec
+        self.process = await asyncio.create_subprocess_exec(*argv, **kwargs)
+        if backend != "none":
+            logger.info("plugin process sandbox active", plugin=self.plugin_id, backend=backend)
         self._reader_task = asyncio.create_task(self._read_loop())
         self._stderr_task = asyncio.create_task(self._stderr_loop())
         await self.call("ping", {}, timeout=8.0)
@@ -326,7 +341,10 @@ class ProcessPlugin(Plugin):
         manifest = ctx.manifest
         command = self._command()
         cwd = self.manifest_path.parent
-        rpc = ProcessRpc(ctx.plugin_id, cwd, command)
+        sandbox = SandboxSpec.from_manifest(
+            plugin_id=ctx.plugin_id, manifest=manifest, cwd=cwd, command=command
+        )
+        rpc = ProcessRpc(ctx.plugin_id, cwd, command, sandbox=sandbox)
         await rpc.start()
         self._rpc = rpc
         self._ctx = ctx
@@ -388,3 +406,16 @@ class ProcessPlugin(Plugin):
         self._rpc = None
         if rpc is not None:
             await rpc.close()
+
+    @property
+    def sandbox_backend(self) -> str:
+        return self._rpc.sandbox_backend if self._rpc is not None else ""
+
+
+__all__ = [
+    "ProcessPlugin",
+    "ProcessRpc",
+    "candidate_from_dict",
+    "result_from_dict",
+    "sandbox_status",
+]

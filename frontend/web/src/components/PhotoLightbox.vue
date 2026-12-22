@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, X } from 'lucide-vue-next'
+import { t } from '@/lib/i18n'
 
 export interface LightboxImage {
   src: string
@@ -63,35 +64,35 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div class="lightbox" role="dialog" aria-modal="true" aria-label="图片查看器" @click.self="emit('close')" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd">
+    <div class="lightbox" role="dialog" aria-modal="true" :aria-label="t('图片查看器')" @click.self="emit('close')" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd">
       <header class="lightbox__top">
         <div class="lightbox__meta">
-          <strong class="clamp-1">{{ current?.title || '照片' }}</strong>
+          <strong class="clamp-1">{{ current?.title || t('照片') }}</strong>
           <small>
             {{ index + 1 }} / {{ images.length }}
             <template v-if="current?.subtitle"> · {{ current.subtitle }}</template>
           </small>
         </div>
-        <button class="lightbox__btn" type="button" aria-label="关闭" @click="emit('close')"><X :size="20" /></button>
+        <button class="lightbox__btn" type="button" :aria-label="t('关闭')" @click="emit('close')"><X :size="20" /></button>
       </header>
 
       <div class="lightbox__stage" @click.self="emit('close')">
         <transition name="lb">
           <div v-if="current" :key="current.src" class="lightbox__frame">
             <div v-if="!loaded" class="lightbox__loader"><span class="spinner"></span></div>
-            <img :src="current.src" :alt="current.title || '照片'" @load="loaded = true" @click.stop />
+            <img :src="current.src" :alt="current.title || t('照片')" @load="loaded = true" @click.stop />
           </div>
         </transition>
       </div>
 
-      <button v-if="images.length > 1" class="lightbox__nav left" type="button" aria-label="上一张" @click="go(-1)">
+      <button v-if="images.length > 1" class="lightbox__nav left" type="button" :aria-label="t('上一张')" @click="go(-1)">
         <ChevronLeft :size="24" />
       </button>
-      <button v-if="images.length > 1" class="lightbox__nav right" type="button" aria-label="下一张" @click="go(1)">
+      <button v-if="images.length > 1" class="lightbox__nav right" type="button" :aria-label="t('下一张')" @click="go(1)">
         <ChevronRight :size="24" />
       </button>
 
-      <footer class="lightbox__hint">← → 切换 · Esc 关闭 · 移动端左右滑动切换</footer>
+      <footer class="lightbox__hint">{{ t('← → 切换 · Esc 关闭 · 移动端左右滑动切换') }}</footer>
     </div>
   </Teleport>
 </template>

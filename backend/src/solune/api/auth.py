@@ -88,7 +88,7 @@ async def _issue_tokens(
         httponly=True,
         samesite="lax",
         secure=secure,
-        path="/api/v1/auth",
+        path=ctx.settings.base_path + "/api/v1/auth",
     )
     return {
         "accessToken": access,
@@ -215,7 +215,7 @@ async def logout(
         if row is not None:
             row.revoked = True
             await db.commit()
-    response.delete_cookie(COOKIE_NAME, path="/api/v1/auth")
+    response.delete_cookie(COOKIE_NAME, path=ctx.settings.base_path + "/api/v1/auth")
     return {"ok": True}
 
 

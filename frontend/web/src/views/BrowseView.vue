@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { ArrowDownWideNarrow, ChevronDown, Film, Inbox, Loader2 } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
+import { t } from '@/lib/i18n'
 import type { Item, Library } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
 
@@ -119,19 +120,19 @@ const hasMore = computed(() => items.value.length < total.value)
     <header class="browse__head">
       <div class="browse__eyebrow">
         <component :is="Film" :size="14" />
-        <span>媒体库</span>
+        <span>{{ t('媒体库') }}</span>
         <template v-if="kindInfo?.labelEn"><span class="dot">·</span><span>{{ kindInfo.labelEn }}</span></template>
       </div>
-      <h1 class="browse__title">{{ library?.name || kindInfo?.label || '媒体库' }}</h1>
+      <h1 class="browse__title">{{ library?.name || kindInfo?.label || t('媒体库') }}</h1>
       <p class="browse__desc">
-        {{ kindInfo?.description || '正在加载…' }}
-        <template v-if="library"><span class="dot">·</span>共 {{ library.itemCount }} 部作品</template>
+        {{ kindInfo?.description || t('正在加载…') }}
+        <template v-if="library"><span class="dot">·</span>{{ t('共 {count} 部作品', { count: library.itemCount }) }}</template>
       </p>
     </header>
 
     <div class="toolbar glass">
       <div class="toolbar__chips">
-        <button class="chip" :class="{ 'is-active': !genre }" type="button" @click="genre = ''">全部类型</button>
+        <button class="chip" :class="{ 'is-active': !genre }" type="button" @click="genre = ''">{{ t('全部类型') }}</button>
         <button
           v-for="g in filters.genres"
           :key="g"
@@ -145,19 +146,19 @@ const hasMore = computed(() => items.value.length < total.value)
       </div>
       <div class="toolbar__right">
         <div class="select-wrap">
-          <select v-model="year" class="select" aria-label="年份">
-            <option value="">全部年份</option>
-            <option v-for="y in years" :key="y" :value="String(y)">{{ y }} 年</option>
+          <select v-model="year" class="select" :aria-label="t('年份')">
+            <option value="">{{ t('全部年份') }}</option>
+            <option v-for="y in years" :key="y" :value="String(y)">{{ t('{year} 年', { year: y }) }}</option>
           </select>
           <ChevronDown :size="14" />
         </div>
         <div class="select-wrap">
           <ArrowDownWideNarrow :size="15" class="select-icon" />
-          <select v-model="sort" class="select select--with-icon" aria-label="排序方式">
-            <option value="recent">最近添加</option>
-            <option value="title">按名称</option>
-            <option value="rating">评分最高</option>
-            <option value="year">年份最新</option>
+          <select v-model="sort" class="select select--with-icon" :aria-label="t('排序方式')">
+            <option value="recent">{{ t('最近添加') }}</option>
+            <option value="title">{{ t('按名称') }}</option>
+            <option value="rating">{{ t('评分最高') }}</option>
+            <option value="year">{{ t('年份最新') }}</option>
           </select>
           <ChevronDown :size="14" />
         </div>
@@ -172,17 +173,17 @@ const hasMore = computed(() => items.value.length < total.value)
     </div>
 
     <div v-else-if="error" class="browse__empty glass">
-      <h3>加载失败</h3>
+      <h3>{{ t('加载失败') }}</h3>
       <p>{{ error }}</p>
-      <button class="btn btn-primary btn-sm" type="button" @click="loadAll">重试</button>
+      <button class="btn btn-primary btn-sm" type="button" @click="loadAll">{{ t('重试') }}</button>
     </div>
 
     <div v-else-if="!items.length" class="browse__empty glass">
       <span class="browse__empty-icon"><Inbox :size="26" /></span>
-      <h3>这里还没有作品</h3>
-      <p v-if="genre || year">换个筛选条件试试，或者看看全部内容。</p>
-      <p v-else>把文件放进媒体库目录，然后在管理侧点击「扫描」。</p>
-      <button v-if="genre || year" class="btn btn-ghost btn-sm" type="button" @click="resetFilters">清除筛选</button>
+      <h3>{{ t('这里还没有作品') }}</h3>
+      <p v-if="genre || year">{{ t('换个筛选条件试试，或者看看全部内容。') }}</p>
+      <p v-else>{{ t('把文件放进媒体库目录，然后在管理侧点击「扫描」。') }}</p>
+      <button v-if="genre || year" class="btn btn-ghost btn-sm" type="button" @click="resetFilters">{{ t('清除筛选') }}</button>
     </div>
 
     <template v-else>
@@ -193,15 +194,15 @@ const hasMore = computed(() => items.value.length < total.value)
           :item="item"
           :library-kind="kind"
           :aspect="cardAspect"
-          :corner="kind === 'photo' && item.extra?.photoCount ? `${item.extra.photoCount} 张` : ''"
+          :corner="kind === 'photo' && item.extra?.photoCount ? t('{count} 张', { count: item.extra.photoCount }) : ''"
           :eager="index < 8"
         />
       </div>
       <div class="browse__foot">
-        <span class="browse__count">已显示 {{ items.length }} / {{ total }} 部</span>
+        <span class="browse__count">{{ t('已显示 {shown} / {total} 部', { shown: items.length, total }) }}</span>
         <button v-if="hasMore" class="btn btn-ghost" type="button" :disabled="loadingMore" @click="fetchItems(false)">
           <Loader2 v-if="loadingMore" :size="16" class="spin" />
-          {{ loadingMore ? '加载中…' : '加载更多' }}
+          {{ loadingMore ? t('加载中…') : t('加载更多') }}
         </button>
       </div>
     </template>
