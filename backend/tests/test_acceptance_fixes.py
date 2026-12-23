@@ -29,6 +29,46 @@ def test_ui_plugin_themes_are_not_duplicated_per_running_plugin(admin_client):
     assert ids.count("aurora") == 1 and len(ids) == len(set(ids))
 
 
+def test_media_kind_order_is_deterministic_regardless_of_registration_order():
+    from solune.kinds import all_kinds
+    from solune.plugins.registry import ExtensionRegistry, Registration
+
+    def records(reverse: bool) -> list[Registration]:
+        entries = [
+            Registration(
+                point="media.kind",
+                name="movie",
+                impl={},
+                meta={"kind": "movie", "library_kind": "movie", "label": "电影", "order": 10},
+                plugin_id="kinds.core",
+                priority=60,
+            ),
+            Registration(
+                point="media.kind",
+                name="series",
+                impl={},
+                meta={"kind": "series", "library_kind": "series", "label": "电视剧", "order": 20},
+                plugin_id="kinds.core",
+                priority=60,
+            ),
+            Registration(
+                point="media.kind",
+                name="variety",
+                impl={},
+                meta={"kind": "variety", "library_kind": "variety", "label": "综艺", "order": 30},
+                plugin_id="kinds.extra",
+                priority=60,
+            ),
+        ]
+        return list(reversed(entries)) if reverse else entries
+
+    for reverse in (False, True):
+        registry = ExtensionRegistry()
+        for record in records(reverse):
+            registry.add(record)
+        assert [spec.label for spec in all_kinds(registry).values()] == ["电影", "电视剧", "综艺"]
+
+
 def test_metadata_apply_candidate_commits_before_plugin_fetch(bare_ctx):
     import asyncio
 

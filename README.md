@@ -23,7 +23,7 @@
     <img src="https://img.shields.io/badge/PRs-Welcome-f08a4b?style=for-the-badge" alt="PRs welcome" />
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Tests-130%20backend%20%C2%B7%20519%20frontend%20%C2%B7%2057%20E2E-f6b64b?style=for-the-badge" alt="Tests: 130 backend, 519 frontend, 57 E2E" />
+    <img src="https://img.shields.io/badge/Tests-131%20backend%20%C2%B7%20519%20frontend%20%C2%B7%2057%20E2E-f6b64b?style=for-the-badge" alt="Tests: 131 backend, 519 frontend, 57 E2E" />
     <img src="https://img.shields.io/badge/Coverage-Backend%2087.0%25%20%C2%B7%20Web%2098.4%25%20%C2%B7%20Admin%2099.2%25-3ecf8e?style=for-the-badge" alt="Coverage" />
     <img src="https://img.shields.io/badge/E2E-Playwright%20%C2%B7%20Visual%20Baselines-2EAD33?style=for-the-badge&logo=playwright&logoColor=white" alt="Playwright E2E & visual baselines" />
   </p>
@@ -402,7 +402,7 @@ export default {
 
 ```
 Solune/
-├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 130 项 pytest 测试）
+├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 131 项 pytest 测试）
 ├── packages/sdk-python/        # solune-plugin-sdk：插件唯一稳定契约（清单、Plugin、PluginContext、Metadata/Storage 类型、扩展点常量）
 ├── plugins/                    # 21 个官方插件（声明式 TOML 包 + Python 包 + 一个远程 ESM 界面插件）
 ├── frontend/
@@ -431,7 +431,7 @@ Solune/
 | 工具链 | uv workspace、pnpm workspace、ruff、vue-tsc、pytest + pytest-cov（thread + greenlet）、Vitest + @vue/test-utils + jsdom、Playwright（E2E + 视觉基线）、GitHub Actions、Docker 多阶段构建 |
 | 部署 | Docker 多阶段构建、docker compose、Caddy / Nginx 示例、子路径 `SOLUNE_BASE_PATH`、Tauri / Capacitor 壳 |
 
-**代码规模速览**（v0.1.0 · M2 + M3 + M4 收尾）：后端、插件 SDK 与 21 个官方插件合计约 2.9 万行 Python；用户侧约 2.0 万行、管理侧约 0.6 万行 Vue/TS；测试侧包含 130 项后端 pytest（13 个测试文件）、519 项前端 Vitest（368 + 151，62 个测试文件）与 57 项 Playwright E2E / 视觉 / 质量 / 验收测试（42 张视觉基线截图 + 43 张文档截图），以及 455 项真实服务器全量系统检查（106/106 OpenAPI 操作、RBAC、并发负载、备份恢复、Granian 运行时）。
+**代码规模速览**（v0.1.0 · M2 + M3 + M4 收尾）：后端、插件 SDK 与 21 个官方插件合计约 2.9 万行 Python；用户侧约 2.0 万行、管理侧约 0.6 万行 Vue/TS；测试侧包含 131 项后端 pytest（13 个测试文件）、519 项前端 Vitest（368 + 151，62 个测试文件）与 57 项 Playwright E2E / 视觉 / 质量 / 验收测试（42 张视觉基线截图 + 43 张文档截图），以及 456 项真实服务器全量系统检查（106/106 OpenAPI 操作、RBAC、并发负载、备份恢复、Granian 运行时）。
 
 ---
 
@@ -441,11 +441,11 @@ Solune/
 
 | 层级 | 工具与位置 | 规模 | 覆盖率 / 视觉基线 |
 |---|---|---|---|
-| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 130 项 / 13 个测试文件 | **87.0%**（语句 + 分支，`--cov-fail-under=85`） |
+| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 131 项 / 13 个测试文件 | **87.0%**（语句 + 分支，`--cov-fail-under=85`） |
 | 用户侧 Web | Vitest + @vue/test-utils + jsdom · `frontend/web/tests/` | 368 项 / 44 个文件 | 语句 98.4% · 分支 91.8% · 函数 98.3%（阈值 85%） |
 | 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 151 项 / 18 个文件 | 语句 99.2% · 分支 92.9% · 函数 90.8%（阈值 85%） |
 | E2E 与视觉回归 | Playwright · `e2e/` | 57 项（用户侧 9、管理侧 7、移动端 2、一起看 1、视觉 25、全页面质量巡检 6、子路径真实部署 1、全链路验收 6） | **42 张** `toHaveScreenshot` 基线（桌面 + 平板 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页） |
-| 真实服务器全量系统测试 | `scripts/system_test.py` | 455 项检查 / 106 个 OpenAPI 操作 | **106/106** 操作覆盖、36 个管理操作 RBAC 回放 122 次、20 并发 140 请求、真实 WebSocket / 插件链路、备份恢复与 Granian 运行时验证 | 后端 CI Job 执行 |
+| 真实服务器全量系统测试 | `scripts/system_test.py` | 456 项检查 / 106 个 OpenAPI 操作 | **106/106** 操作覆盖、36 个管理操作 RBAC 回放 122 次、20 并发 140 请求、真实 WebSocket / 插件链路、备份恢复与 Granian 运行时验证 | 后端 CI Job 执行 |
 | CI | GitHub Actions · `.github/workflows/ci.yml` | 4 个 Job | 后端 lint / format / 覆盖率 / 系统测试、前端 typecheck / 单测覆盖率 / 构建、Playwright E2E + 视觉基线、Docker 镜像构建 |
 
 - 后端测试真实运行 ffmpeg / ffprobe 合成媒体（非 mock），并新增独立回归测试文件 `test_acceptance_fixes.py`：覆盖认证与权限、扫描 / 移动追踪 / 刮削（TMDB / 豆瓣 / NFO 假 HTTP）、待确认队列、播放决策与 HLS、字幕转换与内封提取、ASS 原始字幕、搜索（FTS5 / PostgreSQL 方言 / 拼音 / 繁简）、片单（含分享 / 协作 / 导入导出）、一起看 WebSocket、跳过标记 / 社区建议 / 自动探测算法、硬件编码探测（VA-API 参数与回退）、转码并发槽位与负载统计、海报四模板、远程存储插件（WebDAV / SMB / 云盘假客户端与完整远程扫描/播放链路）、插件运行时权限网关（含配置 URL 白名单）、SPA 托管与 `base_path` 子路径、CLI（含 Granian 运行时分派）、弹幕聚合、在线字幕搜索与翻译、AI 自然语言搜索、插件市场（签名 / 镜像 / 安装更新卸载 / 安全解压）、进程外插件 JSON-RPC 与 OS 沙箱规格、DLNA 投屏、家长分级（含媒体文件 / 海报 / 跳过标记 / 计数）。
@@ -527,7 +527,7 @@ cd e2e && npm run test:update
 - [x] M4 · TMDB / 豆瓣更多字段：演职员头像、Logo、季海报、keywords / networks / companies / languages、tagline / homepage / 预算票房、年龄分级映射、IMDb / 语言 / 集数 / 季数 / 投票数
 - [x] M4 · 子路径部署：`SOLUNE_BASE_PATH` 贯通后端中间件、Cookie、HTML `<base>` 注入、manifest、Service Worker、Vite 相对资源、前端 Router / API / 分享 / 隐藏链接
 - [x] M4 · 进程外插件 OS 沙箱：bubblewrap 命名空间 / 只读挂载 / 网络权限隔离 + POSIX rlimits / `no_new_privs` 回退与可配置资源限额
-- [x] 工程化：Dockerfile/compose、反向代理示例、CI（后端 lint/format/覆盖率/全量系统测试 + 前端 typecheck/单测覆盖率/构建 + Playwright E2E/视觉基线 + Docker 构建）、130 项后端测试、519 项前端 Vitest、57 项 Playwright 测试与 42 张视觉基线、455 项真实服务器系统检查、品牌资产、演示媒体生成器
+- [x] 工程化：Dockerfile/compose、反向代理示例、CI（后端 lint/format/覆盖率/全量系统测试 + 前端 typecheck/单测覆盖率/构建 + Playwright E2E/视觉基线 + Docker 构建）、131 项后端测试、519 项前端 Vitest、57 项 Playwright 测试与 42 张视觉基线、456 项真实服务器系统检查、品牌资产、演示媒体生成器
 - [x] M4+ · 交互式新手引导：首次登录 4 步导览、可跳过 / 重看、完成状态同步到账号
 - [x] M4+ · TV 标准遥控器键值映射：返回 / 确认 / 媒体播放暂停 / 上一首 / 下一首，播放器与音乐播放器响应媒体键
 - [x] M4+ · Granian 运行时：`--server granian` / `SOLUNE_SERVER=granian`，CI 全量系统测试真实启动验证

@@ -24,6 +24,7 @@ icon = "music"
 structure = "album"
 extensions = ["mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "wma", "ape", "alac"]
 accent = "#8B6CFF"
+order = 60
 sort_default = "recent"
 description = "专辑、歌手与曲目，带歌词与底部常驻播放器。"
 
@@ -41,5 +42,6 @@ icon = "image"
 structure = "photo_album"
 extensions = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "heic", "heif", "avif"]
 accent = "#3ECFB2"
+order = 70
 sort_default = "recent"
 description = "按文件夹成册的照片墙，支持 HEIC 与多尺寸灯箱浏览。"

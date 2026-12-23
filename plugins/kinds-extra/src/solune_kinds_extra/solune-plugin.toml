@@ -25,6 +25,7 @@ structure = "series"
 episode_label = "期"
 extensions = ["mp4", "mkv", "avi", "mov", "ts", "m2ts", "flv", "webm", "m4v"]
 accent = "#F08A4B"
+order = 30
 sort_default = "recent"
 description = "按期整理的综艺节目，支持播出日期与日期命名识别。"
 
@@ -43,6 +44,7 @@ structure = "series"
 episode_label = "集"
 extensions = ["mp4", "mkv", "mov", "ts", "flv", "webm", "m4v"]
 accent = "#E86A8A"
+order = 40
 sort_default = "recent"
 description = "一口气追完的竖屏短剧，自动连播、预加载下一集。"
 
@@ -60,5 +62,6 @@ icon = "clapperboard"
 structure = "single"
 extensions = ["mp4", "mov", "webm", "mkv", "m4v"]
 accent = "#5BC0EB"
+order = 50
 sort_default = "recent"
 description = "沉浸式竖屏短视频，上下滑动、双击点赞。"

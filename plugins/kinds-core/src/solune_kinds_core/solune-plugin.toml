@@ -24,6 +24,7 @@ icon = "film"
 structure = "single"
 extensions = ["mp4", "mkv", "avi", "mov", "ts", "m2ts", "flv", "wmv", "webm", "m4v", "rmvb"]
 accent = "#F6B64B"
+order = 10
 sort_default = "recent"
 description = "收藏每一部值得反复回味的电影。"
 
@@ -42,5 +43,6 @@ structure = "series"
 episode_label = "集"
 extensions = ["mp4", "mkv", "avi", "mov", "ts", "m2ts", "flv", "wmv", "webm", "m4v", "rmvb"]
 accent = "#5B8CFF"
+order = 20
 sort_default = "recent"
 description = "国产剧、英美剧、日韩剧与番剧，每一季每一集都井井有条。"

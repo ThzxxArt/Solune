@@ -22,6 +22,7 @@ class KindSpec:
     sort_default: str = "recent"
     navigation: bool = True
     episode_label: str = "集"
+    order: int = 1000
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -37,10 +38,15 @@ class KindSpec:
             "sortDefault": self.sort_default,
             "navigation": self.navigation,
             "episodeLabel": self.episode_label,
+            "order": self.order,
         }
 
 
 def _spec_from_record(name: str, meta: dict[str, Any]) -> KindSpec:
+    try:
+        order = int(meta.get("order", 1000))
+    except (TypeError, ValueError):
+        order = 1000
     return KindSpec(
         kind=str(meta.get("kind") or name),
         library_kind=str(meta.get("library_kind") or name),
@@ -54,21 +60,34 @@ def _spec_from_record(name: str, meta: dict[str, Any]) -> KindSpec:
         sort_default=str(meta.get("sort_default") or "recent"),
         navigation=bool(meta.get("navigation", True)),
         episode_label=str(meta.get("episode_label") or "集"),
+        order=order,
+    )
+
+
+def _sorted_kind_records(registry: ExtensionRegistry) -> list[Any]:
+    records = registry.list("media.kind")
+    return sorted(
+        records,
+        key=lambda record: (
+            -record.priority,
+            _spec_from_record(record.name, record.meta if isinstance(record.meta, dict) else {}).order,
+            record.name,
+        ),
     )
 
 
 def all_kinds(registry: ExtensionRegistry) -> dict[str, KindSpec]:
-    """Return kind specs keyed by ``library_kind`` (ordered by priority)."""
+    """Return kind specs keyed by ``library_kind`` (ordered deterministically by priority / order)."""
 
     out: dict[str, KindSpec] = {}
-    for record in registry.list("media.kind"):
+    for record in _sorted_kind_records(registry):
         spec = _spec_from_record(record.name, record.meta if isinstance(record.meta, dict) else {})
         out.setdefault(spec.library_kind, spec)
     return out
 
 
 def kind_for_library(registry: ExtensionRegistry, library_kind: str) -> KindSpec | None:
-    for record in registry.list("media.kind"):
+    for record in _sorted_kind_records(registry):
         meta = record.meta if isinstance(record.meta, dict) else {}
         if str(meta.get("library_kind") or record.name) == library_kind:
             return _spec_from_record(record.name, meta)
@@ -76,7 +95,7 @@ def kind_for_library(registry: ExtensionRegistry, library_kind: str) -> KindSpec
 
 
 def kind_by_kind(registry: ExtensionRegistry, kind: str) -> KindSpec | None:
-    for record in registry.list("media.kind"):
+    for record in _sorted_kind_records(registry):
         meta = record.meta if isinstance(record.meta, dict) else {}
         if str(meta.get("kind") or record.name) == kind:
             return _spec_from_record(record.name, meta)
