@@ -169,3 +169,100 @@ def test_cli_granian_runtime_dispatch(monkeypatch, tmp_path):
 
     monkeypatch.setattr(main_module, "create_app", lambda: sentinel)
     assert cli.granian_app() is sentinel
+
+
+def test_collections_payload_exports_all_items_and_children_offset(admin_client):
+    import asyncio
+
+    from solune.models import Collection, CollectionItem, MediaItem, utcnow
+
+    tc = admin_client
+    me = tc.get("/api/v1/auth/me").json()["user"]
+
+    async def seed() -> tuple[str, str]:
+        async with tc.app.state.ctx.sessionmaker() as session:
+            collection = Collection(user_id=me["id"], name="大合集", description="", created_at=utcnow())
+            session.add(collection)
+            await session.flush()
+            parent = MediaItem(kind="photo", title="大相册", status="ready")
+            session.add(parent)
+            await session.flush()
+            for index in range(5):
+                session.add(
+                    MediaItem(
+                        kind="photo.image",
+                        parent_id=parent.id,
+                        title=f"图{index}",
+                        sort_index=index,
+                        status="ready",
+                    )
+                )
+            for index in range(130):
+                item = MediaItem(kind="movie", title=f"片{index}", status="ready")
+                session.add(item)
+                await session.flush()
+                session.add(
+                    CollectionItem(
+                        collection_id=collection.id,
+                        item_id=item.id,
+                        position=index,
+                        added_at=utcnow(),
+                    )
+                )
+            await session.commit()
+            return collection.id, parent.id
+
+    collection_id, parent_id = asyncio.run(seed())
+    detail = tc.get(f"/api/v1/me/collections/{collection_id}").json()["collection"]
+    assert detail["itemCount"] == 130 and len(detail["items"]) == 130
+    exported = tc.get(f"/api/v1/me/collections/{collection_id}/export").json()
+    assert len(exported["items"]) == 130
+    page = tc.get(f"/api/v1/items/{parent_id}/children", params={"offset": 2, "page_size": 2}).json()
+    assert page["total"] == 5 and page["offset"] == 2
+    assert [entry["title"] for entry in page["items"]] == ["图2", "图3"]
+
+
+def test_native_shell_setup_pages_are_configurable():
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    tauri_html = (root / "desktop/tauri/web-shell/index.html").read_text(encoding="utf-8")
+    capacitor_html = (root / "mobile/capacitor/www/index.html").read_text(encoding="utf-8")
+    capacitor_config = (root / "mobile/capacitor/capacitor.config.ts").read_text(encoding="utf-8")
+    tauri_config = json.loads((root / "desktop/tauri/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+    for html in (tauri_html, capacitor_html):
+        assert "solune.serverUrl" in html
+        assert "params.has('setup')" in html
+        assert "http:" in html and "https:" in html
+    assert "SOLUNE_MOBILE_URL" in capacitor_config
+    assert tauri_config["build"]["frontendDist"] == "../web-shell"
+
+
+def test_admin_review_offset_and_dynamic_job_types(admin_client):
+    import asyncio
+
+    from solune.models import MediaItem
+
+    tc = admin_client
+
+    async def seed() -> None:
+        async with tc.app.state.ctx.sessionmaker() as session:
+            for index in range(3):
+                session.add(
+                    MediaItem(
+                        kind="movie",
+                        title=f"待确认 {index}",
+                        status="needs_review",
+                    )
+                )
+            await session.commit()
+
+    asyncio.run(seed())
+    first = tc.get("/api/v1/admin/review", params={"limit": 1}).json()
+    second = tc.get("/api/v1/admin/review", params={"limit": 1, "offset": 1}).json()
+    assert first["total"] == 3 and second["total"] == 3
+    assert len(first["items"]) == len(second["items"]) == 1
+    assert first["items"][0]["item"]["id"] != second["items"][0]["item"]["id"]
+    jobs = tc.get("/api/v1/admin/jobs").json()
+    assert "scan.library" in jobs["types"]

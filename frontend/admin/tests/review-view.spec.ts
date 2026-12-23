@@ -123,6 +123,30 @@ describe('ReviewView.vue', () => {
     expect(tags[2].attributes('data-type')).toBe('error')
   })
 
+  it('loads additional review entries with offset', async () => {
+    const third = {
+      item: { id: 'i3', title: '第三部待定', kind: 'movie', year: 2021 },
+      files: [],
+      candidates: [],
+    }
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path === '/admin/review' && options?.query?.offset === 2) {
+        return { items: [third], total: 3 }
+      }
+      if (path === '/admin/review') return { items: entries, total: 3 }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.review-card')).toHaveLength(2)
+    expect(wrapper.find('.review-more button').text()).toContain('2 / 3')
+    await wrapper.find('.review-more button').trigger('click')
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledWith('/admin/review', { query: { limit: 50, offset: 2 } })
+    expect(wrapper.findAll('.review-card')).toHaveLength(3)
+    expect(wrapper.find('.review-more').exists()).toBe(false)
+  })
+
   it('hides poster on image error', async () => {
     mockApi.mockResolvedValue({ items: entries, total: 2 })
     const wrapper = mountView()

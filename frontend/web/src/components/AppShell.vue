@@ -23,7 +23,6 @@ import {
 import MusicBar from './MusicBar.vue'
 import OnboardingTour from './OnboardingTour.vue'
 import SearchPalette from './SearchPalette.vue'
-import ToastHost from './ToastHost.vue'
 import { gradientFor } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { withBase } from '@/lib/runtime'
@@ -227,7 +226,6 @@ async function logout() {
 
     <MusicBar />
     <SearchPalette />
-    <ToastHost />
     <OnboardingTour />
   </div>
 </template>

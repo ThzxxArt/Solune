@@ -408,6 +408,7 @@ async def list_children(
     db: DbDep,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=100, ge=1, le=300),
+    offset: int | None = Query(default=None, ge=0),
 ) -> dict[str, Any]:
     item = await db.get(MediaItem, item_id)
     if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
@@ -419,6 +420,7 @@ async def list_children(
     total = int(
         (await db.execute(select(func.count()).select_from(MediaItem).where(*conditions))).scalar_one()
     )
+    effective_offset = offset if offset is not None else (page - 1) * page_size
     rows = (
         (
             await db.execute(
@@ -426,7 +428,7 @@ async def list_children(
                 .where(*conditions)
                 .order_by(MediaItem.sort_index, MediaItem.title)
                 .limit(page_size)
-                .offset((page - 1) * page_size)
+                .offset(effective_offset)
             )
         )
         .scalars()
@@ -438,6 +440,7 @@ async def list_children(
         "total": total,
         "page": page,
         "pageSize": page_size,
+        "offset": effective_offset,
     }
 
 

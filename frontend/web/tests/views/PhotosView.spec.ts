@@ -85,6 +85,26 @@ describe('PhotosView', () => {
     expect(cards[1].find('img').exists()).toBe(false)
   })
 
+  it('loads additional photo albums in pages', async () => {
+    const extra: Item = { id: 'al3', kind: 'photo', title: '第三册', poster: null }
+    const { wrapper } = await mountView(async (path: string, options?: any) => {
+      if (path === '/libraries') return { items: [photoLib], kinds: [photoKind] }
+      if (path === '/libraries/ph/items') {
+        if (options?.query?.page === 2) return { items: [extra], total: 3 }
+        return { items: albums, total: 3 }
+      }
+      return {}
+    })
+    await flushPromises()
+    expect(wrapper.findAll('.album-card')).toHaveLength(2)
+    await wrapper.find('.grid-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.album-card')).toHaveLength(3)
+    expect(mockedApi).toHaveBeenCalledWith('/libraries/ph/items', {
+      query: { sort: 'recent', page: 2, page_size: 100 },
+    })
+  })
+
   it('shows empty states for missing library and empty library', async () => {
     const noLib = await mountView(async () => ({ items: [], kinds: [] }))
     await flushPromises()

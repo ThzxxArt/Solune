@@ -70,6 +70,26 @@ describe('SearchView', () => {
     expect(router.currentRoute.value.query.q).toBe('新关键词')
   })
 
+  it('loads more results using offset and appends unique items', async () => {
+    const firstPage: Item[] = [mixedItems[0], mixedItems[2]]
+    const { wrapper } = await mountView('/search?q=more', async (path, options) => {
+      if (path === '/search' && options?.query?.offset === undefined) {
+        return { items: firstPage, total: 3 }
+      }
+      if (path === '/search') {
+        expect(options.query).toEqual({ q: 'more', limit: 40, offset: 2 })
+        return { items: [mixedItems[0], mixedItems[3]], total: 3 }
+      }
+      return {}
+    })
+    expect(wrapper.findAll('.pcard')).toHaveLength(2)
+    expect(wrapper.find('.search-more button').text()).toContain('2 / 3')
+    await wrapper.find('.search-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.pcard')).toHaveLength(3)
+    expect(wrapper.find('.search-more').exists()).toBe(false)
+  })
+
   it('shows skeleton while loading and renders results with filters and aspect variants', async () => {
     let resolveSearch!: (v: any) => void
     mockedApi.mockImplementationOnce(() => new Promise((r) => (resolveSearch = r)))

@@ -21,7 +21,7 @@ import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
 import { t } from '@/lib/i18n'
 import { withBase } from '@/lib/runtime'
-import { formatDuration, formatDurationLong, gradientFor, itemSubtitle, topKind } from '@/lib/media'
+import { formatDuration, formatDurationLong, gradientFor, itemSubtitle, mediaUrl, topKind } from '@/lib/media'
 import type { Item, Paged, Progress, SubscriptionEntry } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
@@ -43,13 +43,20 @@ const router = useRouter()
 const tab = ref<'history' | 'favorites' | 'subscriptions'>('history')
 const history = ref<HistoryEntry[]>([])
 const historyTotal = ref(0)
+const historyPage = ref(1)
+const historyLoadingMore = ref(false)
 const favorites = ref<Item[]>([])
 const favoritesTotal = ref(0)
+const favoritesPage = ref(1)
+const favoritesLoadingMore = ref(false)
 const subscriptions = ref<SubscriptionEntry[]>([])
 const subscriptionsTotal = ref(0)
 const subscriptionBusy = ref('')
 const loading = ref(true)
 const error = ref('')
+
+const historyHasMore = computed(() => history.value.length < historyTotal.value)
+const favoritesHasMore = computed(() => favorites.value.length < favoritesTotal.value)
 
 const editing = ref(false)
 const nameDraft = ref('')
@@ -63,14 +70,16 @@ async function load() {
   error.value = ''
   try {
     const [h, f, s] = await Promise.all([
-      api<Paged<HistoryEntry>>('/me/history', { query: { page_size: 50 } }),
-      api<Paged<Item>>('/me/favorites', { query: { page_size: 60 } }),
+      api<Paged<HistoryEntry>>('/me/history', { query: { page: 1, page_size: 50 } }),
+      api<Paged<Item>>('/me/favorites', { query: { page: 1, page_size: 60 } }),
       api<{ items: SubscriptionEntry[]; total: number }>('/me/subscriptions'),
     ])
     history.value = h.items
     historyTotal.value = h.total
+    historyPage.value = 1
     favorites.value = f.items
     favoritesTotal.value = f.total
+    favoritesPage.value = 1
     subscriptions.value = s.items || []
     subscriptionsTotal.value = s.total ?? subscriptions.value.length
   } catch (e) {
@@ -81,6 +90,51 @@ async function load() {
 }
 
 onMounted(load)
+
+async function loadMoreHistory() {
+  if (historyLoadingMore.value || !historyHasMore.value) return
+  historyLoadingMore.value = true
+  try {
+    const next = historyPage.value + 1
+    const res = await api<Paged<HistoryEntry>>('/me/history', { query: { page: next, page_size: 50 } })
+    const existing = new Set(history.value.map((entry) => entry.item.id))
+    history.value = [...history.value, ...(res.items || []).filter((entry) => !existing.has(entry.item.id))]
+    historyTotal.value = res.total ?? history.value.length
+    historyPage.value = next
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    historyLoadingMore.value = false
+  }
+}
+
+async function loadMoreFavorites() {
+  if (favoritesLoadingMore.value || !favoritesHasMore.value) return
+  favoritesLoadingMore.value = true
+  try {
+    const next = favoritesPage.value + 1
+    const res = await api<Paged<Item>>('/me/favorites', { query: { page: next, page_size: 60 } })
+    const existing = new Set(favorites.value.map((item) => item.id))
+    favorites.value = [...favorites.value, ...(res.items || []).filter((item) => !existing.has(item.id))]
+    favoritesTotal.value = res.total ?? favorites.value.length
+    favoritesPage.value = next
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    favoritesLoadingMore.value = false
+  }
+}
+
+function historyLink(entry: HistoryEntry): string {
+  if (topKind(entry.item.kind) === 'music' || entry.item.kind.endsWith('.track')) {
+    return `/item/${entry.series?.id || entry.item.seriesId || entry.item.id}`
+  }
+  return `/play/${entry.item.id}`
+}
+
+function historyPoster(entry: HistoryEntry): string | null {
+  return entry.series?.poster || entry.item.poster || null
+}
 
 function historyTitle(entry: HistoryEntry): string {
   return entry.series?.title || entry.item.title
@@ -216,10 +270,10 @@ async function logout() {
         <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> {{ t('去首页看看') }}</router-link>
       </div>
       <div v-else class="history-list">
-        <router-link v-for="entry in history" :key="entry.item.id" :to="`/play/${entry.item.id}`" class="h-card glass">
+        <router-link v-for="entry in history" :key="entry.item.id" :to="historyLink(entry)" class="h-card glass">
           <div class="h-card__thumb">
-            <img v-if="false" alt="" />
-            <span class="h-card__thumb-inner" :style="{ background: gradientFor(historyTitle(entry)) }">{{ historyTitle(entry).slice(0, 2) }}</span>
+            <img v-if="historyPoster(entry)" class="h-card__thumb-img" :src="mediaUrl(historyPoster(entry), 'sm')" :alt="historyTitle(entry)" />
+            <span v-else class="h-card__thumb-inner" :style="{ background: gradientFor(historyTitle(entry)) }">{{ historyTitle(entry).slice(0, 2) }}</span>
             <span class="h-card__play"><Play :size="16" fill="currentColor" stroke-width="0" /></span>
             <span v-if="percentOf(entry) > 0" class="h-card__bar"><i :style="{ width: `${percentOf(entry)}%` }"></i></span>
           </div>
@@ -234,6 +288,11 @@ async function logout() {
           </div>
           <ChevronRight :size="18" class="h-card__arrow" />
         </router-link>
+        <div v-if="historyHasMore" class="me-load-more">
+          <button class="btn btn-ghost btn-sm" type="button" :disabled="historyLoadingMore" @click="loadMoreHistory">
+            {{ historyLoadingMore ? t('加载中…') : t('加载更多（已显示 {shown} / {total}）', { shown: history.length, total: historyTotal }) }}
+          </button>
+        </div>
       </div>
     </template>
 
@@ -245,14 +304,21 @@ async function logout() {
         <p>{{ t('在作品详情页点击心形按钮，把喜欢的电影、剧集与音乐收进来。') }}</p>
         <router-link to="/" class="btn btn-primary btn-sm"><Sparkles :size="15" /> {{ t('去发现作品') }}</router-link>
       </div>
-      <div v-else class="fav-grid">
-        <PosterCard
-          v-for="item in favorites"
-          :key="item.id"
-          :item="item"
-          :library-kind="topKind(item.kind)"
-          :aspect="topKind(item.kind) === 'music' ? 'square' : 'poster'"
-        />
+      <div v-else>
+        <div class="fav-grid">
+          <PosterCard
+            v-for="item in favorites"
+            :key="item.id"
+            :item="item"
+            :library-kind="topKind(item.kind)"
+            :aspect="topKind(item.kind) === 'music' ? 'square' : 'poster'"
+          />
+        </div>
+        <div v-if="favoritesHasMore" class="me-load-more">
+          <button class="btn btn-ghost btn-sm" type="button" :disabled="favoritesLoadingMore" @click="loadMoreFavorites">
+            {{ favoritesLoadingMore ? t('加载中…') : t('加载更多（已显示 {shown} / {total}）', { shown: favorites.length, total: favoritesTotal }) }}
+          </button>
+        </div>
       </div>
     </template>
 
@@ -557,6 +623,16 @@ async function logout() {
   letter-spacing: 0.06em;
   color: rgba(255, 255, 255, 0.92);
   text-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+.h-card__thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.me-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px;
 }
 .h-card__play {
   position: absolute;

@@ -17,7 +17,10 @@ const ui = useUiStore()
 const router = useRouter()
 
 const items = ref<Item[]>([])
+const total = ref(0)
+const page = ref(1)
 const loading = ref(true)
+const loadingMore = ref(false)
 const error = ref('')
 const index = ref(0)
 const videoEl = ref<HTMLVideoElement | null>(null)
@@ -37,6 +40,7 @@ let requestSeq = 0
 const current = computed<Item | null>(() => items.value[index.value] || null)
 const ambient = computed(() => gradientFor(current.value?.title || 'solune'))
 const hasLibrary = computed(() => !!libraryStore.byKind['short_video'])
+const hasMore = computed(() => items.value.length < total.value)
 
 function destroyMedia() {
   if (hls) {
@@ -99,17 +103,54 @@ async function load() {
     const lib = libraryStore.byKind['short_video']
     if (!lib) {
       items.value = []
+      total.value = 0
       loading.value = false
       return
     }
     const res = await api(`/libraries/${lib.id}/items`, { query: { sort: 'recent', page_size: 60 } })
     items.value = res.items || []
+    total.value = res.total ?? items.value.length
+    page.value = 1
     loading.value = false
+    try {
+      const fav = await api<{ items?: Item[] }>('/me/favorites', { query: { page_size: 100 } })
+      const favIds = new Set((fav.items || []).map((entry) => entry.id))
+      liked.value = new Set(items.value.filter((entry) => favIds.has(entry.id)).map((entry) => entry.id))
+    } catch {
+      /* favorites are optional for the first paint */
+    }
     await nextTick()
     await activate(0)
   } catch (e) {
     error.value = errorMessage(e)
     loading.value = false
+  }
+}
+
+async function loadMore(): Promise<boolean> {
+  const lib = libraryStore.byKind['short_video']
+  if (!lib || loadingMore.value || !hasMore.value) return false
+  loadingMore.value = true
+  try {
+    const nextPage = page.value + 1
+    const res = await api(`/libraries/${lib.id}/items`, {
+      query: { sort: 'recent', page: nextPage, page_size: 60 },
+    })
+    const existing = new Set(items.value.map((entry) => entry.id))
+    const incoming = (res.items || []).filter((entry: Item) => !existing.has(entry.id))
+    items.value = [...items.value, ...incoming]
+    total.value = res.total ?? items.value.length
+    page.value = nextPage
+    if (!incoming.length) {
+      total.value = items.value.length
+      return false
+    }
+    return true
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+    return false
+  } finally {
+    loadingMore.value = false
   }
 }
 
@@ -140,15 +181,32 @@ watch(muted, (value) => {
   if (videoEl.value) videoEl.value.muted = value
 })
 
-function next() {
-  if (index.value + 1 < items.value.length) void activate(index.value + 1)
+async function next() {
+  if (index.value + 1 < items.value.length) {
+    await activate(index.value + 1)
+    return
+  }
+  if (hasMore.value) {
+    const added = await loadMore()
+    if (added && index.value + 1 < items.value.length) await activate(index.value + 1)
+  }
 }
 function prev() {
   if (index.value > 0) void activate(index.value - 1)
 }
-function onEnded() {
-  if (index.value + 1 < items.value.length) void activate(index.value + 1)
-  else void activate(0)
+async function onEnded() {
+  if (index.value + 1 < items.value.length) {
+    await activate(index.value + 1)
+    return
+  }
+  if (hasMore.value) {
+    const added = await loadMore()
+    if (added && index.value + 1 < items.value.length) {
+      await activate(index.value + 1)
+      return
+    }
+  }
+  await activate(0)
 }
 function togglePlay() {
   const el = videoEl.value
@@ -183,7 +241,7 @@ function onWheel(event: WheelEvent) {
   const now = Date.now()
   if (now - lastNav < 650) return
   lastNav = now
-  if (event.deltaY > 0) next()
+  if (event.deltaY > 0) void next()
   else prev()
 }
 
@@ -198,7 +256,7 @@ function onTouchEnd(event: TouchEvent) {
   const dx = touch.clientX - touchStartX
   const dy = touch.clientY - touchStartY
   if (Math.abs(dy) > 56 && Math.abs(dy) > Math.abs(dx)) {
-    if (dy < 0) next()
+    if (dy < 0) void next()
     else prev()
     return
   }
@@ -216,7 +274,7 @@ function onTouchEnd(event: TouchEvent) {
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'ArrowDown') {
     event.preventDefault()
-    next()
+    void next()
   } else if (event.key === 'ArrowUp') {
     event.preventDefault()
     prev()
@@ -314,7 +372,7 @@ function retry() {
 
       <div class="shorts-nav">
         <button type="button" :disabled="index === 0" :aria-label="t('上一条')" @click="prev"><ChevronUp :size="20" /></button>
-        <button type="button" :disabled="index >= items.length - 1" :aria-label="t('下一条')" @click="next"><ChevronDown :size="20" /></button>
+        <button type="button" :disabled="index >= items.length - 1 && !hasMore" :aria-label="t('下一条')" @click="next"><ChevronDown :size="20" /></button>
       </div>
       <p class="shorts-tip hide-m">{{ t('滚轮 / ↑↓ 切换 · 双击收藏 · M 静音') }}</p>
     </template>

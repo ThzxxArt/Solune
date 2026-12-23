@@ -111,7 +111,7 @@ async def _payload(
         "shared": bool(collection.share_token),
         "itemCount": len(items),
         "cover": next((item.poster or item.backdrop for item in items if item.poster or item.backdrop), None),
-        "items": [item_brief(item) for item in items[:120]],
+        "items": [item_brief(item) for item in items],
         "createdAt": collection.created_at.isoformat() if collection.created_at else None,
         "owner": {
             "id": collection.user_id,

@@ -23,8 +23,8 @@
     <img src="https://img.shields.io/badge/PRs-Welcome-f08a4b?style=for-the-badge" alt="PRs welcome" />
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Tests-118%20backend%20%C2%B7%20501%20frontend%20%C2%B7%2055%20E2E-f6b64b?style=for-the-badge" alt="Tests: 118 backend, 501 frontend, 55 E2E" />
-    <img src="https://img.shields.io/badge/Coverage-Backend%2087.4%25%20%C2%B7%20Web%2098.6%25%20%C2%B7%20Admin%2099.3%25-3ecf8e?style=for-the-badge" alt="Coverage" />
+    <img src="https://img.shields.io/badge/Tests-121%20backend%20%C2%B7%20515%20frontend%20%C2%B7%2057%20E2E-f6b64b?style=for-the-badge" alt="Tests: 121 backend, 515 frontend, 57 E2E" />
+    <img src="https://img.shields.io/badge/Coverage-Backend%2087.3%25%20%C2%B7%20Web%2098.4%25%20%C2%B7%20Admin%2099.2%25-3ecf8e?style=for-the-badge" alt="Coverage" />
     <img src="https://img.shields.io/badge/E2E-Playwright%20%C2%B7%20Visual%20Baselines-2EAD33?style=for-the-badge&logo=playwright&logoColor=white" alt="Playwright E2E & visual baselines" />
   </p>
 
@@ -167,7 +167,7 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 - **片单 / 合集**：用户侧「我的片单」列表与详情页；任意详情页点击「加入片单」可勾选多个片单或当场新建；支持编辑片单名称 / 描述、从片单移除条目、删除片单；「播放全部」按片单顺序建立真实播放队列并自动续播下一项。
 - **一起看 Watch Party**：从播放器一键创建放映厅并生成邀请链接/房间号；好友通过链接加入后自动跟随房主播放、暂停与拖动进度；房间成员列表、连接状态与实时聊天；房主结束或离开即解散。
 - **跳过片头片尾**：播放器「跳过」菜单记录起点/终点并保存（按用户存储、剧集内各集继承），播放到区间自动出现「跳过片头 / 跳过片尾」按钮，可随时清除。
-- **设置页**：墨夜 / 宣纸白（浅色主题）一键切换并持久化到账号偏好，全站组件与插件面板的浅色令牌覆盖；界面语言、昵称、自动连播、TV 焦点模式等偏好跟随账号同步到新设备；修改密码（撤销其他设备令牌）、个人 API 密钥创建/复制/删除。
+- **设置页**：墨夜 / 宣纸白（浅色主题）一键切换并持久化到账号偏好，全站组件与插件面板的浅色令牌覆盖；界面语言、昵称、自动连播、TV 焦点模式、家长控制（不限制 / 6+ / 12+ / 16+ / 18+）等偏好跟随账号同步到新设备；修改密码（撤销其他设备令牌）、个人 API 密钥创建/复制/删除。
 - **新手引导与空状态**：首次登录自动展示 4 步交互式导览（搜索、媒体分类、片单与设置、账号偏好），可跳过 / 上一步 / 下一步 / 完成，完成状态保存到账号偏好；设置页可随时重新查看。
 - **播放器手势与 HUD**：触屏设备左半屏上下滑调亮度、右半屏上下滑调音量、横滑快进/快退、长按 2× 倍速；顶部 HUD 实时反馈百分比/秒数，播放器控制条与状态栏细节优化。
 - **内容管理页**：管理侧新增 `/admin/items`，支持按标题/原始标题检索、状态筛选、手动编辑标题/原始标题/年份/简介/类型/标签、字段锁（防止自动刮削覆盖）、重新刮削与跳转用户侧条目页。
@@ -183,10 +183,10 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 - **追更与通知渠道**：剧集「追更」（铃铛按钮与「我的追更」页），扫描发现新剧集时发布 `watchlist.new_episode` 事件；新增官方 `notify.bark`（iOS 推送）与 `notify.wecom`（企业微信群机器人）插件，`notify.webhook` 同样支持追更事件。
 - **片单分享与协作**：片单公开只读链接（token 可关闭 / 重置）、导出 / 导入 JSON、协作者（owner / editor 权限）、独立公开分享页 `/shared/collections/:token`。
 - **分享海报**：服务端用 Pillow 实时合成 1080×1440 海报（封面、模糊背景、标题、年份 / 类型、评分、标语与品牌），详情页弹窗预览并下载。
-- **多用户访问控制与家长分级**：受限媒体库（管理员 + 白名单用户可见）与条目年龄分级（6 / 12 / 16 / 18），用户可设置 `parentalMaxAge`；在媒体库、详情、搜索、首页、历史、收藏、播放、一起看、投屏与片单中统一生效；管理侧可配置。
-- **DLNA 投屏**：SSDP 发现局域网 MediaRenderer、解析 AVTransport 控制地址并发送 SetAVTransportURI / Play / Pause / Stop；播放器「投屏」面板列出设备并一键投屏。
+- **多用户访问控制与家长分级**：受限媒体库（管理员 + 白名单用户可见，管理后台从用户列表直接勾选白名单，用户表可一键复制用户 ID）与条目年龄分级（6 / 12 / 16 / 18）；用户侧「设置 → 家长控制」可直接选择 `parentalMaxAge`；在媒体库、详情、搜索、首页、历史、收藏、播放、一起看、投屏与片单中统一生效。
+- **DLNA 投屏**：SSDP 发现局域网 MediaRenderer、解析 AVTransport 控制地址并发送 SetAVTransportURI / Play / Pause / Stop；播放器「投屏」面板列出设备并一键投屏，投屏后可暂停、继续与停止投屏（同时暂停本地播放避免双声）。
 - **TV 焦点模式**：设置页开关或 `?tv=1` 启用，方向键在可聚焦元素间空间导航、焦点高亮与更大字号；支持标准电视 / HID 遥控器按键映射（确认、返回 / `GoBack` / `BrowserBack`、`MediaPlayPause`、`MediaPlay` / `MediaPause` / `MediaStop`、上一首 / 下一首），播放器与音乐播放器均可响应媒体键。
-- **原生壳**：官方 Tauri 2 桌面壳（`desktop/tauri`）与 Capacitor 6 移动壳（`mobile/capacitor`）脚手架，指向自托管 Solune 服务。
+- **原生壳**：官方 Tauri 2 桌面壳（`desktop/tauri`）与 Capacitor 6 移动壳（`mobile/capacitor`）提供服务器地址配置页（本地保存、校验 `http(s)`、支持 `?url=` / `?setup=1`），连接自托管 Solune 服务。
 - **内容源扩展**：新增 `metadata.bangumi`（Bangumi v0 API，搜索 / 条目 / 分集，默认关闭）与 `danmaku.dandanplay`、`subtitle.opensubtitles`、`subtitle.assrt`、`ai.openai` 等 7 个官方插件。
 
 ### 🌐 M4 剩余项收尾（本次增量）
@@ -402,16 +402,16 @@ export default {
 
 ```
 Solune/
-├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 118 项 pytest 测试）
+├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 121 项 pytest 测试）
 ├── packages/sdk-python/        # solune-plugin-sdk：插件唯一稳定契约（清单、Plugin、PluginContext、Metadata/Storage 类型、扩展点常量）
 ├── plugins/                    # 21 个官方插件（声明式 TOML 包 + Python 包 + 一个远程 ESM 界面插件）
 ├── frontend/
 │   ├── tokens/tokens.css       # 「日月拾光」设计令牌（用户侧与管理侧共用，含宣纸白浅色覆盖）
 │   ├── web/                    # 用户侧 SPA（Vue 3 + Pinia + Vue Query + Artplayer + hls.js）+ Vitest 测试
 │   └── admin/                  # 管理侧 SPA（Vue 3 + Naive UI）+ Vitest 测试
-├── e2e/                        # Playwright E2E、视觉回归基线与文档截图生成（独立 npm 工程，55 项测试）
-├── desktop/tauri/              # Tauri 2 桌面壳脚手架（加载自托管 Solune Web）
-├── mobile/capacitor/           # Capacitor 6 移动壳脚手架（Android / iOS）
+├── e2e/                        # Playwright E2E、视觉回归基线与文档截图生成（独立 npm 工程，57 项测试）
+├── desktop/tauri/              # Tauri 2 桌面壳（服务器地址配置 + 加载自托管 Solune Web）
+├── mobile/capacitor/           # Capacitor 6 移动壳（Android / iOS）
 ├── assets/branding/            # 品牌资产：SVG 横幅、主标、横版 Logo、favicon 与 PNG 图标
 ├── deploy/                     # Dockerfile、compose.yaml、Caddyfile、nginx.conf
 ├── docs/                       # 设计方案、插件开发指南、部署指南、API 参考、界面截图
@@ -431,7 +431,7 @@ Solune/
 | 工具链 | uv workspace、pnpm workspace、ruff、vue-tsc、pytest + pytest-cov（thread + greenlet）、Vitest + @vue/test-utils + jsdom、Playwright（E2E + 视觉基线）、GitHub Actions、Docker 多阶段构建 |
 | 部署 | Docker 多阶段构建、docker compose、Caddy / Nginx 示例、子路径 `SOLUNE_BASE_PATH`、Tauri / Capacitor 壳 |
 
-**代码规模速览**（v0.1.0 · M2 + M3 + M4 收尾）：后端、插件 SDK 与 21 个官方插件合计约 2.9 万行 Python；用户侧约 2.0 万行、管理侧约 0.58 万行 Vue/TS；测试侧包含 118 项后端 pytest（14 个测试文件）、501 项前端 Vitest（357 + 144，62 个测试文件）与 55 项 Playwright E2E / 视觉 / 质量 / 验收测试（42 张视觉基线截图 + 43 张文档截图），以及 455 项真实服务器全量系统检查（106/106 OpenAPI 操作、RBAC、并发负载、备份恢复、Granian 运行时）。
+**代码规模速览**（v0.1.0 · M2 + M3 + M4 收尾）：后端、插件 SDK 与 21 个官方插件合计约 2.9 万行 Python；用户侧约 2.0 万行、管理侧约 0.6 万行 Vue/TS；测试侧包含 121 项后端 pytest（13 个测试文件）、515 项前端 Vitest（367 + 148，62 个测试文件）与 57 项 Playwright E2E / 视觉 / 质量 / 验收测试（42 张视觉基线截图 + 43 张文档截图），以及 456 项真实服务器全量系统检查（106/106 OpenAPI 操作、RBAC、并发负载、备份恢复、Granian 运行时）。
 
 ---
 
@@ -441,11 +441,11 @@ Solune/
 
 | 层级 | 工具与位置 | 规模 | 覆盖率 / 视觉基线 |
 |---|---|---|---|
-| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 118 项 / 14 个测试文件 | **87.4%**（语句 + 分支，`--cov-fail-under=85`） |
-| 用户侧 Web | Vitest + @vue/test-utils + jsdom · `frontend/web/tests/` | 357 项 / 44 个文件 | 语句 98.6% · 分支 93.2% · 函数 98.2%（阈值 85%） |
-| 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 144 项 / 18 个文件 | 语句 99.3% · 分支 93.6% · 函数 90.5%（阈值 85%） |
-| E2E 与视觉回归 | Playwright · `e2e/` | 55 项（用户侧 9、管理侧 7、移动端 2、一起看 1、视觉 25、全页面质量巡检 6、子路径真实部署 1、全链路验收 4） | **42 张** `toHaveScreenshot` 基线（桌面 + 平板 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页） |
-| 真实服务器全量系统测试 | `scripts/system_test.py` | 455 项检查 / 106 个 OpenAPI 操作 | **106/106** 操作覆盖、36 个管理操作 RBAC 回放 122 次、20 并发 140 请求、真实 WebSocket / 插件链路、备份恢复与 Granian 运行时验证 | 后端 CI Job 执行 |
+| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 121 项 / 13 个测试文件 | **87.3%**（语句 + 分支，`--cov-fail-under=85`） |
+| 用户侧 Web | Vitest + @vue/test-utils + jsdom · `frontend/web/tests/` | 367 项 / 44 个文件 | 语句 98.4% · 分支 91.8% · 函数 98.3%（阈值 85%） |
+| 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 148 项 / 18 个文件 | 语句 99.2% · 分支 92.9% · 函数 90.8%（阈值 85%） |
+| E2E 与视觉回归 | Playwright · `e2e/` | 57 项（用户侧 9、管理侧 7、移动端 2、一起看 1、视觉 25、全页面质量巡检 6、子路径真实部署 1、全链路验收 6） | **42 张** `toHaveScreenshot` 基线（桌面 + 平板 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页） |
+| 真实服务器全量系统测试 | `scripts/system_test.py` | 456 项检查 / 106 个 OpenAPI 操作 | **106/106** 操作覆盖、36 个管理操作 RBAC 回放 122 次、20 并发 140 请求、真实 WebSocket / 插件链路、备份恢复与 Granian 运行时验证 | 后端 CI Job 执行 |
 | CI | GitHub Actions · `.github/workflows/ci.yml` | 4 个 Job | 后端 lint / format / 覆盖率 / 系统测试、前端 typecheck / 单测覆盖率 / 构建、Playwright E2E + 视觉基线、Docker 镜像构建 |
 
 - 后端测试真实运行 ffmpeg / ffprobe 合成媒体（非 mock），并新增独立回归测试文件 `test_acceptance_fixes.py`：覆盖认证与权限、扫描 / 移动追踪 / 刮削（TMDB / 豆瓣 / NFO 假 HTTP）、待确认队列、播放决策与 HLS、字幕转换与内封提取、ASS 原始字幕、搜索（FTS5 / PostgreSQL 方言 / 拼音 / 繁简）、片单（含分享 / 协作 / 导入导出）、一起看 WebSocket、跳过标记 / 社区建议 / 自动探测算法、硬件编码探测（VA-API 参数与回退）、转码并发槽位与负载统计、海报四模板、远程存储插件（WebDAV / SMB / 云盘假客户端与完整远程扫描/播放链路）、插件运行时权限网关（含配置 URL 白名单）、SPA 托管与 `base_path` 子路径、CLI（含 Granian 运行时分派）、弹幕聚合、在线字幕搜索与翻译、AI 自然语言搜索、插件市场（签名 / 镜像 / 安装更新卸载 / 安全解压）、进程外插件 JSON-RPC 与 OS 沙箱规格、DLNA 投屏、家长分级（含媒体文件 / 海报 / 跳过标记 / 计数）。
@@ -454,7 +454,7 @@ Solune/
 - E2E 使用 `e2e/scripts/start-server.mjs` 启动真实 `solune serve`（独立临时数据目录 + 已构建的两个前端），`e2e/scripts/seed.mjs` 仅通过公开 HTTP API 生成 7 个媒体库、观看进度、收藏、片单、跳过标记、第二个用户与插件配置；`prefers-reduced-motion` + 固定时钟 + 动态区域遮罩保证视觉基线稳定。
 - **全页面质量巡检**（`e2e/tests/quality.spec.ts`）：中文与 English 双语言、桌面 / 平板 768×1024 / 移动端 390×844 三档视口，遍历用户侧 15 个页面与管理侧 10 个页面，并打开搜索面板、管理侧全部主要弹窗 / 配置抽屉与移动端播放器及弹幕菜单，检查运行时 `pageerror`、页面内容、横向溢出、交互控件可访问名称、图片 `alt` 与表单控件关联标签（已借此修复设置页开关、管理端搜索框、插件启停开关、播放器移动端按钮与全部管理侧弹窗表单缺失的可访问名称，以及后台任务页 6px 溢出）。
 - **真实子路径部署 × E2E**（`e2e/tests/basepath.spec.ts`）：启动 `SOLUNE_BASE_PATH=/solune` 真实服务器，验证重定向、HTML `<base>` / 运行时配置注入、PWA manifest、Cookie Path、深链接/资产加载、管理后台全部返回用户侧链接与条目链接、登录页返回链接与 WebSocket 全链路。
-- **全链路验收 × E2E**（`e2e/tests/web-acceptance.spec.ts`）：新用户首次引导 / 重看引导与账号偏好跨设备同步（用户侧 + 管理侧语言 / 主题 / TV 模式）、片单编辑 / 队列播放 / 导出文件下载 / 文件导入 / 海报模板切换、播放器画质档位与 TV 遥控器媒体键、管理后台媒体库 / 存储 / 用户 / 插件配置真实创建编辑删除。
+- **全链路验收 × E2E**（`e2e/tests/web-acceptance.spec.ts`）：新用户首次引导 / 重看引导与账号偏好跨设备同步（用户侧 + 管理侧语言 / 主题 / TV 模式）、家长控制分级设置与超龄内容过滤、片单编辑 / 队列播放 / 导出文件下载 / 文件导入 / 海报模板切换、曲目与照片独立详情、播放器画质档位与 TV 遥控器媒体键、投屏暂停 / 继续 / 停止控制、管理后台媒体库（含受限库用户多选）/ 存储 / 用户 / 插件配置真实创建编辑删除。
 - **真实服务器全量系统测试**（`scripts/system_test.py`）：与 OpenAPI 自动对账实现 106/106 操作实测覆盖；完整管理操作匿名 401 / 普通用户 403 权限矩阵回放；受限媒体库、家长分级（含媒体流 / 海报 / 跳过标记 / 弹幕 / 字幕 / 一起看 / 片单与计数）、API Key、刷新令牌轮换、路径穿越；真实 WebSocket 一起看房间控制 / 聊天 / 权限；基于本地假 HTTP 服务的真实插件运行时链路（WebDAV 远程扫描与播放、Bangumi / TMDB / 豆瓣刮削与待确认、OpenAI 搜索与字幕翻译、弹弹play 弹幕、OpenSubtitles 下载、Webhook 追更通知、签名市场安装 / 更新 / 卸载 + 进程外插件）；在线备份恢复与重启；Granian 运行时实例验证。
 - 视觉回归基线位于 `e2e/tests/visual.spec.ts-snapshots/`；文档截图 `docs/screenshots/` 由 `e2e/tests/docs.screenshots.spec.ts` 真实运行生成。完整多维测试报告见 [`docs/测试报告.md`](docs/测试报告.md)。
 
@@ -516,7 +516,7 @@ cd e2e && npm run test:update
 - [x] M3 · AI 插件：`ai.openai`（OpenAI 兼容）自然语言搜索 + 字幕翻译；未配置时回退本地启发式
 - [x] M3 · 多用户访问控制与家长分级：受限媒体库 + 白名单、条目年龄分级与 `parentalMaxAge`，全链路过滤
 - [x] M3 · DLNA 投屏：SSDP 发现、AVTransport SOAP 控制、播放器投屏面板
-- [x] M3 · 原生壳：Tauri 2 桌面壳（`desktop/tauri`）与 Capacitor 6 移动壳（`mobile/capacitor`）脚手架
+- [x] M3 · 原生壳：Tauri 2 桌面壳（`desktop/tauri`）与 Capacitor 6 移动壳（`mobile/capacitor`）提供服务器地址配置页
 - [x] M4 · 远程存储插件：WebDAV / SMB / 阿里云盘 / 115 / 夸克（`storage.backend` 扩展点、按需缓存、管理侧「存储」页与媒体库存储选择）
 - [x] M4 · PostgreSQL 全文检索方言适配：`tsvector` + GIN + `to_tsquery` 与拼音前缀索引（方言 DDL / 查询与 SearchService 分支测试）
 - [x] M4 · English i18n：用户侧与管理侧完整英文词典、界面语言切换与持久化、日期与 Naive UI locale 同步
@@ -527,10 +527,11 @@ cd e2e && npm run test:update
 - [x] M4 · TMDB / 豆瓣更多字段：演职员头像、Logo、季海报、keywords / networks / companies / languages、tagline / homepage / 预算票房、年龄分级映射、IMDb / 语言 / 集数 / 季数 / 投票数
 - [x] M4 · 子路径部署：`SOLUNE_BASE_PATH` 贯通后端中间件、Cookie、HTML `<base>` 注入、manifest、Service Worker、Vite 相对资源、前端 Router / API / 分享 / 隐藏链接
 - [x] M4 · 进程外插件 OS 沙箱：bubblewrap 命名空间 / 只读挂载 / 网络权限隔离 + POSIX rlimits / `no_new_privs` 回退与可配置资源限额
-- [x] 工程化：Dockerfile/compose、反向代理示例、CI（后端 lint/format/覆盖率/全量系统测试 + 前端 typecheck/单测覆盖率/构建 + Playwright E2E/视觉基线 + Docker 构建）、118 项后端测试、501 项前端 Vitest、55 项 Playwright 测试与 42 张视觉基线、455 项真实服务器系统检查、品牌资产、演示媒体生成器
+- [x] 工程化：Dockerfile/compose、反向代理示例、CI（后端 lint/format/覆盖率/全量系统测试 + 前端 typecheck/单测覆盖率/构建 + Playwright E2E/视觉基线 + Docker 构建）、121 项后端测试、515 项前端 Vitest、57 项 Playwright 测试与 42 张视觉基线、456 项真实服务器系统检查、品牌资产、演示媒体生成器
 - [x] M4+ · 交互式新手引导：首次登录 4 步导览、可跳过 / 重看、完成状态同步到账号
 - [x] M4+ · TV 标准遥控器键值映射：返回 / 确认 / 媒体播放暂停 / 上一首 / 下一首，播放器与音乐播放器响应媒体键
 - [x] M4+ · Granian 运行时：`--server granian` / `SOLUNE_SERVER=granian`，CI 全量系统测试真实启动验证
+- [x] M4+ · 全链路完整性补全：用户侧家长控制设置、受限媒体库白名单多选与用户 ID 复制、投屏暂停 / 继续 / 停止、全局裸路由 Toast、曲目 / 照片独立详情、音乐历史跳转专辑、全页面分页加载、后台会话停止与动态任务类型筛选、原生壳服务器地址配置页
 - [x] 文档：设计方案（M2/M3 附录 + M4 附录 C + 验收修复记录）、插件开发指南、部署指南、API 参考、43 张真实截图
 
 ### 🚧 仍未完成 / 环境待复测（如实记录）
@@ -538,6 +539,7 @@ cd e2e && npm run test:update
 - [ ] **实体遥控器硬件验证**：标准键盘 / HID 遥控器键值映射已实现并通过单测、E2E 与 `lib/tv` 测试，但尚未在实体电视 / 红外 / 蓝牙遥控器硬件上实测；品牌专有配对由操作系统或电视盒子完成
 - [ ] **真实环境复测**：PostgreSQL 端到端、VAAPI / QSV / NVENC 硬件编码实测、bubblewrap 在目标 Linux 主机的命名空间边界在当前开发环境缺少真实服务或硬件，已通过方言/参数/命令构造单测、CI runner bwrap 路径与自动回退覆盖，部署前建议在目标环境复测
 - [ ] 官方云盘 / SMB / TMDB / 豆瓣 / 在线字幕 / AI 等依赖第三方接口与部署者凭据的真实互联网服务：已通过本地假 HTTP 服务的真实插件运行时链路 + 协议级单测覆盖，部署前请用自有凭据复测；DLNA 投屏仅通过协议解析 / SOAP 构造单测与播放器面板 E2E 覆盖，未连接真实局域网设备
+- [ ] **原生安装包构建**：Tauri / Capacitor 壳的服务器地址配置页与资源已纳入自动化测试，但当前环境没有 Rust / Android SDK / Xcode 原生工具链，未产出 Windows / macOS / Linux 安装包或 APK / IPA，发布前需在对应平台构建与签名
 
 > 路线图会根据反馈调整；欢迎在 Issues / Discussions 里投票与提需求。
 

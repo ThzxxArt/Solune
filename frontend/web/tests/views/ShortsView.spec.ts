@@ -186,6 +186,43 @@ describe('ShortsView', () => {
     expect(push).toHaveBeenCalledWith('/item/s1')
   })
 
+  it('hydrates favorite state and loads the next page when advancing past the end', async () => {
+    const extra: Item = { id: 's3', kind: 'short_video', title: '短视频三', extra: { author: '作者C' } }
+    let itemCalls = 0
+    const { wrapper } = await mountView(async (path: string, options?: any) => {
+      if (path === '/libraries') return { items: [shortLib], kinds: [shortKind] }
+      if (path === '/libraries/sv/items') {
+        itemCalls += 1
+        if (itemCalls === 1) return { items: shorts, total: 3 }
+        expect(options.query).toEqual({ sort: 'recent', page: 2, page_size: 60 })
+        return { items: [extra], total: 3 }
+      }
+      if (path === '/me/favorites') return { items: [{ ...shorts[0], favorite: true }] }
+      if (path === '/playback/decide') return decision(options?.body?.itemId)
+      return {}
+    })
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('.shorts-index').text()).toBe('1 / 2')
+    expect(wrapper.findAll('.rail-btn')[0].classes()).toContain('on')
+    expect(wrapper.findAll('.rail-btn')[0].attributes('aria-label')).toBe('取消收藏')
+
+    await wrapper.get('[aria-label="下一条"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('.shorts-index').text()).toBe('2 / 2')
+
+    await wrapper.get('[aria-label="下一条"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+    await flushPromises()
+    expect(itemCalls).toBe(2)
+    expect(mockedApi).toHaveBeenCalledWith('/libraries/sv/items', {
+      query: { sort: 'recent', page: 2, page_size: 60 },
+    })
+    expect(wrapper.find('.shorts-index').text()).toBe('3 / 3')
+  })
+
   it('falls back for missing author/overview and defaults progress styles', async () => {
     const single: Item = { id: 'only', kind: 'short_video', title: '唯一', extra: {} }
     const { wrapper } = await mountView(

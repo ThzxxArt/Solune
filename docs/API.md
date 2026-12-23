@@ -42,7 +42,7 @@
 | POST | `/auth/refresh` | 刷新令牌 | 轮换刷新令牌并返回新令牌对 |
 | POST | `/auth/logout` | 任意 | 撤销刷新令牌并清除 Cookie |
 | GET | `/auth/me` | 登录 | `{ user, permissions: { isAdmin }, server }` |
-| PATCH | `/auth/me` | 登录 | 修改 `displayName`、合并 `preferences`（如 `theme: "dark" \| "light"`、`autoplayNext: true \| false`） |
+| PATCH | `/auth/me` | 登录 | 修改 `displayName`、合并 `preferences`（如 `theme: "dark" \| "light"`、`autoplayNext`、`tvMode`、`language: "zh-CN" \| "en"`、`parentalMaxAge: 0 \| 6 \| 12 \| 16 \| 18`） |
 | POST | `/auth/me/password` | 登录 | `{ currentPassword, newPassword }` → 撤销旧会话并返回新令牌 |
 | GET / POST | `/auth/me/api-keys` | 登录 | 列出 / 创建个人 API Key（密钥仅创建时返回一次） |
 | DELETE | `/auth/me/api-keys/{id}` | 登录 | 删除 API Key |
@@ -55,7 +55,7 @@
 | GET | `/libraries/{id}` | 媒体库详情 + 筛选项 `filters: { genres, yearMin, yearMax }` |
 | GET | `/libraries/{id}/items` | 列表：`sort=recent\|title\|rating\|year\|updated`、`genre`、`year_from`、`year_to`、`q`、`page`、`page_size`（≤100） |
 | GET | `/items/{id}` | 条目详情（包含 `files`、`cast`、`children`、`progress`、`favorite`、`series`/`season` 上下文） |
-| GET | `/items/{id}/children` | 子项分页（相册图片、长剧集列表） |
+| GET | `/items/{id}/children` | 子项分页（`page` / `page_size` / 可选 `offset` 覆盖偏移；相册图片、长剧集列表等；返回 `items,total,page,pageSize,offset`） |
 | GET | `/items/{id}/similar` | 相似推荐；由 `recommend.similar` 扩展点打分 |
 | POST / DELETE | `/items/{id}/favorite` | 收藏 / 取消收藏 |
 | GET | `/me/home` | 首页聚合：`{ hero, continueWatching, recentlyAdded, libraries, favorites }` |
@@ -75,7 +75,7 @@
 |---|---|---|
 | GET | `/me/collections?itemId=` | 我的片单列表（含条目摘要、封面、`itemCount`；传 `itemId` 时每个片单带 `contains` 布尔值） |
 | POST | `/me/collections` | 新建片单 `{ name, description?, isPublic? }` → `{ collection }` |
-| GET | `/me/collections/{id}` | 片单详情（只能访问自己的片单） |
+| GET | `/me/collections/{id}` | 片单详情（返回全部可见条目，导出/分享页同样不再截断） |
 | PATCH | `/me/collections/{id}` | 修改 `name` / `description` / `isPublic` |
 | DELETE | `/me/collections/{id}` | 删除片单（不会删除作品本身） |
 | POST | `/me/collections/{id}/items` | 加入条目 `{ itemId }`（重复加入幂等，按位置排序） |
@@ -275,7 +275,7 @@ WebSocket 消息（JSON 文本帧）：
 | GET / POST | `/admin/storages` | 存储后端实例与可用插件（内置 `local`、`storage.webdav`、`storage.smb`、`storage.cloud`） / 新建 `{ pluginId, name, config, enabled? }` |
 | PATCH / DELETE | `/admin/storages/{id}` | 修改名称/配置/启停 / 删除（内置 local 与仍被媒体库路径引用的存储受保护） |
 | GET | `/posters/templates` | 分享海报模板列表（`classic` / `cinema` / `minimal` / `aurora`） |
-| GET | `/admin/review` | 待确认队列：条目 + 文件 + 候选（含外部海报 URL） |
+| GET | `/admin/review` | 待确认队列：条目 + 文件 + 候选（含外部海报 URL）；查询参数 `limit` / `offset` |
 | POST | `/admin/items/{id}/match` | `{ candidateId }` → 手动应用候选（`force=True`） |
 | POST | `/admin/items/{id}/ignore` | 忽略待确认（条目按文件名信息就绪） |
 | POST | `/admin/items/{id}/enrich` | 强制重新搜索并应用最佳候选 |
@@ -287,7 +287,7 @@ WebSocket 消息（JSON 文本帧）：
 | POST | `/admin/plugins/reload` | 重新扫描插件源（新落盘插件默认停用） |
 | POST | `/admin/plugins/{id}/enable\|disable\|restart` | 热启停 / 重启，返回最新插件条目 |
 | PUT | `/admin/plugins/{id}/config` | 保存配置并热重启插件：`{ config: {…} }` |
-| GET | `/admin/jobs` | 任务列表：`status`、`type`、分页 |
+| GET | `/admin/jobs` | 任务列表：`status`、`type`、分页；响应含 `items,total,page,pageSize,types`（已注册任务类型用于筛选） |
 | GET | `/admin/jobs/{id}` | 单个任务 |
 | POST | `/admin/jobs/{id}/cancel` / `retry` | 取消 / 重新排队（`failed`、`cancelled` 可重试） |
 | GET | `/admin/system` | 版本、Python、ffmpeg 可用性、硬件编码器 `hardware`、转码队列与每会话负载 `transcode`、插件进程沙箱 `pluginSandbox`、数据目录、缓存大小、扩展点列表、任务类型 |

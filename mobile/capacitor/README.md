@@ -1,6 +1,6 @@
 # Solune 移动壳（Capacitor）
 
-官方 Capacitor 移动壳脚手架：用原生 Android / iOS WebView 承载你自托管的 Solune 用户侧 Web，复用 PWA、离线外壳与播放器能力。
+官方 Capacitor 移动壳：用原生 Android / iOS WebView 承载你自托管的 Solune 用户侧 Web，复用 PWA、离线外壳与播放器能力。
 
 ## 目录
 
@@ -23,7 +23,7 @@ npm run sync
 npm run open:android     # 在 Android Studio 中运行
 ```
 
-修改 `capacitor.config.ts` 的 `server.url` 或 `www/index.html` 的 `SOLUNE_URL` 指向你的服务端地址（真机请使用局域网 IP 或 HTTPS 域名）。
+修改 `capacitor.config.ts` 的 `server.url`（或设置环境变量 `SOLUNE_MOBILE_URL` 后重新 `npx cap sync`）指向你的服务端地址（真机请使用局域网 IP 或 HTTPS 域名）。如果移除 `server.url` 让 WebView 加载内置 `www/`，会显示服务器地址配置页并持久化到 WebView `localStorage`（`solune.serverUrl`），也可以带 `?url=` / `?setup=1` 参数。
 
 ## 说明
 

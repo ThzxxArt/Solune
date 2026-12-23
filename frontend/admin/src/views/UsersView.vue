@@ -13,7 +13,7 @@ import {
   NTag,
   type DataTableColumns,
 } from 'naive-ui'
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { Copy, Plus, RefreshCw } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
 import { localizedDate, t } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/auth'
@@ -109,6 +109,15 @@ async function remove(user: any) {
   }
 }
 
+async function copyUserId(id: string) {
+  try {
+    await navigator.clipboard.writeText(id)
+    message.success(t('已复制用户 ID'))
+  } catch {
+    message.warning(t('复制失败，请手动复制用户 ID'))
+  }
+}
+
 const columns = computed<DataTableColumns<any>>(() => [
   {
     title: t('用户'),
@@ -124,6 +133,26 @@ const columns = computed<DataTableColumns<any>>(() => [
           (row.displayName || row.username).slice(0, 1),
         ),
         h('div', [h('strong', row.displayName || row.username), h('div', { style: 'font-size:12px;color:rgba(244,245,248,.45)' }, `@${row.username}`)]),
+      ]),
+  },
+  {
+    title: t('用户 ID'),
+    key: 'id',
+    width: 140,
+    render: (row) =>
+      h('div', { style: 'display:flex;align-items:center;gap:4px' }, [
+        h('code', { title: row.id, style: 'font-size:11px' }, `${String(row.id || '').slice(0, 8)}…`),
+        h(
+          NButton,
+          {
+            size: 'tiny',
+            quaternary: true,
+            'aria-label': t('复制用户 ID'),
+            title: t('复制用户 ID'),
+            onClick: () => copyUserId(row.id),
+          },
+          { icon: () => h(Copy, { size: 12 }) },
+        ),
       ]),
   },
   {

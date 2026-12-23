@@ -115,6 +115,22 @@ describe('JobsView.vue', () => {
     })
   })
 
+  it('populates the type filter from backend job types', async () => {
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === '/admin/jobs') return { items: jobs, total: 6, types: ['scan.library', 'plugin.sync'] }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    const selects = wrapper.findAll('.filters select')
+    expect(selects[1].text()).toContain('plugin.sync')
+    await selects[1].setValue('plugin.sync')
+    await flushPromises()
+    expect(mockApi).toHaveBeenLastCalledWith('/admin/jobs', {
+      query: { status: undefined, type: 'plugin.sync', page: 1, page_size: 20 },
+    })
+  })
+
   it('shows 1/1 pagination when there are no jobs', async () => {
     mockApi.mockResolvedValue({ items: [], total: 0 })
     const wrapper = mountView()

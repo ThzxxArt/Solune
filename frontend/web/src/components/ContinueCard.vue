@@ -25,6 +25,10 @@ const remaining = computed(() => {
 const percent = computed(() => Math.round((props.entry.progress.percent || 0) * 100))
 
 function play() {
+  if (topKind(props.entry.item.kind) === 'music' || props.entry.item.kind.endsWith('.track')) {
+    router.push(`/item/${props.entry.series?.id || props.entry.item.id}`)
+    return
+  }
   router.push(`/play/${props.entry.item.id}`)
 }
 </script>

@@ -3,9 +3,11 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 vi.mock('naive-ui', () => import('./helpers/naive-mock'))
 vi.mock('@/lib/api', () => import('./helpers/api-mock'))
+vi.mock('@/ui', () => import('./helpers/ui-mock'))
 vi.mock('vue-router', () => import('./helpers/router-mock'))
 
 import { api } from '@/lib/api'
+import { message } from '@/ui'
 import { push, resetRouterMock } from './helpers/router-mock'
 import DashboardView from '@/views/DashboardView.vue'
 
@@ -74,6 +76,8 @@ describe('DashboardView.vue', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T12:00:00Z'))
     mockApi.mockReset()
+    vi.mocked(message.success).mockClear()
+    vi.mocked(message.error).mockClear()
     resetRouterMock()
     push.mockReset()
     push.mockResolvedValue(undefined)
@@ -145,6 +149,33 @@ describe('DashboardView.vue', () => {
       await quickButtons[index].trigger('click')
       expect(push).toHaveBeenLastCalledWith(path)
     }
+  })
+
+  it('stops an active playback session and handles failures', async () => {
+    let failStop = false
+    let overviewCalls = 0
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === '/playback/sessions/s1/stop') {
+        if (failStop) throw new Error('无法停止')
+        return {}
+      }
+      overviewCalls += 1
+      return fullOverview({ activeSessions: [fullOverview().activeSessions[0]] })
+    })
+    const wrapper = mountDashboard()
+    await flushPromises()
+    const stopBtn = wrapper.find('.session__stop')
+    expect(stopBtn.attributes('aria-label')).toContain('停止播放会话')
+    await stopBtn.trigger('click')
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledWith('/playback/sessions/s1/stop', { method: 'POST' })
+    expect(message.success).toHaveBeenCalledWith('已停止播放会话')
+    expect(overviewCalls).toBe(2)
+
+    failStop = true
+    await wrapper.find('.session__stop').trigger('click')
+    await flushPromises()
+    expect(message.error).toHaveBeenCalledWith('无法停止')
   })
 
   it('renders empty states and fallback labels', async () => {

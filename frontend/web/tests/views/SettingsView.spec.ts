@@ -45,6 +45,7 @@ const keys = [
 function defaultApi(overrides: Record<string, (options?: any) => any> = {}) {
   return async (path: string, options?: any) => {
     if (overrides[path]) return overrides[path](options)
+    if (path === '/libraries') return { items: [], kinds: [] }
     if (path === '/auth/me/api-keys' && !options?.method) return { items: keys }
     if (path === '/auth/me/api-keys' && options?.method === 'POST') return { key: 'sl_secret_value' }
     if (path.startsWith('/auth/me/api-keys/') && options?.method === 'DELETE') return {}
@@ -81,8 +82,8 @@ describe('SettingsView', () => {
     const { wrapper } = await mountView()
     expect(wrapper.find('.settings-head h1').text()).toContain('把拾光')
     expect(wrapper.find('.theme-option.active').text()).toContain('墨夜')
-    expect(wrapper.find('.set-note').text()).toContain('@papa')
-    expect(wrapper.find('.set-note').text()).toContain('管理员')
+    expect(wrapper.text()).toContain('@papa')
+    expect(wrapper.text()).toContain('管理员')
     // autoplay preference false
     expect(wrapper.find('.switch').classes()).not.toContain('on')
     expect(wrapper.find('.switch').attributes('aria-checked')).toBe('false')
@@ -134,7 +135,7 @@ describe('SettingsView', () => {
       role: 'user',
     })
     expect(wrapper.find('.switch').classes()).toContain('on')
-    expect(wrapper.find('.set-note').text()).toContain('成员')
+    expect(wrapper.text()).toContain('成员')
     expect(wrapper.find('.profile__none')).toBeTruthy()
   })
 
@@ -337,6 +338,36 @@ describe('SettingsView', () => {
     await keyForm.trigger('submit')
     await flushPromises()
     expect(toastSpy).toHaveBeenCalledWith('创建密钥失败', 'error')
+  })
+
+  it('saves the parental control rating and rolls back on failure', async () => {
+    const { wrapper, auth } = await mountView()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const updateSpy = vi.spyOn(auth, 'updateProfile').mockResolvedValue({ ...admin })
+    expect(wrapper.findAll('.parental-option')).toHaveLength(5)
+    expect(wrapper.findAll('.parental-option')[0].classes()).toContain('active')
+
+    await wrapper.findAll('.parental-option')[2].trigger('click')
+    await flushPromises()
+    expect(updateSpy).toHaveBeenCalledWith({ preferences: { parentalMaxAge: 12 } })
+    expect(wrapper.findAll('.parental-option')[2].classes()).toContain('active')
+    expect(toastSpy).toHaveBeenCalledWith('家长控制已设置为 12 岁', 'success', 1800)
+
+    await wrapper.findAll('.parental-option')[4].trigger('click')
+    await flushPromises()
+    expect(updateSpy).toHaveBeenCalledWith({ preferences: { parentalMaxAge: 18 } })
+
+    await wrapper.findAll('.parental-option')[0].trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('已关闭家长控制', 'success', 1800)
+    expect(wrapper.findAll('.parental-option')[0].classes()).toContain('active')
+
+    updateSpy.mockRejectedValueOnce(new Error('保存失败'))
+    await wrapper.findAll('.parental-option')[1].trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('保存失败', 'error')
+    expect(wrapper.findAll('.parental-option')[0].classes()).toContain('active')
   })
 
   it('restarts the onboarding tour from Settings', async () => {

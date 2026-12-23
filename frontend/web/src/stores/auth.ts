@@ -69,6 +69,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function updateProfile(payload: { displayName?: string; preferences?: Record<string, any> }) {
     const data = await api('/auth/me', { method: 'PATCH', body: payload })
     user.value = data.user
+    syncPreferences(data.user?.preferences)
     return data.user as User
   }
 

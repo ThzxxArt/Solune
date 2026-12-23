@@ -38,7 +38,9 @@ interface Entry {
 const entries = ref<Entry[]>([])
 const total = ref(0)
 const loading = ref(true)
+const loadingMore = ref(false)
 const busy = ref('')
+const hasMore = computed(() => entries.value.length < total.value)
 
 const editOpen = ref(false)
 const editId = ref('')
@@ -78,6 +80,23 @@ async function load() {
   }
 }
 onMounted(load)
+
+async function loadMore() {
+  if (loadingMore.value || !hasMore.value) return
+  loadingMore.value = true
+  try {
+    const res = await api('/admin/review', { query: { limit: 50, offset: entries.value.length } })
+    const existing = new Set(entries.value.map((entry) => entry.item.id))
+    const incoming = (res.items || []).filter((entry: Entry) => !existing.has(entry.item.id))
+    entries.value = [...entries.value, ...incoming]
+    total.value = res.total ?? entries.value.length
+    if (!incoming.length) total.value = entries.value.length
+  } catch (e) {
+    message.error(errorText(e))
+  } finally {
+    loadingMore.value = false
+  }
+}
 
 function providerLabel(provider: string): string {
   return ({ nfo: t('本地 NFO'), tmdb: 'TMDB', douban: t('豆瓣'), bangumi: 'Bangumi' } as any)[provider] || provider
@@ -190,8 +209,9 @@ function scoreTag(score: number): 'success' | 'warning' | 'error' {
       <p>{{ t('所有作品都已自动匹配完成。新的低置信度结果会出现在这里。') }}</p>
     </div>
 
-    <div v-else class="review-list">
-      <article v-for="entry in entries" :key="entry.item.id" class="review-card">
+    <template v-else>
+      <div class="review-list">
+        <article v-for="entry in entries" :key="entry.item.id" class="review-card">
         <header class="review-card__head">
           <div class="review-card__title">
             <h3>{{ entry.item.title }}</h3>
@@ -244,9 +264,13 @@ function scoreTag(score: number): 'success' | 'warning' | 'error' {
             </div>
           </div>
         </div>
-        <p v-else class="muted" style="font-size: 13px">{{ t('没有找到候选。可以「重新刮削」，或在插件中心配置 TMDB API Key / 启用豆瓣刮削后再试。') }}</p>
-      </article>
-    </div>
+          <p v-else class="muted" style="font-size: 13px">{{ t('没有找到候选。可以「重新刮削」，或在插件中心配置 TMDB API Key / 启用豆瓣刮削后再试。') }}</p>
+        </article>
+      </div>
+      <div v-if="hasMore" class="review-more">
+        <n-button secondary :loading="loadingMore" @click="loadMore">{{ t('加载更多（已显示 {shown} / {total}）', { shown: entries.length, total }) }}</n-button>
+      </div>
+    </template>
 
     <n-modal v-model:show="editOpen" preset="card" :title="t('手动编辑条目')" style="width: min(560px, 94vw)" :bordered="false">
       <n-form label-placement="top">
@@ -353,6 +377,11 @@ function scoreTag(score: number): 'success' | 'warning' | 'error' {
 .review-list {
   display: grid;
   gap: 16px;
+}
+.review-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
 }
 .review-card {
   padding: 18px 20px;

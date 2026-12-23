@@ -12,6 +12,7 @@ const page = ref(1)
 const pageSize = 20
 const status = ref<string | null>(null)
 const type = ref<string | null>(null)
+const jobTypes = ref<string[]>(['scan.library'])
 const loading = ref(true)
 let timer: number | undefined
 
@@ -25,7 +26,10 @@ const statusOptions = computed(() => [
 ])
 const typeOptions = computed(() => [
   { label: t('全部类型'), value: '' },
-  { label: t('扫描媒体库 scan.library'), value: 'scan.library' },
+  ...jobTypes.value.map((jobType) => ({
+    label: jobType === 'scan.library' ? t('扫描媒体库 scan.library') : jobType,
+    value: jobType,
+  })),
 ])
 
 async function load(silent = false) {
@@ -36,6 +40,7 @@ async function load(silent = false) {
     })
     items.value = res.items
     total.value = res.total
+    if (Array.isArray(res.types) && res.types.length) jobTypes.value = res.types
   } catch (e) {
     if (!silent) message.error(errorText(e))
   } finally {

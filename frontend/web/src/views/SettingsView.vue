@@ -9,6 +9,7 @@ import {
   Palette,
   PlayCircle,
   Save,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -20,9 +21,11 @@ import { locale, localizedDate, setLocale, t } from '@/lib/i18n'
 import { isTvMode, setTvMode } from '@/lib/tv'
 import type { ThemeName } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
+import { useLibraryStore } from '@/stores/library'
 import { useUiStore } from '@/stores/ui'
 
 const auth = useAuthStore()
+const libraryStore = useLibraryStore()
 const ui = useUiStore()
 
 const nameDraft = ref(auth.user?.displayName || '')
@@ -30,6 +33,16 @@ const savingName = ref(false)
 const autoplayNext = ref(auth.user?.preferences?.autoplayNext !== false)
 const tvMode = ref(isTvMode())
 const savingAutoplay = ref(false)
+const parentalMaxAge = ref(Math.max(0, Number(auth.user?.preferences?.parentalMaxAge || 0)))
+const savingParental = ref(false)
+
+const PARENTAL_OPTIONS = computed(() => [
+  { value: 0, label: t('不限制'), desc: t('显示全部内容') },
+  { value: 6, label: t('6 岁及以上'), desc: t('仅显示适合儿童的条目') },
+  { value: 12, label: t('12 岁及以上'), desc: t('过滤 16+ 与 18+ 内容') },
+  { value: 16, label: t('16 岁及以上'), desc: t('过滤 18+ 内容') },
+  { value: 18, label: t('18 岁及以上'), desc: t('仅过滤更高分级') },
+])
 
 const password = reactive({ current: '', next: '', confirm: '' })
 const savingPassword = ref(false)
@@ -81,6 +94,27 @@ async function toggleTvMode() {
   tvMode.value = !tvMode.value
   setTvMode(tvMode.value)
   await savePreferences({ tvMode: tvMode.value }, tvMode.value ? t('已开启 TV 焦点模式') : t('已关闭 TV 焦点模式'))
+}
+
+async function chooseParental(next: number) {
+  if (next === parentalMaxAge.value || savingParental.value) return
+  const previous = parentalMaxAge.value
+  parentalMaxAge.value = next
+  savingParental.value = true
+  try {
+    const ok = await savePreferences(
+      { parentalMaxAge: next },
+      next === 0 ? t('已关闭家长控制') : t('家长控制已设置为 {age} 岁', { age: next }),
+    )
+    if (!ok) {
+      parentalMaxAge.value = previous
+      return
+    }
+    libraryStore.reset()
+    void libraryStore.load().catch(() => undefined)
+  } finally {
+    savingParental.value = false
+  }
 }
 
 async function chooseLocale(next: 'zh-CN' | 'en') {
@@ -318,6 +352,34 @@ async function restartOnboarding() {
       </div>
     </section>
 
+    <!-- Parental controls -->
+    <section class="set-card glass">
+      <div class="set-card__head">
+        <span class="set-card__icon"><ShieldAlert :size="19" /></span>
+        <div>
+          <h2>{{ t('家长控制') }}</h2>
+          <p>{{ t('设置当前账号可浏览的最高年龄分级；超出的条目、播放流、一起看与片单内容会被隐藏。管理员账号不受限制。') }}</p>
+        </div>
+      </div>
+      <div class="parental-options" role="group" :aria-label="t('最高可浏览年龄分级')">
+        <button
+          v-for="option in PARENTAL_OPTIONS"
+          :key="option.value"
+          class="parental-option"
+          :class="{ active: parentalMaxAge === option.value }"
+          type="button"
+          :aria-pressed="parentalMaxAge === option.value"
+          :disabled="savingParental"
+          @click="chooseParental(option.value)"
+        >
+          <strong>{{ option.label }}</strong>
+          <small>{{ option.desc }}</small>
+          <Check v-if="parentalMaxAge === option.value" :size="14" :stroke-width="3" />
+        </button>
+      </div>
+      <p class="set-note">{{ t('分级由管理员在「内容管理」或「待确认」中为每个条目设置；不限制表示显示全部内容。') }}</p>
+    </section>
+
     <!-- Account -->
     <section class="set-card glass">
       <div class="set-card__head">
@@ -518,6 +580,49 @@ async function restartOnboarding() {
   position: absolute;
   top: 12px;
   right: 12px;
+  color: var(--sol-gold);
+}
+.parental-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.parental-option {
+  position: relative;
+  display: grid;
+  gap: 3px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--sol-border);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--sol-text);
+  text-align: left;
+  transition: border-color 0.2s, background 0.2s;
+}
+.parental-option strong {
+  font-size: 13.5px;
+}
+.parental-option small {
+  font-size: 11.5px;
+  color: var(--sol-text-3);
+  line-height: 1.5;
+}
+.parental-option:hover:not(:disabled) {
+  border-color: var(--sol-border-strong);
+}
+.parental-option.active {
+  border-color: rgba(246, 182, 75, 0.55);
+  background: rgba(246, 182, 75, 0.1);
+}
+.parental-option:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.parental-option svg {
+  position: absolute;
+  top: 11px;
+  right: 11px;
   color: var(--sol-gold);
 }
 .set-card__head h2 {

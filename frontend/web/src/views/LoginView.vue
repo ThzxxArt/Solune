@@ -91,7 +91,9 @@ async function submit() {
       ui.toast(t('登录成功'), 'success')
     }
     libraryStore.reset()
-    const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') ? route.query.redirect : '/'
+    const redirectQuery = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+    const redirect =
+      redirectQuery.startsWith('/') && !redirectQuery.startsWith('//') ? redirectQuery : '/'
     await router.push(redirect)
   } catch (e) {
     error.value = errorMessage(e)

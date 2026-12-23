@@ -101,25 +101,50 @@ export const NSelect = defineComponent({
   name: 'NSelect',
   inheritAttrs: false,
   props: {
-    value: { type: [String, Number, null], default: null },
+    value: { type: [String, Number, Array, null], default: null },
     options: { type: Array as () => { label: string; value: any }[], default: () => [] },
     disabled: Boolean,
+    multiple: Boolean,
+    filterable: Boolean,
     placeholder: String,
   },
   emits: ['update:value'],
   setup(props, { attrs, emit }) {
-    return () =>
-      h(
-        'select',
-        {
-          ...attrs,
-          value: props.value ?? '',
-          disabled: props.disabled || undefined,
-          class: ['n-select', attrs.class],
-          onChange: (event: Event) => emit('update:value', (event.target as HTMLSelectElement).value),
+    return () => {
+      const selectedValues = Array.isArray(props.value) ? props.value : []
+      const selectProps: Record<string, any> = {
+        ...attrs,
+        multiple: props.multiple || undefined,
+        disabled: props.disabled || undefined,
+        class: ['n-select', attrs.class],
+        onChange: (event: Event) => {
+          const target = event.target as HTMLSelectElement
+          if (props.multiple) {
+            emit(
+              'update:value',
+              Array.from(target.selectedOptions).map((option) => option.value),
+            )
+          } else {
+            emit('update:value', target.value)
+          }
         },
-        (props.options || []).map((option) => h('option', { value: option.value }, option.label)),
+      }
+      if (!Array.isArray(props.value)) selectProps.value = props.value ?? ''
+      return h(
+        'select',
+        selectProps,
+        (props.options || []).map((option) =>
+          h(
+            'option',
+            {
+              value: option.value,
+              selected: props.multiple ? selectedValues.includes(option.value) : undefined,
+            },
+            option.label,
+          ),
+        ),
       )
+    }
   },
 })
 

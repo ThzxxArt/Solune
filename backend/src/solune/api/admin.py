@@ -706,7 +706,11 @@ def _candidate_public(row: MetadataCandidate) -> dict[str, Any]:
 
 @router.get("/review")
 async def admin_review_queue(
-    ctx: CtxDep, db: DbDep, admin: AdminUser, limit: int = Query(default=50, ge=1, le=100)
+    ctx: CtxDep,
+    db: DbDep,
+    admin: AdminUser,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
     total = int(
         (
@@ -724,6 +728,7 @@ async def admin_review_queue(
                 .where(MediaItem.status == "needs_review", MediaItem.deleted_at.is_(None))
                 .order_by(MediaItem.updated_at.desc())
                 .limit(limit)
+                .offset(offset)
             )
         )
         .scalars()
@@ -1092,7 +1097,13 @@ async def admin_list_jobs(
     jobs, total = await ctx.jobs.list_jobs(
         status=status, type_name=type, limit=page_size, offset=(page - 1) * page_size
     )
-    return {"items": [job_public(job) for job in jobs], "total": total, "page": page, "pageSize": page_size}
+    return {
+        "items": [job_public(job) for job in jobs],
+        "total": total,
+        "page": page,
+        "pageSize": page_size,
+        "types": sorted({spec.type for spec in ctx.jobs.tasks.all()}),
+    }
 
 
 @router.get("/jobs/{job_id}")

@@ -3,11 +3,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import {
+  GUEST,
   apiCall,
   apiLogin,
   findItemByTitle,
   firstEpisode,
   freezeClock,
+  itemDetail,
   loginAdmin,
   loginWeb,
   quiescePlayback,
@@ -50,7 +52,8 @@ async function cleanupAcceptanceData(request: APIRequestContext, token: string) 
     '/admin/libraries',
     'items',
     (entry) => `/admin/libraries/${entry.id}`,
-    (entry) => String(entry.name || '') === 'E2E UI 媒体库',
+    (entry) =>
+      ['E2E UI 媒体库', 'E2E 受限媒体库'].includes(String(entry.name || '')),
   )
   await cleanupByName(
     request,
@@ -198,6 +201,104 @@ test.describe('专业验收测试', () => {
       await request.delete(`/api/v1/admin/users/${userId}`, { headers }).catch(() => undefined)
       await cleanupAcceptanceData(request, session.accessToken)
     }
+  })
+
+  test('家长控制：用户侧设置年龄分级后，超龄条目从搜索与详情链路隐藏', async ({ page, request }) => {
+    test.setTimeout(120_000)
+    await freezeClock(page)
+    const adminSession = await apiLogin(request)
+    const guestSession = await apiLogin(request, GUEST)
+    const bullet = await findItemByTitle(request, adminSession.accessToken, 'movie', '让子弹飞')
+    await apiCall(request, 'PATCH', `/admin/items/${bullet.id}`, adminSession.accessToken, { ageRating: 18 })
+    try {
+      await loginWeb(page, GUEST)
+      await page.goto('/settings')
+      await expect(page.locator('.parental-options')).toBeVisible()
+      await expect(page.locator('.parental-option')).toHaveCount(5)
+      await page.locator('.parental-option').filter({ hasText: '12 岁及以上' }).click()
+      await expect(page.locator('.parental-option').filter({ hasText: '12 岁及以上' })).toHaveClass(/active/)
+      const me = await apiCall<{ user: any }>(request, 'GET', '/auth/me', guestSession.accessToken)
+      expect(me.user.preferences?.parentalMaxAge).toBe(12)
+
+      await page.goto('/search?q=' + encodeURIComponent('让子弹飞'))
+      await expect(page.locator('.search-head__title')).toContainText('让子弹飞')
+      await expect(page.locator('.search-grid .pcard').filter({ hasText: '让子弹飞' })).toHaveCount(0)
+      await page.goto(`/item/${bullet.id}`)
+      await expect(page.locator('.detail__error')).toBeVisible()
+      await expect(page.locator('.detail__error')).toContainText('没有找到这部作品')
+
+      await page.goto('/settings')
+      await page.locator('.parental-option').filter({ hasText: '不限制' }).click()
+      await expect(page.locator('.parental-option').filter({ hasText: '不限制' })).toHaveClass(/active/)
+      const meAfter = await apiCall<{ user: any }>(request, 'GET', '/auth/me', guestSession.accessToken)
+      expect(meAfter.user.preferences?.parentalMaxAge).toBe(0)
+    } finally {
+      await apiCall(request, 'PATCH', `/admin/items/${bullet.id}`, adminSession.accessToken, { ageRating: 0 })
+      await apiCall(request, 'PATCH', '/auth/me', guestSession.accessToken, { preferences: { parentalMaxAge: 0 } })
+    }
+  })
+
+  test('曲目 / 照片详情与投屏暂停、恢复、停止闭环', async ({ page, request }) => {
+    test.setTimeout(180_000)
+    await freezeClock(page)
+    const session = await apiLogin(request)
+    const album = await findItemByTitle(request, session.accessToken, 'music', '夜航')
+    const albumDetail = await itemDetail(request, session.accessToken, album.id)
+    const track = albumDetail.children[0]
+    const photoAlbum = await findItemByTitle(request, session.accessToken, 'photo', '2024 京都之行')
+    const photoDetail = await itemDetail(request, session.accessToken, photoAlbum.id)
+    const photo = photoDetail.children.find((child: any) => child.poster) || photoDetail.children[0]
+    const bullet = await findItemByTitle(request, session.accessToken, 'movie', '让子弹飞')
+    const castActions: any[] = []
+    await page.route(/\/api\/v1\/cast\/devices/, (route) =>
+      route.fulfill({ json: { items: [{ id: 'fake-tv', name: '客厅电视' }], total: 1 } }),
+    )
+    await page.route(/\/api\/v1\/cast\/play$/, (route) => route.fulfill({ json: { ok: true } }))
+    await page.route(/\/api\/v1\/cast\/control$/, (route) => {
+      castActions.push(JSON.parse(route.request().postData() || '{}'))
+      return route.fulfill({ json: { ok: true } })
+    })
+
+    await loginWeb(page)
+    await page.goto(`/item/${track.id}`)
+    await expect(page.locator('.detail__title')).toHaveText(track.title)
+    await expect(page.locator('.detail__play')).toBeVisible()
+    await expect(page.locator('body')).not.toContainText('这张专辑还没有曲目')
+    await page.locator('.detail__play').click()
+    await expect(page.locator('.mbar')).toContainText(track.title)
+    await page.getByRole('button', { name: '关闭播放器' }).first().click()
+
+    await page.goto(`/item/${photo.id}`)
+    await expect(page.locator('.detail__play')).toContainText('查看原图')
+    await expect(page.locator('.photo-grid')).toHaveCount(0)
+    await page.locator('.detail__play').click()
+    await expect(page.locator('.lightbox')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.lightbox')).toBeHidden()
+
+    await page.goto(`/play/${bullet.id}`)
+    await expect(page.locator('.art-video')).toBeVisible({ timeout: 30_000 })
+    await page.evaluate(() => {
+      const video = document.querySelector('video') as HTMLVideoElement | null
+      video?.pause()
+    })
+    await page.mouse.move(720, 450)
+    await page.locator('[aria-label="投屏"]').click()
+    await expect(page.locator('.cast-list li').filter({ hasText: '客厅电视' })).toBeVisible()
+    await page.locator('.cast-list li button').click()
+    await expect(page.locator('.toast').filter({ hasText: '已投屏到「客厅电视」' })).toBeVisible()
+    await page.locator('[aria-label="投屏"]').click()
+    await expect(page.locator('.cast-menu')).toContainText('正在投屏到「客厅电视」')
+    await page.locator('.cast-active button').filter({ hasText: '暂停' }).click()
+    await expect(page.locator('.cast-active button').filter({ hasText: '继续播放' })).toBeVisible()
+    await page.locator('.cast-active button').filter({ hasText: '继续播放' }).click()
+    await page.locator('.cast-active button').filter({ hasText: '停止投屏' }).click()
+    await expect(page.locator('.cast-active')).toHaveCount(0)
+    expect(castActions).toEqual([
+      { deviceId: 'fake-tv', action: 'pause' },
+      { deviceId: 'fake-tv', action: 'play' },
+      { deviceId: 'fake-tv', action: 'stop' },
+    ])
   })
 
   test('片单完整链路：编辑信息、播放队列、导出 / 导入、分享海报模板与导出文件', async ({
@@ -385,9 +486,10 @@ test.describe('专业验收测试', () => {
     page,
     request,
   }) => {
-    test.setTimeout(150_000)
+    test.setTimeout(180_000)
     await freezeClock(page)
     const session = await apiLogin(request)
+    const guestSession = await apiLogin(request, GUEST)
     await cleanupAcceptanceData(request, session.accessToken)
     const pluginsBefore = await apiCall<{ items: any[] }>(request, 'GET', '/admin/plugins', session.accessToken)
     const bangumiBefore = pluginsBefore.items.find((entry) => entry.id === 'metadata.bangumi')?.config || {}
@@ -412,6 +514,39 @@ test.describe('专业验收测试', () => {
       await libraryCard.getByRole('button', { name: '删除' }).click()
       await page.locator('.n-popconfirm').getByRole('button', { name: /确定|确认/ }).click()
       await expect(libraryCard).toHaveCount(0)
+
+      // ---- Restricted library: pick a whitelist user from the real user list ----------
+      await page.getByRole('button', { name: '新建媒体库' }).click()
+      const restrictedModal = page.locator('.n-modal')
+      await expect(restrictedModal).toContainText('新建媒体库')
+      await restrictedModal.locator('input').nth(0).fill('E2E 受限媒体库')
+      await restrictedModal.locator('.n-select').nth(1).click()
+      await page.locator('.n-base-select-option').filter({ hasText: '受限' }).click()
+      const allowedSelect = restrictedModal.locator('.n-select').nth(2)
+      await allowedSelect.click()
+      const guestOption = page.locator('.n-base-select-option').filter({ hasText: '访客小林' }).first()
+      await expect(guestOption).toBeVisible()
+      await guestOption.click()
+      await restrictedModal.locator('.n-card-header').click()
+      await restrictedModal.getByPlaceholder(/mnt\/media\/movies/).fill(demoMovies)
+      await restrictedModal.getByRole('button', { name: '创建并扫描' }).click()
+      await expect(page.locator('.n-message').filter({ hasText: '媒体库已创建' })).toBeVisible()
+      await expect(restrictedModal).toBeHidden()
+      const restrictedCard = page.locator('.lib-card').filter({ hasText: 'E2E 受限媒体库' })
+      await expect(restrictedCard).toBeVisible()
+      await expect(restrictedCard.locator('.lib-card__scan')).toHaveCount(0, { timeout: 60_000 })
+      const adminLibraries = await apiCall<{ items: any[] }>(
+        request,
+        'GET',
+        '/admin/libraries',
+        session.accessToken,
+      )
+      const restrictedLibrary = adminLibraries.items.find((entry) => entry.name === 'E2E 受限媒体库')
+      expect(restrictedLibrary?.visibility).toBe('restricted')
+      expect(restrictedLibrary?.allowedUserIds).toContain(guestSession.user.id)
+      await restrictedCard.getByRole('button', { name: '删除' }).click()
+      await page.locator('.n-popconfirm').getByRole('button', { name: /确定|确认/ }).click()
+      await expect(restrictedCard).toHaveCount(0)
 
       // ---- Storages: create WebDAV via UI + delete ----------------------------------------
       await page.locator('.admin-nav__item').filter({ hasText: '存储' }).click()

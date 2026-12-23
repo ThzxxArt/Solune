@@ -3,6 +3,7 @@ import { onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from '@/components/AppShell.vue'
 import AuroraBg from '@/components/AuroraBg.vue'
+import ToastHost from '@/components/ToastHost.vue'
 import { loadUiPlugins } from '@/lib/plugins'
 import { useAuthStore } from '@/stores/auth'
 
@@ -31,4 +32,5 @@ onMounted(() => {
       </transition>
     </router-view>
   </AppShell>
+  <ToastHost />
 </template>

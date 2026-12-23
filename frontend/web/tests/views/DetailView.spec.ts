@@ -176,6 +176,96 @@ describe('DetailView', () => {
     expect(wrapper.findAll('.row-section .pcard')).toHaveLength(2)
   })
 
+  it('handles primary play for standalone tracks and photo images', async () => {
+    const track: Item = {
+      id: 'tr1',
+      kind: 'music.track',
+      title: '曲目一',
+      durationMs: 180_000,
+      playable: true,
+      extra: { artist: '歌手' },
+      series: { id: 'al1', kind: 'music', title: '专辑名', poster: 'album-cover' },
+      library: { id: 'lib-mu', name: '音乐库', kind: 'music', kindInfo: albumKind },
+    }
+    const player = usePlayerStore(pinia)
+    const playSingle = vi.spyOn(player, 'playSingle').mockResolvedValue(undefined)
+    const trackCase = await mountDetail(
+      async (path: string) => {
+        if (path === '/items/tr1') return { item: track }
+        return {}
+      },
+      '/item/tr1',
+      [albumKind],
+    )
+    expect(trackCase.wrapper.find('.detail__title').text()).toBe('曲目一')
+    expect(trackCase.wrapper.find('.detail__section').exists()).toBe(false)
+    await trackCase.wrapper.find('.detail__play').trigger('click')
+    expect(playSingle).toHaveBeenCalledWith({
+      id: 'tr1',
+      title: '曲目一',
+      artist: '歌手',
+      album: '专辑名',
+      durationMs: 180_000,
+      cover: 'album-cover',
+    })
+
+    pinia = freshPinia()
+    const photoImage: Item = {
+      id: 'img1',
+      kind: 'photo.image',
+      title: '原图',
+      poster: 'file:photo-file',
+      extra: { width: 800, height: 600 },
+      library: { id: 'lib-p', name: '图片库', kind: 'photo', kindInfo: photoKind },
+    }
+    const imageCase = await mountDetail(
+      async (path: string) => {
+        if (path === '/items/img1') return { item: photoImage }
+        return {}
+      },
+      '/item/img1',
+      [photoKind],
+    )
+    expect(imageCase.wrapper.find('.detail__play').text()).toContain('查看原图')
+    expect(imageCase.wrapper.find('.photo-grid').exists()).toBe(false)
+    await imageCase.wrapper.find('.detail__play').trigger('click')
+    expect(imageCase.wrapper.findComponent(PhotoLightbox).exists()).toBe(true)
+  })
+
+  it('loads more photo children in pages using offset', async () => {
+    const album: Item = {
+      id: 'palbum',
+      kind: 'photo',
+      title: '大相册',
+      childrenTotal: 3,
+      library: { id: 'lib-p', name: '图片库', kind: 'photo', kindInfo: photoKind },
+      children: [
+        { id: 'p1', kind: 'photo.image', title: '照片一', poster: 'file:p1' },
+        { id: 'p2', kind: 'photo.image', title: '照片二', poster: 'file:p2' },
+      ],
+    }
+    const { wrapper } = await mountDetail(
+      async (path: string, options?: any) => {
+        if (path === '/items/palbum') return { item: album }
+        if (path === '/items/palbum/children') {
+          expect(options.query).toEqual({ offset: 2, page_size: 100 })
+          return {
+            items: [{ id: 'p3', kind: 'photo.image', title: '照片三', poster: 'file:p3' }],
+            total: 3,
+          }
+        }
+        return {}
+      },
+      '/item/palbum',
+      [photoKind],
+    )
+    expect(wrapper.findAll('.photo-cell')).toHaveLength(2)
+    await wrapper.find('.detail__load-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.photo-cell')).toHaveLength(3)
+    expect(wrapper.find('.detail__load-more').exists()).toBe(false)
+  })
+
   it('handles primary play, favorite toggling and goBack history branches', async () => {
     const { wrapper, push, back } = await mountDetail()
     const ui = useUiStore(pinia)

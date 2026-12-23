@@ -242,7 +242,13 @@ const columns = computed<DataTableColumns<any>>(() => [
         style="max-width: 320px"
         @keyup.enter="search"
       />
-      <n-select v-model:value="status" :options="statusOptions" style="width: 150px" @update:value="search" />
+      <n-select
+        v-model:value="status"
+        :options="statusOptions"
+        style="width: 150px"
+        :input-props="{ 'aria-label': t('状态') }"
+        @update:value="search"
+      />
       <n-button type="primary" @click="search">{{ t('搜索') }}</n-button>
       <n-button quaternary @click="resetFilters">{{ t('重置') }}</n-button>
       <span class="muted" style="margin-left: auto; font-size: 12.5px">{{ t('共 {total} 个条目', { total }) }}</span>

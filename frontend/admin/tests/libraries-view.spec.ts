@@ -324,12 +324,17 @@ describe('LibrariesView.vue', () => {
     expect(mockApi).toHaveBeenCalledTimes(2)
   })
 
-  it('creates a restricted library with parsed allowed user IDs', async () => {
+  it('creates a restricted library with selected allowed users', async () => {
     let postBody: any
+    const userList = [
+      { id: 'u3', username: 'alice', displayName: 'Alice' },
+      { id: 'u4', username: 'bob', displayName: 'Bob' },
+    ]
     mockApi.mockImplementation(async (path: string, options: any = {}) => {
       if (path === '/admin/libraries' && (!options.method || options.method === 'GET')) {
         return { items: [], kinds }
       }
+      if (path === '/admin/users') return { items: userList }
       if (path === '/admin/libraries' && options.method === 'POST') {
         postBody = options.body
         return { library: { id: 'new-restricted' } }
@@ -340,25 +345,28 @@ describe('LibrariesView.vue', () => {
     await flushPromises()
 
     await buttonWithText(wrapper, '新建媒体库').trigger('click')
-    expect(wrapper.find('.n-modal input[placeholder^="用户 ID"]').exists()).toBe(false)
+    expect(wrapper.find('.n-modal select[multiple]').exists()).toBe(false)
     const visibilitySelect = wrapper.findAll('.n-modal .n-select')[1]
     expect((visibilitySelect.element as HTMLSelectElement).value).toBe('public')
 
     await visibilitySelect.setValue('restricted')
-    const allowedInput = wrapper.find('.n-modal input[placeholder^="用户 ID"]')
-    expect(allowedInput.exists()).toBe(true)
+    await flushPromises()
+    const allowedSelect = wrapper.find('.n-modal select[multiple]')
+    expect(allowedSelect.exists()).toBe(true)
+    expect(allowedSelect.text()).toContain('Alice (@alice)')
     await wrapper.find('.n-modal input[placeholder^="例如"]').setValue('受限库')
     await wrapper.find('.path-editor input').setValue('/media/private')
-    await allowedInput.setValue(' u3, u4，u5 u6 ')
+    await allowedSelect.setValue(['u3', 'u4'])
     await buttonWithText(wrapper, '创建并扫描').trigger('click')
     await flushPromises()
 
+    expect(mockApi).toHaveBeenCalledWith('/admin/users')
     expect(postBody).toEqual({
       name: '受限库',
       kind: 'series',
       paths: [{ rootPath: '/media/private' }],
       visibility: 'restricted',
-      allowedUserIds: ['u3', 'u4', 'u5', 'u6'],
+      allowedUserIds: ['u3', 'u4'],
     })
   })
 
@@ -393,13 +401,20 @@ describe('LibrariesView.vue', () => {
     expect(postBody.name).toBe('远程库')
   })
 
-  it('loads and edits restricted visibility and allowed user IDs', async () => {
+  it('loads and edits restricted visibility and allowed users', async () => {
     let patchBody: any
     const restricted = { ...libraries[0], visibility: 'restricted', allowedUserIds: ['u1', 'u2'] }
+    const userList = [
+      { id: 'u1', username: 'alice', displayName: 'Alice' },
+      { id: 'u2', username: 'bob', displayName: 'Bob' },
+      { id: 'u7', username: 'carol', displayName: 'Carol' },
+      { id: 'u8', username: 'dave', displayName: 'Dave' },
+    ]
     mockApi.mockImplementation(async (path: string, options: any = {}) => {
       if (path === '/admin/libraries' && (!options.method || options.method === 'GET')) {
         return { items: [restricted], kinds }
       }
+      if (path === '/admin/users') return { items: userList }
       if (options.method === 'PATCH') {
         patchBody = options.body
         return {}
@@ -410,14 +425,18 @@ describe('LibrariesView.vue', () => {
     await flushPromises()
 
     await buttonWithText(wrapper.findAll('.lib-card')[0], '编辑').trigger('click')
+    await flushPromises()
     const visibilitySelect = wrapper.findAll('.n-modal .n-select')[1]
     expect((visibilitySelect.element as HTMLSelectElement).value).toBe('restricted')
-    expect((wrapper.find('.n-modal input[placeholder^="用户 ID"]').element as HTMLInputElement).value).toBe('u1, u2')
+    let allowedSelect = wrapper.find('.n-modal select[multiple]')
+    expect(Array.from((allowedSelect.element as HTMLSelectElement).selectedOptions).map((o) => o.value)).toEqual(['u1', 'u2'])
 
     await visibilitySelect.setValue('public')
-    expect(wrapper.find('.n-modal input[placeholder^="用户 ID"]').exists()).toBe(false)
+    expect(wrapper.find('.n-modal select[multiple]').exists()).toBe(false)
     await visibilitySelect.setValue('restricted')
-    await wrapper.find('.n-modal input[placeholder^="用户 ID"]').setValue(' u7 , u8 ')
+    await flushPromises()
+    allowedSelect = wrapper.find('.n-modal select[multiple]')
+    await allowedSelect.setValue(['u7', 'u8'])
     await buttonWithText(wrapper, '保存修改').trigger('click')
     await flushPromises()
 

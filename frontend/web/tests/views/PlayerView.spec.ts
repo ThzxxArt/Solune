@@ -160,6 +160,8 @@ interface ApiOptions {
   castDevices?: any[] | ((options: any) => any)
   castPlay?: (options: any) => any
   castPlayError?: any
+  castControl?: (options: any) => any
+  castControlError?: any
   onlineSubs?: any[] | ((options: any) => any)
   onlineSearchError?: any
   onlineDownload?: (options: any) => any
@@ -199,6 +201,10 @@ function makeApi(opts: ApiOptions = {}) {
     if (path === '/cast/play' && options?.method === 'POST') {
       if (opts.castPlayError) throw opts.castPlayError
       return opts.castPlay ? opts.castPlay(options) : {}
+    }
+    if (path === '/cast/control' && options?.method === 'POST') {
+      if (opts.castControlError) throw opts.castControlError
+      return opts.castControl ? opts.castControl(options) : {}
     }
     if (path.startsWith('/items/') && path.endsWith('/subtitles/search') && !options?.method) {
       if (opts.onlineSearchError) throw opts.onlineSearchError
@@ -1800,6 +1806,65 @@ describe('PlayerView', () => {
     await flushPromises()
     expect(toastSpy2).toHaveBeenCalledWith('搜索失败', 'error')
     expect(empty.wrapper.find('.cast-menu').text()).toContain('未发现支持 DLNA 的播放设备')
+  })
+
+  it('pauses, resumes and stops an active cast session with error handling', async () => {
+    let fail = false
+    const { wrapper } = await mountPlayer({
+      api: {
+        castDevices: [{ id: 'd1', name: '客厅电视' }],
+        castControl: () => (fail ? Promise.reject(new Error('电视无响应')) : {}),
+      },
+    })
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const castBtn = wrapper.find('[aria-label="投屏"]')
+    await castBtn.trigger('click')
+    await flushPromises()
+    await wrapper.find('.cast-list li button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.cast-menu').exists()).toBe(false)
+    expect(castBtn.classes()).toContain('on')
+
+    await castBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.cast-menu').text()).toContain('正在投屏到「客厅电视」')
+    let controls = wrapper.findAll('.cast-active button')
+    expect(controls.map((b) => b.text())).toEqual(['暂停', '停止投屏'])
+    await controls[0].trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/cast/control', {
+      method: 'POST',
+      body: { deviceId: 'd1', action: 'pause' },
+    })
+    expect(toastSpy).toHaveBeenCalledWith('已暂停投屏', 'info', 1800)
+    controls = wrapper.findAll('.cast-active button')
+    expect(controls[0].text()).toBe('继续播放')
+    await controls[0].trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/cast/control', {
+      method: 'POST',
+      body: { deviceId: 'd1', action: 'play' },
+    })
+
+    fail = true
+    controls = wrapper.findAll('.cast-active button')
+    await controls[1].trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('电视无响应', 'error')
+    expect(wrapper.find('.cast-active').exists()).toBe(true)
+
+    fail = false
+    await wrapper.findAll('.cast-active button')[1].trigger('click')
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/cast/control', {
+      method: 'POST',
+      body: { deviceId: 'd1', action: 'stop' },
+    })
+    expect(toastSpy).toHaveBeenCalledWith('已停止投屏', 'info', 1800)
+    expect(wrapper.find('.cast-active').exists()).toBe(false)
+    await castBtn.trigger('click')
+    expect(castBtn.classes()).not.toContain('on')
   })
 
   it('searches online subtitles, downloads tracks and handles empty/error responses', async () => {

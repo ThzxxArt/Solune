@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NForm, NFormItem, NInput, NModal, NPopconfirm, NProgress, NSelect, NTag } from 'naive-ui'
 import { FolderOpen, FolderPlus, Plus, RefreshCw, ScanLine, SquarePen, Trash2, X } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
@@ -23,6 +23,8 @@ interface LibraryItem {
 const items = ref<LibraryItem[]>([])
 const kinds = ref<any[]>([])
 const storages = ref<{ id: string; pluginId: string; name: string; enabled: boolean }[]>([])
+const users = ref<{ id: string; username: string; displayName?: string; role?: string }[]>([])
+const usersLoaded = ref(false)
 const loading = ref(true)
 const error = ref('')
 const modalOpen = ref(false)
@@ -33,13 +35,13 @@ const form = reactive<{
   kind: string
   paths: { rootPath: string; storageId?: string }[]
   visibility: string
-  allowedUserIds: string
+  allowedUserIds: string[]
 }>({
   name: '',
   kind: 'movie',
   paths: [{ rootPath: '' }],
   visibility: 'public',
-  allowedUserIds: '',
+  allowedUserIds: [],
 })
 let timer: number | undefined
 
@@ -54,7 +56,31 @@ const visibilityOptions = computed(() => [
   { label: t('公开 · 所有用户可见'), value: 'public' },
   { label: t('受限 · 仅管理员与白名单用户可见'), value: 'restricted' },
 ])
+const userOptions = computed(() =>
+  users.value.map((user) => ({
+    label: `${user.displayName || user.username} (@${user.username}) · ${user.id.slice(0, 8)}…`,
+    value: user.id,
+  })),
+)
 const modalTitle = computed(() => (editingId.value ? t('编辑媒体库') : t('新建媒体库')))
+
+async function loadUsers() {
+  if (usersLoaded.value) return
+  try {
+    const res = await api('/admin/users')
+    users.value = res?.items || []
+    usersLoaded.value = true
+  } catch (e) {
+    message.error(errorText(e))
+  }
+}
+
+watch(
+  () => form.visibility,
+  (value) => {
+    if (value === 'restricted' && modalOpen.value) void loadUsers()
+  },
+)
 
 async function load(silent = false) {
   if (!silent) loading.value = true
@@ -87,7 +113,7 @@ function openCreate() {
   form.kind = kinds.value[0]?.kind || 'movie'
   form.paths = [{ rootPath: '' }]
   form.visibility = 'public'
-  form.allowedUserIds = ''
+  form.allowedUserIds = []
   modalOpen.value = true
 }
 
@@ -96,9 +122,10 @@ function openEdit(lib: LibraryItem) {
   form.name = lib.name
   form.kind = lib.kind
   form.visibility = lib.visibility || 'public'
-  form.allowedUserIds = (lib.allowedUserIds || []).join(', ')
+  form.allowedUserIds = [...(lib.allowedUserIds || [])]
   form.paths = (lib.paths || []).map((p) => ({ rootPath: p.rootPath, storageId: p.storageId || 'local' }))
   if (!form.paths.length) form.paths = [{ rootPath: '', storageId: 'local' }]
+  if (form.visibility === 'restricted') void loadUsers()
   modalOpen.value = true
 }
 
@@ -126,10 +153,7 @@ async function save() {
     return
   }
   saving.value = true
-  const allowedUserIds = form.allowedUserIds
-    .split(/[,，\s]+/)
-    .map((part) => part.trim())
-    .filter(Boolean)
+  const allowedUserIds = form.visibility === 'restricted' ? [...form.allowedUserIds] : []
   try {
     if (editingId.value) {
       await api(`/admin/libraries/${editingId.value}`, {
@@ -262,17 +286,32 @@ function scanPercent(job: any): number {
           />
         </n-form-item>
         <n-form-item :label="t('媒体类型（由「媒体类型插件」提供）')">
-          <n-select v-model:value="form.kind" :options="kindOptions" :disabled="!!editingId" />
+          <n-select
+            v-model:value="form.kind"
+            :options="kindOptions"
+            :disabled="!!editingId"
+            :input-props="{ 'aria-label': t('媒体类型') }"
+          />
         </n-form-item>
         <n-form-item :label="t('可见性（受控媒体库只会出现在管理员与白名单用户的列表中）')">
-          <n-select v-model:value="form.visibility" :options="visibilityOptions" />
-        </n-form-item>
-        <n-form-item v-if="form.visibility === 'restricted'" :label="t('允许访问的用户 ID（逗号分隔，可在用户管理页查看）')">
-          <n-input
-            v-model:value="form.allowedUserIds"
-            :placeholder="t('用户 ID，例如 01a29...，留空则仅管理员可见')"
-            :input-props="{ 'aria-label': t('允许访问的用户 ID') }"
+          <n-select
+            v-model:value="form.visibility"
+            :options="visibilityOptions"
+            :input-props="{ 'aria-label': t('可见性') }"
           />
+        </n-form-item>
+        <n-form-item v-if="form.visibility === 'restricted'" :label="t('允许访问的用户（仅管理员与所选用户可见）')">
+          <n-select
+            v-model:value="form.allowedUserIds"
+            multiple
+            filterable
+            :options="userOptions"
+            :placeholder="t('选择允许访问的用户（仅管理员与所选用户可见）')"
+            :input-props="{ 'aria-label': t('允许访问的用户') }"
+          />
+          <p class="muted" style="font-size: 12px; margin: 4px 0 0; width: 100%">
+            {{ t('留空表示仅管理员可见。用户列表可在「用户」页管理。') }}
+          </p>
         </n-form-item>
         <n-form-item :label="t('媒体目录（服务器上的绝对路径）')">
           <div class="path-editor">

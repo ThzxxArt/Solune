@@ -110,10 +110,26 @@ const kind = computed(() => topKind(item.value?.kind, item.value?.library?.kind)
 const kindInfo = computed(() => item.value?.library?.kindInfo || libraryStore.kindInfoFor(kind.value))
 const kindLabel = computed(() => kindInfo.value?.label || KIND_LABEL_FALLBACK[kind.value] || '')
 const kindIcon = computed<Component>(() => KIND_ICONS[kindInfo.value?.icon || ''] || Film)
-const isAlbum = computed(() => kindInfo.value?.structure === 'album' || kind.value === 'music')
-const isPhotoAlbum = computed(() => kindInfo.value?.structure === 'photo_album' || kind.value === 'photo')
+const isTrack = computed(() => !!item.value?.kind.endsWith('.track'))
+const isPhotoImage = computed(() => !!item.value?.kind.endsWith('.image'))
+const isAlbum = computed(() => !isTrack.value && (kindInfo.value?.structure === 'album' || kind.value === 'music'))
+const isPhotoAlbum = computed(() => !isPhotoImage.value && (kindInfo.value?.structure === 'photo_album' || kind.value === 'photo'))
 const episodeLabel = computed(() => t(kindInfo.value?.episodeLabel || '集'))
 const isDefaultEpisodeLabel = computed(() => !kindInfo.value?.episodeLabel || kindInfo.value.episodeLabel === '集')
+const loadingMoreChildren = ref(false)
+
+const childrenOwner = computed<Item | null>(() => {
+  const current = item.value
+  if (!current) return null
+  if (current.kind.endsWith('.season')) return current
+  if (seasonChips.value.length && seasonDetail.value) return seasonDetail.value
+  return current
+})
+const hasMoreChildren = computed(() => {
+  const owner = childrenOwner.value
+  if (!owner) return false
+  return Number(owner.childrenTotal || 0) > (owner.children?.length || 0)
+})
 
 const ratingEntries = computed<[string, number][]>(() => {
   const ratings = item.value?.ratings || {}
@@ -152,20 +168,34 @@ const trackList = computed<Track[]>(() =>
   })),
 )
 
-const photoImages = computed<LightboxImage[]>(() =>
-  (item.value?.children || [])
+const photoImages = computed<LightboxImage[]>(() => {
+  const current = item.value
+  if (!current) return []
+  if (isPhotoImage.value) {
+    if (!current.poster) return []
+    return [
+      {
+        src: mediaUrl(current.poster, 'orig'),
+        thumb: mediaUrl(current.poster, 'md'),
+        title: current.title,
+        subtitle: current.extra?.width ? `${current.extra.width} × ${current.extra.height}` : '',
+      },
+    ]
+  }
+  return (current.children || [])
     .filter((child) => !!child.poster)
     .map((child) => ({
       src: mediaUrl(child.poster, 'orig'),
       thumb: mediaUrl(child.poster, 'md'),
       title: child.title,
       subtitle: child.extra?.width ? `${child.extra.width} × ${child.extra.height}` : '',
-    })),
-)
+    }))
+})
 
 const primaryLabel = computed(() => {
   const current = item.value
   if (!current) return t('播放')
+  if (isPhotoImage.value) return t('查看原图')
   if (isAlbum.value) return t('播放全部')
   if (isPhotoAlbum.value) return t('浏览照片')
   if (current.playable) {
@@ -198,7 +228,14 @@ const primaryLabel = computed(() => {
 
 const showPrimary = computed(() => {
   if (!item.value) return false
-  return item.value.playable || seasonChips.value.length > 0 || episodes.value.length > 0 || isAlbum.value || isPhotoAlbum.value
+  return (
+    item.value.playable ||
+    seasonChips.value.length > 0 ||
+    episodes.value.length > 0 ||
+    isAlbum.value ||
+    isPhotoAlbum.value ||
+    (isPhotoImage.value && !!item.value.poster)
+  )
 })
 
 function libraryLink(library: NonNullable<Item['library']>): string {
@@ -217,6 +254,7 @@ async function load(id: string) {
   lightbox.value = null
   seasonId.value = ''
   seasonDetail.value = null
+  loadingMoreChildren.value = false
   try {
     const res = await api(`/items/${id}`)
     if (!res || !res.item) {
@@ -335,6 +373,21 @@ watch(
 function primaryPlay() {
   const current = item.value
   if (!current) return
+  if (isTrack.value) {
+    void player.playSingle({
+      id: current.id,
+      title: current.title,
+      artist: current.extra?.artist,
+      album: current.series?.title || current.extra?.album,
+      durationMs: current.durationMs,
+      cover: current.series?.poster || current.poster || null,
+    })
+    return
+  }
+  if (isPhotoImage.value) {
+    if (photoImages.value.length) lightbox.value = 0
+    return
+  }
   if (isAlbum.value) {
     playAll()
     return
@@ -344,6 +397,26 @@ function primaryPlay() {
     return
   }
   router.push(`/play/${current.id}`)
+}
+
+async function loadMoreChildren() {
+  const owner = childrenOwner.value
+  if (!owner || loadingMoreChildren.value || !hasMoreChildren.value) return
+  loadingMoreChildren.value = true
+  try {
+    const offset = owner.children?.length || 0
+    const res = await api<{ items: Item[]; total: number }>(`/items/${owner.id}/children`, {
+      query: { offset, page_size: 100 },
+    })
+    const existingIds = new Set((owner.children || []).map((child) => child.id))
+    const incoming = (res.items || []).filter((child) => !existingIds.has(child.id))
+    owner.children = [...(owner.children || []), ...incoming]
+    owner.childrenTotal = res.total ?? owner.children.length
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    loadingMoreChildren.value = false
+  }
 }
 
 function playAll() {
@@ -631,6 +704,11 @@ function goBack() {
             </button>
           </div>
           <p v-else class="detail__none">{{ t('这一季暂时没有可播放的剧集。') }}</p>
+          <div v-if="episodes.length && hasMoreChildren" class="detail__load-more">
+            <button class="btn btn-ghost btn-sm" type="button" :disabled="loadingMoreChildren" @click="loadMoreChildren">
+              {{ loadingMoreChildren ? t('加载中…') : t('加载更多（已显示 {shown} / {total}）', { shown: episodes.length, total: childrenOwner?.childrenTotal || episodes.length }) }}
+            </button>
+          </div>
         </section>
 
         <!-- Music album tracks -->
@@ -667,6 +745,11 @@ function goBack() {
             </li>
           </ol>
           <p v-else class="detail__none">{{ t('这张专辑还没有曲目。') }}</p>
+          <div v-if="trackList.length && hasMoreChildren" class="detail__load-more">
+            <button class="btn btn-ghost btn-sm" type="button" :disabled="loadingMoreChildren" @click="loadMoreChildren">
+              {{ loadingMoreChildren ? t('加载中…') : t('加载更多（已显示 {shown} / {total}）', { shown: trackList.length, total: item.childrenTotal || trackList.length }) }}
+            </button>
+          </div>
         </section>
 
         <!-- Photo album -->
@@ -686,6 +769,11 @@ function goBack() {
             </button>
           </div>
           <p v-else class="detail__none">{{ t('这个相册还没有照片。') }}</p>
+          <div v-if="photoImages.length && hasMoreChildren" class="detail__load-more">
+            <button class="btn btn-ghost btn-sm" type="button" :disabled="loadingMoreChildren" @click="loadMoreChildren">
+              {{ loadingMoreChildren ? t('加载中…') : t('加载更多（已显示 {shown} / {total}）', { shown: (item.children || []).length, total: item.childrenTotal || photoImages.length }) }}
+            </button>
+          </div>
         </section>
 
         <!-- Cast -->
@@ -1738,5 +1826,10 @@ function goBack() {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+.detail__load-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 14px;
 }
 </style>

@@ -21,11 +21,13 @@ import {
 import { api } from '@/lib/api'
 import { t } from '@/lib/i18n'
 import { withBase } from '@/lib/runtime'
+import { message } from '@/ui'
 
 const router = useRouter()
 const data = ref<any>(null)
 const loading = ref(true)
 const failed = ref('')
+const stopping = ref('')
 let timer: number | undefined
 
 async function load(silent = false) {
@@ -47,6 +49,20 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (timer) window.clearInterval(timer)
 })
+
+async function stopSession(session: any) {
+  if (!session?.id || stopping.value) return
+  stopping.value = session.id
+  try {
+    await api(`/playback/sessions/${session.id}/stop`, { method: 'POST' })
+    message.success(t('已停止播放会话'))
+    await load(true)
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : t('操作失败'))
+  } finally {
+    stopping.value = ''
+  }
+}
 
 const stats = computed(() => data.value?.stats || {})
 const system = computed(() => data.value?.system || {})
@@ -265,6 +281,15 @@ function modeLabel(mode: string): string {
                 <small>{{ session.userName }} · {{ modeLabel(session.mode) }}<template v-if="session.profileId"> · {{ session.profileId }}</template></small>
               </div>
               <span class="session__time"><Clock3 :size="13" /> {{ t('{time}开始', { time: timeAgo(session.startedAt) }) }}</span>
+              <button
+                class="session__stop"
+                type="button"
+                :disabled="stopping === session.id"
+                :aria-label="t('停止播放会话：{title}', { title: session.title || t('未知内容') })"
+                @click="stopSession(session)"
+              >
+                {{ stopping === session.id ? t('停止中…') : t('停止') }}
+              </button>
             </div>
           </div>
           <div v-else class="empty-line"><Activity :size="14" /> {{ t('当前没有正在播放的会话') }}</div>
@@ -629,6 +654,25 @@ function modeLabel(mode: string): string {
   font-size: 11.5px;
   color: var(--sol-text-3);
   white-space: nowrap;
+}
+.session__stop {
+  flex-shrink: 0;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--sol-text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.session__stop:hover:not(:disabled) {
+  color: #ffb4b4;
+  border-color: rgba(242, 109, 109, 0.4);
+  background: rgba(242, 109, 109, 0.12);
+}
+.session__stop:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 /* Quick */

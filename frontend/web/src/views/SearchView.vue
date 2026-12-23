@@ -7,13 +7,17 @@ import { api, errorMessage } from '@/lib/api'
 import { t } from '@/lib/i18n'
 import { KIND_LABEL_FALLBACK, topKind } from '@/lib/media'
 import type { Item } from '@/lib/types'
+import { useUiStore } from '@/stores/ui'
 
 const route = useRoute()
 const router = useRouter()
+const ui = useUiStore()
 
 const input = ref('')
 const items = ref<Item[]>([])
+const total = ref(0)
 const loading = ref(false)
+const loadingMore = ref(false)
 const searched = ref(false)
 const error = ref('')
 const kindFilter = ref('all')
@@ -36,6 +40,7 @@ async function runSearch() {
   const q = (typeof route.query.q === 'string' ? route.query.q : '').trim()
   if (!q) {
     items.value = []
+    total.value = 0
     searched.value = false
     return
   }
@@ -45,19 +50,42 @@ async function runSearch() {
     if (aiMode.value) {
       const res = await api('/search/assistant', { method: 'POST', body: { q, limit: 40 } })
       items.value = res.items || []
+      total.value = res.total ?? items.value.length
       aiInterpretation.value = res.interpretation || null
     } else {
       const res = await api('/search', { query: { q, limit: 80 } })
       items.value = res.items || []
+      total.value = res.total ?? items.value.length
       aiInterpretation.value = null
     }
   } catch (e) {
     error.value = errorMessage(e)
     items.value = []
+    total.value = 0
     aiInterpretation.value = null
   } finally {
     loading.value = false
     searched.value = true
+  }
+}
+
+async function loadMore() {
+  const q = queryText.value
+  if (!q || aiMode.value || loadingMore.value || !hasMore.value) return
+  loadingMore.value = true
+  try {
+    const res = await api('/search', {
+      query: { q, limit: 40, offset: items.value.length },
+    })
+    const existing = new Set(items.value.map((item) => item.id))
+    const incoming = (res.items || []).filter((item: Item) => !existing.has(item.id))
+    items.value = [...items.value, ...incoming]
+    total.value = Math.max(res.total ?? 0, items.value.length)
+    if (!incoming.length) total.value = items.value.length
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    loadingMore.value = false
   }
 }
 
@@ -82,6 +110,7 @@ const visible = computed(() =>
   kindFilter.value === 'all' ? items.value : items.value.filter((item) => topKind(item.kind) === kindFilter.value),
 )
 const queryText = computed(() => (typeof route.query.q === 'string' ? route.query.q.trim() : ''))
+const hasMore = computed(() => !aiMode.value && items.value.length < total.value && items.value.length < 1000)
 
 function labelFor(kind: string): string {
   return kind === 'all' ? t('全部') : t(KIND_LABEL_FALLBACK[kind] || kind)
@@ -188,6 +217,11 @@ function aspectFor(item: Item): 'poster' | 'square' | 'video' | 'tall' {
             :aspect="aspectFor(item)"
             :eager="index < 8"
           />
+        </div>
+        <div v-if="hasMore" class="search-more">
+          <button class="btn btn-ghost" type="button" :disabled="loadingMore" @click="loadMore">
+            {{ loadingMore ? t('加载中…') : t('加载更多（已显示 {shown} / {total}）', { shown: items.length, total }) }}
+          </button>
         </div>
       </template>
     </template>
@@ -421,5 +455,10 @@ function aspectFor(item: Item): 'poster' | 'square' | 'video' | 'tall' {
   background: rgba(255, 255, 255, 0.07);
   color: var(--sol-text-1);
   font-size: 11.5px;
+}
+.search-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 18px;
 }
 </style>

@@ -110,6 +110,27 @@ describe('MusicView', () => {
     expect(wrapper.find('.section-sub').text()).toBe('2 张')
   })
 
+  it('loads additional albums in pages', async () => {
+    const extra: Item = { id: 'al3', kind: 'music', title: '专辑三' }
+    const { wrapper } = await mountView(
+      defaultApi({
+        '/libraries/mu/items': (options) => {
+          if (options?.query?.page === 2) return { items: [extra], total: 3 }
+          return { items: albums, total: 3 }
+        },
+      }),
+    )
+    await flushPromises()
+    expect(wrapper.findAll('.music-grid .pcard')).toHaveLength(2)
+    expect(wrapper.find('.grid-more button').text()).toContain('2 / 3')
+    await wrapper.find('.grid-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.music-grid .pcard')).toHaveLength(3)
+    expect(mockedApi).toHaveBeenCalledWith('/libraries/mu/items', {
+      query: { sort: 'recent', page: 2, page_size: 100 },
+    })
+  })
+
   it('shows empty state when no music library exists', async () => {
     const { wrapper } = await mountView(async (path: string) => {
       if (path === '/libraries') return { items: [], kinds: [] }

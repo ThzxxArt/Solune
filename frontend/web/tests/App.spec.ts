@@ -3,6 +3,7 @@ import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import App from '@/App.vue'
+import ToastHost from '@/components/ToastHost.vue'
 import { loadUiPlugins } from '@/lib/plugins'
 import { useAuthStore } from '@/stores/auth'
 import { freshPinia } from './helpers'
@@ -56,6 +57,7 @@ describe('App', () => {
     expect(wrapper.find('.bare-view').exists()).toBe(true)
     expect(wrapper.find('.shell-stub').exists()).toBe(false)
     expect(wrapper.find('.aurora-bg').exists()).toBe(true)
+    expect(wrapper.findComponent(ToastHost).exists()).toBe(true)
     expect(mockedLoadPlugins).not.toHaveBeenCalled()
   })
 

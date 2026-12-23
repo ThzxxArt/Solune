@@ -88,6 +88,17 @@ describe('ContinueCard', () => {
     expect(wrapper.find('img').attributes('src')).toContain('sv-backdrop')
   })
 
+  it('routes music track entries to the album detail page', async () => {
+    const entry: ContinueEntry = {
+      series: { id: 'al1', kind: 'music', title: '专辑', poster: 'album-poster' },
+      item: { id: 'tr1', kind: 'music.track', title: '曲目一' },
+      progress: { percent: 0.3, finished: false, positionMs: 30_000, durationMs: 100_000 },
+    }
+    const { wrapper, push } = await mountCard(entry)
+    await wrapper.trigger('click')
+    expect(push).toHaveBeenCalledWith('/item/al1')
+  })
+
   it('falls back to item poster and empty kind label for unknown kinds', async () => {
     const entry: ContinueEntry = {
       item: { id: 'x1', kind: 'weird', title: '未知', poster: 'only-poster' },

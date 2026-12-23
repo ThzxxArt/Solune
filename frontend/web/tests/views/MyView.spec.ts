@@ -125,6 +125,57 @@ async function mountView(apiImpl = defaultApi(), user: User | null = admin) {
 }
 
 describe('MyView', () => {
+  it('links music history to its album, shows posters and paginates history and favorites', async () => {
+    const album = { id: 'al1', kind: 'music', title: '专辑名', poster: 'album-poster' }
+    let historyCalls = 0
+    let favoriteCalls = 0
+    const { wrapper } = await mountView(async (path: string, options: any = {}) => {
+      if (path === '/me/history') {
+        historyCalls += 1
+        if (historyCalls === 1) {
+          return {
+            items: [
+              {
+                item: { id: 'tr1', kind: 'music.track', title: '曲目一', poster: 'track-poster' },
+                series: album,
+                progress: { percent: 0.5, finished: false, positionMs: 30_000, durationMs: 60_000 },
+              },
+            ],
+            total: 2,
+            page: 1,
+          }
+        }
+        expect(options.query).toEqual({ page: 2, page_size: 50 })
+        return { items: [{ item: movie, progress: { percent: 1, finished: true, positionMs: 10, durationMs: 10 } }], total: 2, page: 2 }
+      }
+      if (path === '/me/favorites') {
+        favoriteCalls += 1
+        if (favoriteCalls === 1) return { items: [movie], total: 2, page: 1 }
+        expect(options.query).toEqual({ page: 2, page_size: 60 })
+        return { items: [music], total: 2, page: 2 }
+      }
+      if (path === '/me/subscriptions') return { items: [], total: 0 }
+      return {}
+    })
+    await flushPromises()
+    const first = wrapper.find('.h-card')
+    expect(first.attributes('href')).toBe('/item/al1')
+    expect(first.find('.h-card__thumb-img').attributes('src')).toContain('album-poster')
+    const moreHistory = wrapper.find('.me-load-more button')
+    expect(moreHistory.text()).toContain('1 / 2')
+    await moreHistory.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.h-card')).toHaveLength(2)
+    expect(mockedApi).toHaveBeenCalledWith('/me/history', { query: { page: 2, page_size: 50 } })
+
+    await wrapper.findAll('.tab-btn')[1].trigger('click')
+    expect(wrapper.findAll('.fav-grid .pcard')).toHaveLength(1)
+    await wrapper.find('.me-load-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.fav-grid .pcard')).toHaveLength(2)
+    expect(mockedApi).toHaveBeenCalledWith('/me/favorites', { query: { page: 2, page_size: 60 } })
+  })
+
   it('shows loading skeletons then profile, history cards and favorites', async () => {
     let resolveHistory!: (v: any) => void
     const router = await makeTestRouter('/me')

@@ -103,6 +103,27 @@ describe('UsersView.vue', () => {
     expect(buttonWithText(rows[2].find('.cell-actions'), '编辑').exists()).toBe(true)
   })
 
+  it('copies a user ID to the clipboard', async () => {
+    setupAuth()
+    mockApi.mockResolvedValue({ items: users })
+    const wrapper = mountView()
+    await flushPromises()
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    const row = wrapper.findAll('.n-data-table-row')[1]
+    expect(row.find('.cell-id').text()).toContain('u2')
+    const copyBtn = row.find('.cell-id button')
+    expect(copyBtn.attributes('aria-label')).toBe('复制用户 ID')
+    await copyBtn.trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith('u2')
+    expect(message.success).toHaveBeenCalledWith('已复制用户 ID')
+
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    await copyBtn.trigger('click')
+    await flushPromises()
+    expect(message.warning).toHaveBeenCalledWith('复制失败，请手动复制用户 ID')
+  })
+
   it('handles load failure and manual refresh', async () => {
     setupAuth()
     mockApi.mockRejectedValueOnce(new Error('用户列表失败')).mockResolvedValueOnce({ items: users })

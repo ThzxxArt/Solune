@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Camera, Image as ImageIcon } from 'lucide-vue-next'
 import MediaImage from '@/components/MediaImage.vue'
 import { api, errorMessage } from '@/lib/api'
@@ -7,13 +7,19 @@ import { t } from '@/lib/i18n'
 import { withBase } from '@/lib/runtime'
 import type { Item, Library } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
+import { useUiStore } from '@/stores/ui'
 
 const libraryStore = useLibraryStore()
+const ui = useUiStore()
 
 const library = ref<Library | null>(null)
 const albums = ref<Item[]>([])
+const total = ref(0)
+const page = ref(1)
 const loading = ref(true)
+const loadingMore = ref(false)
 const error = ref('')
+const hasMore = computed(() => albums.value.length < total.value)
 
 async function load() {
   loading.value = true
@@ -24,15 +30,38 @@ async function load() {
     if (!lib) {
       library.value = null
       albums.value = []
+      total.value = 0
       return
     }
     library.value = lib
     const res = await api(`/libraries/${lib.id}/items`, { query: { sort: 'recent', page_size: 100 } })
     albums.value = res.items || []
+    total.value = res.total ?? albums.value.length
+    page.value = 1
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
     loading.value = false
+  }
+}
+
+async function loadMore() {
+  const lib = library.value
+  if (!lib || loadingMore.value || !hasMore.value) return
+  loadingMore.value = true
+  try {
+    const next = page.value + 1
+    const res = await api(`/libraries/${lib.id}/items`, {
+      query: { sort: 'recent', page: next, page_size: 100 },
+    })
+    const existing = new Set(albums.value.map((album) => album.id))
+    albums.value = [...albums.value, ...(res.items || []).filter((album: Item) => !existing.has(album.id))]
+    total.value = res.total ?? albums.value.length
+    page.value = next
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    loadingMore.value = false
   }
 }
 
@@ -89,6 +118,11 @@ watch(
           <small>{{ t('相册') }}</small>
         </div>
       </router-link>
+    </div>
+    <div v-if="!loading && !error && albums.length && hasMore" class="grid-more">
+      <button class="btn btn-ghost" type="button" :disabled="loadingMore" @click="loadMore">
+        {{ loadingMore ? t('加载中…') : t('加载更多（已显示 {shown} / {total}）', { shown: albums.length, total }) }}
+      </button>
     </div>
   </div>
 </template>
@@ -238,6 +272,11 @@ watch(
   line-height: 1.8;
   color: var(--sol-text-2);
   margin-bottom: 8px;
+}
+.grid-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 20px;
 }
 @media (max-width: 640px) {
   .album-grid {

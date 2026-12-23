@@ -104,6 +104,8 @@ const showCast = ref(false)
 const castDevices = ref<any[]>([])
 const castLoading = ref(false)
 const castBusy = ref('')
+const castControlBusy = ref(false)
+const activeCast = ref<{ itemId: string; deviceId: string; name: string; paused: boolean } | null>(null)
 
 // Quality profiles (backend `/playback/profiles` merged with transcode.profile plugins)
 const profiles = ref<{ id: string; label: string; description?: string; maxHeight?: number; maxrateKbps?: number }[]>([])
@@ -647,12 +649,38 @@ async function castTo(device: any) {
         mime: current.mode === 'direct' ? 'video/mp4' : 'application/vnd.apple.mpegurl',
       },
     })
+    if (attachedVideo && !attachedVideo.paused) attachedVideo.pause()
+    else if (art && typeof (art as any).pause === 'function' && !(art as any).paused) (art as any).pause()
+    activeCast.value = { itemId: current.itemId, deviceId: device.id, name: device.name || device.id, paused: false }
     ui.toast(t('已投屏到「{name}」', { name: device.name }), 'success', 2200)
     showCast.value = false
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
     castBusy.value = ''
+  }
+}
+
+async function castControl(action: 'play' | 'pause' | 'stop') {
+  const cast = activeCast.value
+  if (!cast || castControlBusy.value) return
+  castControlBusy.value = true
+  try {
+    await api('/cast/control', {
+      method: 'POST',
+      body: { deviceId: cast.deviceId, action },
+    })
+    if (action === 'stop') {
+      activeCast.value = null
+      ui.toast(t('已停止投屏'), 'info', 1800)
+    } else {
+      cast.paused = action === 'pause'
+      ui.toast(action === 'pause' ? t('已暂停投屏') : t('已继续播放'), 'info', 1800)
+    }
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    castControlBusy.value = false
   }
 }
 
@@ -1464,12 +1492,22 @@ function advanceTo(next: Item) {
 
           <!-- 投屏 -->
           <div class="player-pop">
-            <button class="player-pill" :class="{ on: showCast }" type="button" :aria-label="t('投屏')" @click="toggleCast">
+            <button class="player-pill" :class="{ on: showCast || !!activeCast }" type="button" :aria-label="t('投屏')" @click="toggleCast">
               <Cast :size="16" />
               <span class="hide-xs">{{ t('投屏') }}</span>
             </button>
             <div v-if="showCast" class="player-menu cast-menu">
-              <p class="player-menu__label">{{ t('投屏到 DLNA 设备') }}</p>
+              <template v-if="activeCast">
+                <p class="player-menu__label">{{ t('正在投屏到「{name}」', { name: activeCast.name }) }}</p>
+                <div class="cast-active">
+                  <button type="button" :disabled="castControlBusy" @click="castControl(activeCast.paused ? 'play' : 'pause')">
+                    {{ castControlBusy ? t('处理中…') : activeCast.paused ? t('继续播放') : t('暂停') }}
+                  </button>
+                  <button type="button" :disabled="castControlBusy" @click="castControl('stop')">{{ t('停止投屏') }}</button>
+                </div>
+                <p class="player-menu__label">{{ t('投屏到其他 DLNA 设备') }}</p>
+              </template>
+              <p v-else class="player-menu__label">{{ t('投屏到 DLNA 设备') }}</p>
               <p v-if="castLoading" class="player-menu__empty">{{ t('正在搜索局域网设备…') }}</p>
               <ul v-else-if="castDevices.length" class="cast-list">
                 <li v-for="device in castDevices" :key="device.id">
@@ -2617,6 +2655,25 @@ function advanceTo(next: Item) {
 .cast-refresh {
   width: 100%;
   margin-top: 4px;
+}
+.cast-active {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.cast-active button {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cast-active button:hover:not(:disabled) {
+  background: rgba(246, 182, 75, 0.2);
+  border-color: rgba(246, 182, 75, 0.5);
 }
 .skip-block__status small.suggested {
   color: var(--sol-gold, #f6b64b);
