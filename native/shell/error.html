@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'"
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#070810" />
+    <title>无法连接到 Solune</title>
+    <link rel="stylesheet" href="shell.css" />
+  </head>
+  <body>
+    <main class="shell-card">
+      <div class="brand">
+        <span class="mark" aria-hidden="true">拾</span>
+        <div>
+          <strong>Solune · 拾光</strong>
+          <small>客户端连接中断</small>
+        </div>
+      </div>
+      <h1>无法连接到 Solune 服务器</h1>
+      <p class="lead">连接可能因为服务未启动、网络切换或地址变更而中断。你可以直接重试，或重新配置服务器地址。</p>
+      <div class="saved" id="saved" hidden>
+        <div class="saved__text">
+          <small>当前服务器</small>
+          <code id="saved-url"></code>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="retry-button" class="btn btn-primary" type="button">重试连接</button>
+        <button id="setup-button" class="btn btn-secondary" type="button">切换服务器</button>
+      </div>
+      <p id="error-status" class="status" role="status" aria-live="polite"></p>
+      <p class="hint">
+        如果服务运行在另一台设备，请确认手机与电脑连接到同一网络，并允许防火墙放行服务端口。返回配置页可修改服务器地址或清除已保存地址。
+      </p>
+    </main>
+    <script src="error.js"></script>
+  </body>
+</html>

@@ -275,16 +275,58 @@ def test_native_shell_setup_pages_are_configurable():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    tauri_html = (root / "desktop/tauri/web-shell/index.html").read_text(encoding="utf-8")
-    capacitor_html = (root / "mobile/capacitor/www/index.html").read_text(encoding="utf-8")
-    capacitor_config = (root / "mobile/capacitor/capacitor.config.ts").read_text(encoding="utf-8")
+    shell_dir = root / "native/shell"
+    shell_index = (shell_dir / "index.html").read_text(encoding="utf-8")
+    shell_js = (shell_dir / "shell.js").read_text(encoding="utf-8")
+    error_html = (shell_dir / "error.html").read_text(encoding="utf-8")
+    error_js = (shell_dir / "error.js").read_text(encoding="utf-8")
     tauri_config = json.loads((root / "desktop/tauri/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
-    for html in (tauri_html, capacitor_html):
-        assert "solune.serverUrl" in html
-        assert "params.has('setup')" in html
-        assert "http:" in html and "https:" in html
-    assert "SOLUNE_MOBILE_URL" in capacitor_config
-    assert tauri_config["build"]["frontendDist"] == "../web-shell"
+    tauri_main = (root / "desktop/tauri/src-tauri/src/main.rs").read_text(encoding="utf-8")
+    capacitor_config = (root / "mobile/capacitor/capacitor.config.ts").read_text(encoding="utf-8")
+    android_activity = (
+        root / "mobile/capacitor/android/app/src/main/java/com/thzxxart/solune/MainActivity.java"
+    ).read_text(encoding="utf-8")
+    android_manifest = (root / "mobile/capacitor/android/app/src/main/AndroidManifest.xml").read_text(
+        encoding="utf-8"
+    )
+    android_gradle = (root / "mobile/capacitor/android/app/build.gradle").read_text(encoding="utf-8")
+    ios_plist = (root / "mobile/capacitor/ios/App/App/Info.plist").read_text(encoding="utf-8")
+    ios_podfile = (root / "mobile/capacitor/ios/App/Podfile").read_text(encoding="utf-8")
+
+    assert "solune.serverUrl" in shell_js
+    assert "params.has('setup')" in shell_js
+    assert "http:" in shell_js and "https:" in shell_js
+    assert "/healthz" in shell_js and "__soluneShell" in shell_js
+    assert "AbortController" in shell_js and "SoluneNative" in shell_js
+    assert "script-src 'self'" in shell_index and "<script>" not in shell_index
+    assert "SoluneNative" in error_js and "index.html?setup=1" in error_js
+    assert "Content-Security-Policy" in error_html and "<script>" not in error_html
+    assert tauri_config["build"]["frontendDist"] == "../../../native/shell"
+    assert tauri_config["app"]["windows"] == []
+    assert "icons/icon.ico" in tauri_config["bundle"]["icon"]
+    assert (root / "desktop/tauri/src-tauri/icons/icon.ico").is_file()
+    assert "on_navigation" in tauri_main and "on_new_window" in tauri_main
+    assert "切换服务器" in tauri_main and "classify_navigation" in tauri_main
+    assert "webDir: '../../native/shell'" in capacitor_config
+    assert "errorPath: 'error.html'" in capacitor_config
+    assert "androidScheme: 'http'" in capacitor_config
+    assert "SoluneMobile/0.1.0 iOS" in capacitor_config
+    assert "SoluneNative" in android_activity
+    assert "ServerUrlPolicy" in android_activity
+    assert "setServerUrl" in android_activity and "setErrorPath" in android_activity
+    assert "OnBackPressedDispatcher" in android_activity
+    assert (
+        root / "mobile/capacitor/android/app/src/main/java/com/thzxxart/solune/ServerUrlPolicy.java"
+    ).is_file()
+    assert (
+        root / "mobile/capacitor/android/app/src/test/java/com/thzxxart/solune/ServerUrlPolicyTest.java"
+    ).is_file()
+    assert "solune-tray" in tauri_main and "show_menu_on_left_click" in tauri_main
+    assert 'android:allowBackup="false"' in android_manifest
+    assert 'android:usesCleartextTraffic="true"' in android_manifest
+    assert 'versionName "0.1.0"' in android_gradle
+    assert "NSAllowsArbitraryLoads" in ios_plist and "<string>audio</string>" in ios_plist
+    assert "CapacitorBrowser" in ios_podfile
 
 
 def test_admin_review_offset_and_dynamic_job_types(admin_client):

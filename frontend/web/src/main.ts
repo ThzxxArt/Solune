@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
+import { installNativeLinkHandling } from './lib/native'
 import { initTvMode } from './lib/tv'
 import { BASE_PATH, withBase } from './lib/runtime'
 import { useUiStore } from './stores/ui'
@@ -23,6 +24,7 @@ const app = createApp(App)
 app.use(pinia)
 useUiStore(pinia).initTheme()
 initTvMode()
+installNativeLinkHandling()
 app.use(router)
 app.use(VueQueryPlugin, { queryClient })
 app.mount('#app')

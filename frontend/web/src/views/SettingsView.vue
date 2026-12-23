@@ -11,6 +11,7 @@ import {
   Save,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Sun,
   Trash2,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-vue-next'
 import { api, errorMessage, tokenStore } from '@/lib/api'
 import { locale, localizedDate, setLocale, t } from '@/lib/i18n'
+import { isNativeShell, openServerSettings } from '@/lib/native'
 import { isTvMode, setTvMode } from '@/lib/tv'
 import type { ThemeName } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
@@ -27,6 +29,11 @@ import { useUiStore } from '@/stores/ui'
 const auth = useAuthStore()
 const libraryStore = useLibraryStore()
 const ui = useUiStore()
+const nativeShell = isNativeShell()
+
+function switchNativeServer() {
+  openServerSettings()
+}
 
 const nameDraft = ref(auth.user?.displayName || '')
 const savingName = ref(false)
@@ -497,6 +504,26 @@ async function restartOnboarding() {
         </div>
         <button class="btn btn-ghost btn-sm" type="button" @click="restartOnboarding">
           <Sparkles :size="15" /> {{ t('重新查看新手引导') }}
+        </button>
+      </div>
+    </section>
+
+    <!-- Native shell server configuration -->
+    <section v-if="nativeShell" class="set-card glass" data-testid="native-server-card">
+      <div class="set-card__head">
+        <span class="set-card__icon"><Smartphone :size="19" /></span>
+        <div>
+          <h2>{{ t('客户端服务器') }}</h2>
+          <p>{{ t('当前正在原生桌面或移动客户端中运行；切换服务器会回到连接设置页并重新检查服务地址。') }}</p>
+        </div>
+      </div>
+      <div class="set-row">
+        <div>
+          <strong>{{ t('切换 Solune 服务器') }}</strong>
+          <small>{{ t('重新填写服务器地址并连接另一台自托管 Solune 服务。') }}</small>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="button" @click="switchNativeServer">
+          <Smartphone :size="15" /> {{ t('切换服务器') }}
         </button>
       </div>
     </section>

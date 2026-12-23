@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src http: https:; img-src 'self' data:; base-uri 'none'"
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#070810" />
+    <title>Solune · 拾光</title>
+    <link rel="stylesheet" href="shell.css" />
+  </head>
+  <body>
+    <main class="shell-card">
+      <div class="brand">
+        <span class="mark" aria-hidden="true">拾</span>
+        <div>
+          <strong>Solune · 拾光</strong>
+          <small>客户端连接设置</small>
+        </div>
+      </div>
+
+      <h1>连接你的拾光服务</h1>
+      <p class="lead">
+        客户端本身不保存媒体文件，只需要填写你自托管 Solune 服务的地址。连接前会先检查服务是否可用，地址会保存在当前设备，下次启动自动进入。
+      </p>
+
+      <form id="connect-form" novalidate>
+        <label for="server-url">服务器地址</label>
+        <input
+          id="server-url"
+          name="server"
+          type="url"
+          inputmode="url"
+          autocomplete="url"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="http://127.0.0.1:8000"
+          aria-describedby="connect-status"
+          required
+        />
+        <div class="actions">
+          <button id="connect-button" class="btn btn-primary" type="submit">连接并进入</button>
+          <button id="retry-button" class="btn btn-secondary" type="button" hidden>重试连接</button>
+        </div>
+        <p id="connect-status" class="status" role="status" aria-live="polite"></p>
+      </form>
+
+      <div id="saved-server" class="saved" hidden>
+        <div class="saved__text">
+          <small>已保存的服务器</small>
+          <code id="saved-server-url"></code>
+        </div>
+        <button id="clear-button" class="link-button" type="button">清除地址</button>
+      </div>
+
+      <p class="hint">
+        本机示例：<code>http://127.0.0.1:8000</code>；Android 模拟器访问宿主机请使用
+        <code>http://10.0.2.2:8000</code>。局域网或公网请填写设备可访问的地址，公网建议使用
+        <code>https://</code>；部署在子路径时可直接填写 <code>https://example.com/solune</code>。需要重新配置时追加
+        <code>?setup=1</code>。
+      </p>
+      <p class="version" id="shell-version">Solune 客户端 · v0.1.0</p>
+    </main>
+    <script src="shell.js"></script>
+  </body>
+</html>

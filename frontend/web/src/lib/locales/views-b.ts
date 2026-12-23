@@ -432,6 +432,17 @@ const dict: Record<string, string> = {
   '加载更多收藏': 'Load more favorites',
   '加载更多照片': 'Load more photos',
   '孩子': 'Children',
+  '当前处于离线状态，请检查网络连接': 'You are offline. Check your network connection.',
+  'Solune 拾光': 'Solune',
+  '视频': 'Video',
+  // Native shell settings
+  '客户端服务器': 'Client server',
+  '当前正在原生桌面或移动客户端中运行；切换服务器会回到连接设置页并重新检查服务地址。':
+    'You are running in the native desktop or mobile client. Switching servers returns to the connection screen and checks the new address again.',
+  '切换 Solune 服务器': 'Switch Solune server',
+  '重新填写服务器地址并连接另一台自托管 Solune 服务。':
+    'Enter another server address to connect to a different self-hosted Solune instance.',
+  '切换服务器': 'Switch server',
   // Example search suggestions
   '让子弹飞': 'Let the Bullets Fly',
   '漫长的季节': 'The Long Season',

@@ -1,8 +1,379 @@
 // Prevents an additional console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::NewWindowResponse;
+use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+const WINDOW_LABEL: &str = "main";
+const WINDOW_TITLE: &str = "Solune · 拾光";
+
+/// Shared navigation state for the single main webview.
+///
+/// The first remote origin visited after the local setup page is treated as the configured Solune
+/// server. Same-origin navigation stays inside the app; links to any other origin are handed to the
+/// system browser instead of being loaded in the privileged desktop webview. Returning to the local
+/// setup page clears the active origin so the user can switch servers safely.
+#[derive(Clone, Default)]
+struct ShellState {
+    local_base: Arc<Mutex<Option<Url>>>,
+    active_origin: Arc<Mutex<Option<String>>>,
+    quitting: Arc<AtomicBool>,
+}
+
+impl ShellState {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NavAction {
+    Allow,
+    OpenExternal,
+    Block,
+}
+
+fn is_local_shell_url(url: &Url) -> bool {
+    url.scheme() == "tauri"
+        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"))
+}
+
+fn fallback_local_url() -> Url {
+    let raw = if cfg!(windows) {
+        "http://tauri.localhost/index.html"
+    } else {
+        "tauri://localhost/index.html"
+    };
+    Url::parse(raw).expect("static local shell URL must parse")
+}
+
+fn reset_url(local_base: &Url) -> Url {
+    let mut url = local_base.clone();
+    url.set_path("/index.html");
+    url.set_query(Some("setup=1"));
+    url.set_fragment(None);
+    url
+}
+
+fn classify_navigation(url: &Url, state: &ShellState) -> NavAction {
+    if is_local_shell_url(url) {
+        if let Ok(mut active) = state.active_origin.lock() {
+            *active = None;
+        }
+        return NavAction::Allow;
+    }
+    if matches!(url.scheme(), "http" | "https") {
+        let origin = url.origin().ascii_serialization();
+        let mut active = match state.active_origin.lock() {
+            Ok(guard) => guard,
+            Err(_) => return NavAction::Block,
+        };
+        match active.as_deref() {
+            None => {
+                *active = Some(origin);
+                NavAction::Allow
+            }
+            Some(current) if current == origin => NavAction::Allow,
+            Some(_) => NavAction::OpenExternal,
+        }
+    } else if matches!(url.scheme(), "mailto" | "tel") {
+        NavAction::OpenExternal
+    } else {
+        NavAction::Block
+    }
+}
+
+fn should_open_external(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https" | "mailto" | "tel")
+}
+
+fn open_external(url: &Url) {
+    let target = url.as_str();
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", target])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(target).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
+    {
+        let _ = target;
+    }
+}
+
+fn build_menu<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<tauri::menu::Menu<R>> {
+    let reload = MenuItem::with_id(app, "reload", "刷新页面", true, Some("CmdOrCtrl+R"))?;
+    let reconfigure = MenuItem::with_id(app, "reconfigure", "切换服务器…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 Solune", true, Some("CmdOrCtrl+Q"))?;
+    let submenu = SubmenuBuilder::new(app, "Solune")
+        .item(&reload)
+        .item(&reconfigure)
+        .separator()
+        .item(&quit)
+        .build()?;
+    MenuBuilder::new(app).item(&submenu).build()
+}
+
+fn build_tray_menu<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<tauri::menu::Menu<R>> {
+    let show = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
+    let reconfigure = MenuItem::with_id(app, "reconfigure", "切换服务器…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 Solune", true, None::<&str>)?;
+    MenuBuilder::new(app)
+        .item(&show)
+        .item(&reconfigure)
+        .separator()
+        .item(&quit)
+        .build()
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn quit_app(app: &tauri::AppHandle) {
+    let state = app.state::<ShellState>();
+    state.quitting.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+fn install_tray(app: &tauri::App) {
+    let menu = match build_tray_menu(app) {
+        Ok(menu) => menu,
+        Err(error) => {
+            eprintln!("failed to build Solune tray menu: {error}");
+            return;
+        }
+    };
+    let mut builder = TrayIconBuilder::with_id("solune-tray")
+        .tooltip(WINDOW_TITLE)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    if let Err(error) = builder.build(app) {
+        // A missing tray implementation (e.g. headless session) must not block the app.
+        eprintln!("failed to create Solune tray icon: {error}");
+    }
+}
+
 fn main() {
     tauri::Builder::default()
+        .manage(ShellState::new())
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show_main_window(app),
+            "reload" => {
+                if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+                    let _ = window.reload();
+                }
+            }
+            "reconfigure" => {
+                if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+                    let state = app.state::<ShellState>();
+                    let local_base = state
+                        .local_base
+                        .lock()
+                        .ok()
+                        .and_then(|guard| guard.clone())
+                        .unwrap_or_else(fallback_local_url);
+                    if let Ok(mut active) = state.active_origin.lock() {
+                        *active = None;
+                    }
+                    let _ = window.navigate(reset_url(&local_base));
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            "quit" => quit_app(app),
+            _ => {}
+        })
+        .setup(|app| {
+            let menu = build_menu(app)?;
+            let navigation_state = app.state::<ShellState>().inner().clone();
+            let window =
+                WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+                    .title(WINDOW_TITLE)
+                    .inner_size(1280.0, 820.0)
+                    .min_inner_size(960.0, 640.0)
+                    .resizable(true)
+                    .center()
+                    .menu(menu)
+                    .on_navigation(
+                        move |url| match classify_navigation(url, &navigation_state) {
+                            NavAction::Allow => true,
+                            NavAction::OpenExternal => {
+                                open_external(url);
+                                false
+                            }
+                            NavAction::Block => false,
+                        },
+                    )
+                    .on_new_window(move |url, _features| {
+                        // Only keep the primary webview inside the shell; external links open in the system browser.
+                        if should_open_external(&url) {
+                            open_external(&url);
+                        }
+                        NewWindowResponse::Deny
+                    })
+                    .on_document_title_changed(|window, title| {
+                        let title = title.trim();
+                        if title.is_empty() {
+                            let _ = window.set_title(WINDOW_TITLE);
+                        } else if title.contains("Solune") || title.contains("拾光") {
+                            let _ = window.set_title(title);
+                        } else {
+                            let _ = window.set_title(&format!("{title} · Solune 拾光"));
+                        }
+                    })
+                    .build()?;
+
+            let local_base = window
+                .url()
+                .ok()
+                .filter(is_local_shell_url)
+                .unwrap_or_else(fallback_local_url);
+            if let Ok(mut guard) = app.state::<ShellState>().local_base.lock() {
+                *guard = Some(local_base);
+            }
+
+            // Closing the window hides it to the tray; use the tray / menu "退出 Solune" to quit.
+            let window_to_hide = window.clone();
+            let state_for_close = app.state::<ShellState>().inner().clone();
+            window.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if !state_for_close.quitting.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window_to_hide.hide();
+                    }
+                }
+            });
+
+            install_tray(app);
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running Solune desktop shell");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(value: &str) -> Url {
+        Url::parse(value).expect("test URL must parse")
+    }
+
+    #[test]
+    fn local_shell_urls_are_recognized_without_matching_local_servers() {
+        assert!(is_local_shell_url(&parse("tauri://localhost/index.html")));
+        assert!(is_local_shell_url(&parse(
+            "http://tauri.localhost/index.html"
+        )));
+        assert!(!is_local_shell_url(&parse("http://localhost:8000/")));
+        assert!(!is_local_shell_url(&parse("https://media.example.com/")));
+    }
+
+    #[test]
+    fn first_remote_origin_is_locked_and_other_origins_are_external() {
+        let state = ShellState::new();
+        let server = parse("https://media.example.com");
+        assert_eq!(classify_navigation(&server, &state), NavAction::Allow);
+        assert_eq!(
+            classify_navigation(&parse("https://media.example.com/item/42?tab=info"), &state),
+            NavAction::Allow
+        );
+        assert_eq!(
+            classify_navigation(&parse("https://other.example.org/"), &state),
+            NavAction::OpenExternal
+        );
+        // Rejected navigation must not replace the active server origin.
+        assert_eq!(
+            classify_navigation(&parse("https://media.example.com/login"), &state),
+            NavAction::Allow
+        );
+    }
+
+    #[test]
+    fn local_shell_navigation_resets_active_origin_for_server_switching() {
+        let state = ShellState::new();
+        assert_eq!(
+            classify_navigation(&parse("https://old.example.com/"), &state),
+            NavAction::Allow
+        );
+        assert_eq!(
+            classify_navigation(&parse("https://new.example.com/"), &state),
+            NavAction::OpenExternal
+        );
+        assert_eq!(
+            classify_navigation(&parse("tauri://localhost/index.html?setup=1"), &state),
+            NavAction::Allow
+        );
+        assert_eq!(
+            classify_navigation(&parse("https://new.example.com/"), &state),
+            NavAction::Allow
+        );
+    }
+
+    #[test]
+    fn unsupported_schemes_are_blocked_and_messaging_links_are_external() {
+        let state = ShellState::new();
+        assert_eq!(
+            classify_navigation(&parse("file:///etc/passwd"), &state),
+            NavAction::Block
+        );
+        assert_eq!(
+            classify_navigation(&parse("javascript:alert(1)"), &state),
+            NavAction::Block
+        );
+        assert_eq!(
+            classify_navigation(&parse("mailto:admin@example.com"), &state),
+            NavAction::OpenExternal
+        );
+        assert_eq!(
+            classify_navigation(&parse("tel:+8613800138000"), &state),
+            NavAction::OpenExternal
+        );
+    }
+
+    #[test]
+    fn reset_url_returns_to_bundled_setup_page() {
+        let base = parse("tauri://localhost/index.html?foo=1#fragment");
+        assert_eq!(
+            reset_url(&base).as_str(),
+            "tauri://localhost/index.html?setup=1"
+        );
+        let windows = parse("http://tauri.localhost/");
+        assert_eq!(
+            reset_url(&windows).as_str(),
+            "http://tauri.localhost/index.html?setup=1"
+        );
+    }
 }

@@ -3,18 +3,27 @@ import type { CapacitorConfig } from '@capacitor/cli'
 const config: CapacitorConfig = {
   appId: 'com.thzxxart.solune',
   appName: 'Solune 拾光',
-  webDir: 'www',
+  webDir: '../../native/shell',
+  loggingBehavior: 'debug',
+  backgroundColor: '#070810',
   server: {
-    // Point to your Solune server. http://10.0.2.2:8000 is the Android emulator's host loopback.
-    // Use an https:// origin for production.
-    url: process.env.SOLUNE_MOBILE_URL || 'http://10.0.2.2:8000',
-    cleartext: true,
+    hostname: 'localhost',
+    androidScheme: 'http',
+    iosScheme: 'capacitor',
+    errorPath: 'error.html',
+    // iOS loads the configured server inside the WebView from the bundled setup page.
+    // Android overrides this with a localhost-only allowlist because MainActivity sets
+    // server.url dynamically from native preferences.
+    allowNavigation: ['*'],
   },
   android: {
     backgroundColor: '#070810',
+    appendUserAgent: 'SoluneMobile/0.1.0 Android',
   },
   ios: {
     contentInset: 'automatic',
+    backgroundColor: '#070810',
+    appendUserAgent: 'SoluneMobile/0.1.0 iOS',
   },
 }
 

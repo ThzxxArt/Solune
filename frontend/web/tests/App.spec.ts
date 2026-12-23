@@ -78,4 +78,37 @@ describe('App', () => {
     expect(wrapper.find('.bare-view').exists()).toBe(true)
     expect(wrapper.find('.shell-stub').exists()).toBe(false)
   })
+
+  it('shows an offline banner when the browser loses connectivity', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'onLine')
+    let online = true
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => online })
+    try {
+      const router = await makeRouter('/bare')
+      const auth = useAuthStore(pinia)
+      auth.user = null
+      const wrapper = mount(App, {
+        global: { plugins: [pinia, router], stubs: { AppShell: ShellStub } },
+      })
+      await flushPromises()
+      expect(wrapper.find('.offline-banner').exists()).toBe(false)
+
+      online = false
+      window.dispatchEvent(new Event('offline'))
+      await flushPromises()
+      expect(wrapper.find('.offline-banner').exists()).toBe(true)
+      expect(wrapper.find('.offline-banner').text()).toContain('当前处于离线状态')
+
+      online = true
+      window.dispatchEvent(new Event('online'))
+      await flushPromises()
+      expect(wrapper.find('.offline-banner').exists()).toBe(false)
+
+      wrapper.unmount()
+      window.dispatchEvent(new Event('offline'))
+    } finally {
+      if (original) Object.defineProperty(navigator, 'onLine', original)
+      else delete (navigator as any).onLine
+    }
+  })
 })

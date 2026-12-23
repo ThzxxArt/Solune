@@ -415,6 +415,30 @@ describe('SettingsView', () => {
     expect(wrapper.text()).toContain('还没有创建任何 API 密钥。')
   })
 
+  it('shows the native server card only inside native shells and opens server setup', async () => {
+    const { wrapper } = await mountView()
+    expect(wrapper.find('[data-testid="native-server-card"]').exists()).toBe(false)
+
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 SoluneMobile/0.1.0 iOS',
+    })
+    const openSetup = vi.fn()
+    ;(window as any).SoluneNative = { openSetup }
+    try {
+      const native = await mountView()
+      const card = native.wrapper.find('[data-testid="native-server-card"]')
+      expect(card.exists()).toBe(true)
+      expect(card.text()).toContain('客户端服务器')
+      expect(card.text()).toContain('切换 Solune 服务器')
+      await card.find('.set-row button').trigger('click')
+      expect(openSetup).toHaveBeenCalledTimes(1)
+    } finally {
+      delete (window as any).SoluneNative
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 jsdom' })
+    }
+  })
+
   it('toggles TV focus mode, persists the preference and reflects stored state', async () => {
     const { wrapper, auth } = await mountView()
     const ui = useUiStore(pinia)

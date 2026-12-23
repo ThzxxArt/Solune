@@ -37,6 +37,12 @@ import {
   type DanmakuSettings,
 } from '@/lib/danmaku'
 import { formatDuration, topKind } from '@/lib/media'
+import {
+  installMediaActions,
+  setMediaMetadata,
+  setMediaPlaybackState,
+  setMediaPosition,
+} from '@/lib/media-session'
 import type { Item, PartySync, PlaybackDecision, SkipMark, SkipMarkSuggestion, SkipMarks } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
@@ -143,6 +149,7 @@ let hideTimer: number | undefined
 let hudTimer: number | undefined
 let finished = false
 let readyHandler: (() => void) | null = null
+let disposeMediaActions: (() => void) | null = null
 let attachedVideo: HTMLVideoElement | null = null
 let applyingRemote = false
 let resyncTimer: number | undefined
@@ -287,8 +294,69 @@ function destroyAss() {
   if (handle) void handle.destroy()
 }
 
+function setupVideoMediaSession() {
+  disposeMediaActions?.()
+  disposeMediaActions = null
+  const current = item.value
+  if (!current) return
+  const isEpisode = current.kind.endsWith('.episode') || !!current.series
+  const seriesTitle = current.series?.title || ''
+  setMediaMetadata({
+    title: titleText.value || current.title,
+    artist: isEpisode ? seriesTitle : t('Solune 拾光'),
+    album: isEpisode && seriesTitle ? seriesTitle : t('视频'),
+    artwork: current.poster || current.series?.poster || null,
+  })
+  const video = () => art?.video || null
+  const seekBy = (delta: number) => {
+    const el = video()
+    if (!el) return
+    const max = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Number.POSITIVE_INFINITY
+    el.currentTime = Math.max(0, Math.min(max, (el.currentTime || 0) + delta))
+  }
+  disposeMediaActions = installMediaActions({
+    play: () => {
+      const el = video()
+      if (el && el.paused) void el.play().catch(() => undefined)
+    },
+    pause: () => video()?.pause(),
+    stop: () => {
+      const el = video()
+      if (!el) return
+      el.pause()
+      el.currentTime = 0
+    },
+    nexttrack: () => {
+      if (nextTarget.value) playNext()
+    },
+    previoustrack: () => {
+      const el = video()
+      if (el) el.currentTime = 0
+    },
+    seekto: (details) => {
+      const el = video()
+      if (!el || typeof details.seekTime !== 'number' || !Number.isFinite(details.seekTime)) return
+      const max = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Number.POSITIVE_INFINITY
+      el.currentTime = Math.max(0, Math.min(max, details.seekTime))
+    },
+    seekbackward: (details) => {
+      const offset = typeof details.seekOffset === 'number' && details.seekOffset > 0 ? details.seekOffset : 10
+      seekBy(-offset)
+    },
+    seekforward: (details) => {
+      const offset = typeof details.seekOffset === 'number' && details.seekOffset > 0 ? details.seekOffset : 10
+      seekBy(offset)
+    },
+  })
+}
+
 function destroyPlayer() {
   destroyAss()
+  disposeMediaActions?.()
+  disposeMediaActions = null
+  setMediaMetadata(null)
+  setMediaPlaybackState('none')
+  setMediaPosition(null)
   if (progressTimer) {
     window.clearInterval(progressTimer)
     progressTimer = undefined
@@ -406,12 +474,14 @@ function queueGuestResync() {
 
 function onVideoPlay() {
   if (!art) return
+  setMediaPlaybackState('playing')
   if (party.active && party.isHost) party.sendControl('play', (art.currentTime || 0) * 1000)
   else if (party.active && !party.isHost && !applyingRemote) queueGuestResync()
 }
 
 function onVideoPause() {
   if (!art) return
+  setMediaPlaybackState('paused')
   if (party.active && party.isHost) {
     if (!finished) party.sendControl('pause', (art.currentTime || 0) * 1000)
   } else if (party.active && !party.isHost && !applyingRemote && !finished) {
@@ -1051,6 +1121,15 @@ function mountPlayer(d: PlaybackDecision) {
     attachedVideo.addEventListener('play', onVideoPlay)
     attachedVideo.addEventListener('pause', onVideoPause)
     attachedVideo.addEventListener('seeked', onVideoSeeked)
+    setupVideoMediaSession()
+    setMediaPlaybackState(attachedVideo.paused ? 'paused' : 'playing')
+    if (Number.isFinite(attachedVideo.duration) && attachedVideo.duration > 0) {
+      setMediaPosition({
+        duration: attachedVideo.duration,
+        position: attachedVideo.currentTime || 0,
+        rate: attachedVideo.playbackRate || 1,
+      })
+    }
     danmakuRenderer?.attach(danmakuCanvas.value)
     danmakuRenderer?.setComments(danmakuComments.value)
     danmakuRenderer?.setSettings({ ...danmakuSettings.value })
@@ -1062,6 +1141,13 @@ function mountPlayer(d: PlaybackDecision) {
   player.on('video:timeupdate', () => {
     playbackTime.value = Number(player.currentTime) || 0
     if (Number.isFinite(player.duration) && player.duration > 0) playbackDuration.value = player.duration
+    if (Number.isFinite(player.duration) && player.duration > 0) {
+      setMediaPosition({
+        duration: player.duration,
+        position: Number(player.currentTime) || 0,
+        rate: player.playbackRate || 1,
+      })
+    }
     danmakuRenderer?.setTime(playbackTime.value)
     updateSkipWindow()
   })

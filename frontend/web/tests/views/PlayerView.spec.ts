@@ -262,6 +262,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  delete (navigator as any).mediaSession
+  delete (globalThis as any).MediaMetadata
   delete (window.history as any).length
 })
 
@@ -942,6 +944,96 @@ describe('PlayerView', () => {
       },
     })
     expect(lastArt().options.type).toBe('webm')
+  })
+
+  it('syncs Media Session metadata, controls and position state for video playback', async () => {
+    const handlers = new Map<string, (() => void) | null>()
+    const setPositionState = vi.fn()
+    const session: any = {
+      metadata: null,
+      playbackState: 'none',
+      setActionHandler: vi.fn((action: string, handler: any) => handlers.set(action, handler)),
+      setPositionState,
+    }
+    Object.defineProperty(navigator, 'mediaSession', { configurable: true, value: session })
+    ;(globalThis as any).MediaMetadata = class {
+      title: string
+      artist: string
+      album: string
+      artwork: unknown[]
+      constructor(init: any = {}) {
+        this.title = init.title || ''
+        this.artist = init.artist || ''
+        this.album = init.album || ''
+        this.artwork = init.artwork || []
+      }
+    }
+
+    const { wrapper } = await mountPlayer({
+      api: { item: { ...baseItem, poster: '/api/v1/items/it1/poster' } },
+    })
+    const art = lastArt()
+    const controls = controlVideo(art)
+    art.emit('ready')
+    await flushPromises()
+
+    expect(session.metadata).toMatchObject({ title: '电影标题', artist: 'Solune 拾光', album: '视频' })
+    expect(session.metadata.artwork[0].src).toContain('/api/v1/items/it1/poster')
+    expect(session.playbackState).toBe('playing')
+    expect([...handlers.keys()].sort()).toEqual([
+      'nexttrack',
+      'pause',
+      'play',
+      'previoustrack',
+      'seekbackward',
+      'seekforward',
+      'seekto',
+      'stop',
+    ])
+
+    handlers.get('pause')!({} as any)
+    expect(controls.pause).toHaveBeenCalled()
+    expect(session.playbackState).toBe('paused')
+    handlers.get('play')!({} as any)
+    await flushPromises()
+    expect(controls.play).toHaveBeenCalled()
+    expect(session.playbackState).toBe('playing')
+
+    handlers.get('seekto')!({} as any)
+    expect(art.video.currentTime).toBe(0)
+    handlers.get('seekto')!({ seekTime: 90 } as any)
+    expect(art.video.currentTime).toBe(90)
+    handlers.get('seekbackward')!({ seekOffset: 10 } as any)
+    expect(art.video.currentTime).toBe(80)
+    handlers.get('seekbackward')!({} as any)
+    expect(art.video.currentTime).toBe(70)
+    handlers.get('seekforward')!({ seekOffset: 20 } as any)
+    expect(art.video.currentTime).toBe(90)
+    handlers.get('seekforward')!({} as any)
+    expect(art.video.currentTime).toBe(100)
+    handlers.get('seekto')!({ seekTime: 9999 } as any)
+    expect(art.video.currentTime).toBe(600)
+    handlers.get('previoustrack')!({} as any)
+    expect(art.video.currentTime).toBe(0)
+
+    art.currentTime = 120
+    art.duration = 600
+    art.emit('video:timeupdate')
+    expect(setPositionState).toHaveBeenLastCalledWith({ duration: 600, position: 120, playbackRate: 1 })
+
+    handlers.get('stop')!({} as any)
+    expect(art.video.paused).toBe(true)
+    expect(art.video.currentTime).toBe(0)
+
+    handlers.get('nexttrack')!({} as any)
+    await flushPromises()
+    expect(wrapper.exists()).toBe(true)
+
+    wrapper.unmount()
+    await flushPromises()
+    expect(session.metadata.title).toBe('')
+    expect(session.playbackState).toBe('none')
+    for (const action of handlers.keys()) expect(handlers.get(action)).toBeNull()
   })
 
   it('autoplays the next episode on ended respecting preferences and party state', async () => {

@@ -41,6 +41,8 @@ def test_spa_mounting_static_assets_health_and_security_headers(tmp_path: Path):
     with TestClient(app) as tc:
         health = tc.get("/healthz")
         assert health.status_code == 200 and health.json() == {"status": "ok", "version": "0.1.0"}
+        assert health.headers["access-control-allow-origin"] == "*"
+        assert health.headers["cache-control"] == "no-store"
         assert health.headers["x-content-type-options"] == "nosniff"
         assert health.headers["x-frame-options"] == "SAMEORIGIN"
         assert "camera=()" in health.headers["permissions-policy"]
@@ -86,6 +88,12 @@ def test_spa_mounting_static_assets_health_and_security_headers(tmp_path: Path):
             },
         )
         assert preflight.headers.get("access-control-allow-origin") == "https://app.example.com"
+        # Native shell origins (file://, tauri://, capacitor://) are opaque/custom; probe preflight
+        # without an Origin header still receives a cache-busted permissive response.
+        native_preflight = tc.options("/healthz")
+        assert native_preflight.status_code == 204
+        assert native_preflight.headers.get("access-control-allow-origin") == "*"
+        assert native_preflight.headers.get("cache-control") == "no-store"
 
 
 def test_spa_handler_edge_cases(tmp_path: Path):

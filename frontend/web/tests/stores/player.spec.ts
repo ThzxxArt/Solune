@@ -75,6 +75,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  delete (navigator as any).mediaSession
+  delete (globalThis as any).MediaMetadata
   vi.restoreAllMocks()
 })
 
@@ -525,6 +527,103 @@ describe('usePlayerStore', () => {
     await player.close()
     await Promise.resolve()
     expect(apiCalls.some((c) => c.path.includes('/stop'))).toBe(false)
+  })
+
+  it('syncs Media Session metadata, playback state, position and hardware media-key actions', async () => {
+    const handlers = new Map<string, (() => void) | null>()
+    const setPositionState = vi.fn()
+    const session: any = {
+      metadata: null,
+      playbackState: 'none',
+      setActionHandler: vi.fn((action: string, handler: any) => handlers.set(action, handler)),
+      setPositionState,
+    }
+    Object.defineProperty(navigator, 'mediaSession', { configurable: true, value: session })
+    ;(globalThis as any).MediaMetadata = class {
+      title: string
+      artist: string
+      album: string
+      artwork: unknown[]
+      constructor(init: any = {}) {
+        this.title = init.title || ''
+        this.artist = init.artist || ''
+        this.album = init.album || ''
+        this.artwork = init.artwork || []
+      }
+    }
+
+    const player = usePlayerStore(pinia)
+    player.init()
+    expect([...handlers.keys()].sort()).toEqual([
+      'nexttrack',
+      'pause',
+      'play',
+      'previoustrack',
+      'seekbackward',
+      'seekforward',
+      'seekto',
+      'stop',
+    ])
+
+    await player.playQueue(
+      [
+        { ...t1, cover: '/api/v1/items/t1/poster' },
+        { ...t2, artist: 'Artist B', album: 'Album B' },
+      ],
+      0,
+    )
+    const audio = lastAudio()
+    expect(session.metadata).toMatchObject({ title: 'Track One', artist: 'Artist A', album: 'Album' })
+    expect(session.metadata.artwork[0].src).toContain('/api/v1/items/t1/poster')
+    expect(session.playbackState).toBe('playing')
+
+    audio.duration = 120
+    audio.currentTime = 30
+    audio.dispatchEvent(new Event('timeupdate'))
+    expect(setPositionState).toHaveBeenLastCalledWith({ duration: 120, position: 30, playbackRate: 1 })
+    audio.duration = 0
+    audio.dispatchEvent(new Event('durationchange'))
+    expect(setPositionState).toHaveBeenLastCalledWith()
+
+    handlers.get('seekto')!({} as any)
+    expect(audio.currentTime).toBe(30)
+    handlers.get('seekto')!({ seekTime: 42 } as any)
+    expect(audio.currentTime).toBe(42)
+    handlers.get('seekbackward')!({ seekOffset: 5 } as any)
+    expect(audio.currentTime).toBe(37)
+    handlers.get('seekbackward')!({} as any)
+    expect(audio.currentTime).toBe(27)
+    handlers.get('seekforward')!({ seekOffset: 3 } as any)
+    expect(audio.currentTime).toBe(30)
+    handlers.get('seekforward')!({} as any)
+    expect(audio.currentTime).toBe(40)
+
+    handlers.get('pause')!({} as any)
+    expect(session.playbackState).toBe('paused')
+    await flushAsync()
+    handlers.get('play')!({} as any)
+    await flushAsync()
+    expect(session.playbackState).toBe('playing')
+
+    handlers.get('nexttrack')!({} as any)
+    await flushAsync()
+    expect(session.metadata.title).toBe('Track Two')
+    // Previous restarts the current track first if playback is past the restart threshold.
+    audio.currentTime = 1
+    handlers.get('previoustrack')!({} as any)
+    await flushAsync()
+    expect(session.metadata.title).toBe('Track One')
+
+    handlers.get('stop')!({} as any)
+    expect(audio.paused).toBe(true)
+    expect(audio.currentTime).toBe(0)
+    expect(session.playbackState).toBe('paused')
+
+    await player.close()
+    expect(session.metadata.title).toBe('')
+    expect(session.playbackState).toBe('none')
+    expect(setPositionState).toHaveBeenLastCalledWith()
+    for (const action of handlers.keys()) expect(handlers.get(action)).toBeNull()
   })
 
   it('tolerates missing token/duration combinations in progress', async () => {

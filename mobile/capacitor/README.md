@@ -1,32 +1,59 @@
 # Solune 移动壳（Capacitor）
 
-官方 Capacitor 移动壳：用原生 Android / iOS WebView 承载你自托管的 Solune 用户侧 Web，复用 PWA、离线外壳与播放器能力。
+官方 Capacitor 6 移动壳：用原生 Android / iOS WebView 承载你自托管的 Solune 用户侧 Web，复用 PWA、离线外壳、播放器与 Media Session 锁屏控制能力。初次启动显示与桌面壳共用的 [`native/shell`](../../native/shell) 配置页，探测 `/healthz` 后进入你的服务器。
+
+## 功能
+
+- **Android 动态服务地址**：`MainActivity` 从私有 `SharedPreferences` 读取当前服务器，用 `CapConfig.Builder` 在启动时设置 `server.url` 与本地 `error.html`。配置页通过受限的 `SoluneNative` JS 桥（仅本地配置 / 错误页可调用 `connect`，`openSetup` 仅允许当前配置服务或本地页）保存地址并重建 Activity；Capacitor 桥与插件会注入配置后的远程 origin。
+- **iOS 配置页**：内置配置页通过严格 CSP 与 `/healthz` 探测连接自托管服务；`server.allowNavigation: ['*']` 允许动态服务器 origin 在 WebView 内加载，并且 Web 端会把外部链接通过 `@capacitor/browser` 交给 `SFSafariViewController`。
+- **离线错误恢复**：`server.errorPath: 'error.html'` 在服务器不可达或 HTTP 错误时显示本地错误页，展示当前服务器、一键重试或返回配置页切换服务器；Android 的本地 `localhost` 始终在白名单内。
+- **原生体验**：Android 处理系统返回键（WebView 后退 → 否则最小化任务）、状态栏 / 导航栏墨夜配色、启动页与品牌图标（由 `assets/branding/icon-512.png` 生成）、屏幕安全区域适配；iOS 开启后台音频能力（`UIBackgroundModes: audio`）、深色状态栏与启动图 / 图标；Web 端提供 Media Session 锁屏 / 媒体键控制与离线提示。
+- **安全设置**：Android `allowBackup=false`；Android 默认仅白名单本地 `localhost`（外部链接走系统浏览器）；iOS ATS 与 Android cleartext 允许用户填写局域网 HTTP 自托管地址（UI 与文档均建议公网使用 HTTPS）。应用版本 `0.1.0`，包名 `com.thzxxart.solune`。
+- **前台日志**：`loggingBehavior: 'debug'`（仅 debug 构建输出 Capacitor 日志）。
 
 ## 目录
 
 ```
 mobile/capacitor/
-├── package.json
-├── capacitor.config.ts
-└── www/index.html        # 启动页，跳转到你的 Solune 地址（默认 http://10.0.2.2:8000，即 Android 模拟器访问宿主机）
+├── package.json / package-lock.json
+├── capacitor.config.ts          # webDir 指向 ../../native/shell
+├── android/                     # 已提交的 Android 工程（含动态配置 MainActivity）
+└── ios/                         # 已提交的 iOS 工程（需要 macOS + Xcode 构建）
 ```
 
-## 使用
+生成的 Web 资源（`android/app/src/main/assets/public`、`ios/App/App/public`）与 `capacitor.config.json` 不提交，运行 `npx cap sync` 重新生成。
 
-前置：Node 22+，以及 Android Studio / Xcode 对应平台工具链。
+## Android 构建
+
+前置：Node 22+、JDK 17、Android SDK Platform 34 / Build-Tools 34.0.0。
 
 ```bash
 cd mobile/capacitor
-npm install
-npx cap add android      # 或 npx cap add ios（需要 macOS）
-npm run sync
-npm run open:android     # 在 Android Studio 中运行
+npm ci
+npx cap sync android
+cd android
+./gradlew assembleDebug          # 调试 APK：app/build/outputs/apk/debug/app-debug.apk
+# 发布请先配置签名 keystore，再执行 ./gradlew assembleRelease 或 bundleRelease
 ```
 
-修改 `capacitor.config.ts` 的 `server.url`（或设置环境变量 `SOLUNE_MOBILE_URL` 后重新 `npx cap sync`）指向你的服务端地址（真机请使用局域网 IP 或 HTTPS 域名）。如果移除 `server.url` 让 WebView 加载内置 `www/`，会显示服务器地址配置页并持久化到 WebView `localStorage`（`solune.serverUrl`），也可以带 `?url=` / `?setup=1` 参数。
+CI 在 Ubuntu runner 上安装 JDK 17 与 Android SDK 34 后执行 `testDebugUnitTest assembleDebug` 校验 Java / 资源 / Manifest 编译并上传 debug APK；正式签名包需在发布环境配置 keystore 后构建。
+
+## iOS 构建（需 macOS）
+
+前置：Xcode、CocoaPods、Node 22+。
+
+```bash
+cd mobile/capacitor
+npm ci
+npx cap sync ios
+npx cap open ios
+```
+
+在 Xcode 中配置签名团队后构建 / 归档。`ios/App/Podfile` 已包含 `CapacitorBrowser` 插件，图标与启动图已替换为 Solune 品牌资源。当前开发环境没有 macOS / Xcode，iOS 工程只做了配置与静态校验，未在本地产出 IPA。
 
 ## 说明
 
-- 移动壳只负责原生容器与安全区域适配，所有功能由 Solune 服务端与 Web 端提供。
+- 移动壳只负责原生容器、安全区域、导航与品牌资源，所有业务功能由 Solune 服务端与 Web 端提供。
 - HLS 转码播放依赖系统 WebView 的 MSE 能力；Android 7+ / iOS 14+ 的现代 WebView 均可正常播放。
-- 该目录不参与前端/后端单元测试；CI 默认不构建原生 APK / IPA。
+- 真机请填写电脑的局域网 IP 或 HTTPS 域名；Android 模拟器访问宿主机使用 `http://10.0.2.2:8000`，iOS 模拟器使用 `http://127.0.0.1:8000`。
+- 该目录的 Web 资源与后端资产回归、Playwright 原生壳测试、Rust/Android CI Job 共同校验。

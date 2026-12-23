@@ -3,6 +3,12 @@ import { computed, ref } from 'vue'
 import { api } from '@/lib/api'
 import { AUDIO_CAPABILITIES } from '@/lib/capabilities'
 import { t } from '@/lib/i18n'
+import {
+  installMediaActions,
+  setMediaMetadata,
+  setMediaPlaybackState,
+  setMediaPosition,
+} from '@/lib/media-session'
 import { useUiStore } from './ui'
 
 export interface Track {
@@ -34,6 +40,71 @@ export const usePlayerStore = defineStore('player', () => {
   let audio: HTMLAudioElement | null = null
   let reportTimer: number | undefined
   let lastPlaybackId: string | null = null
+  let disposeMediaActions: (() => void) | null = null
+
+  function syncMediaMetadata(track: Track | null) {
+    if (!track) {
+      setMediaMetadata(null)
+      return
+    }
+    setMediaMetadata({
+      title: track.title,
+      artist: track.artist || t('未知歌手'),
+      album: track.album || 'Solune',
+      artwork: track.cover || null,
+    })
+  }
+
+  function syncMediaPosition(el: HTMLAudioElement) {
+    if (!Number.isFinite(el.duration) || el.duration <= 0) {
+      setMediaPosition(null)
+      return
+    }
+    setMediaPosition({ duration: el.duration, position: el.currentTime || 0, rate: el.playbackRate || 1 })
+  }
+
+  function ensureMediaActions() {
+    if (disposeMediaActions) return
+    disposeMediaActions = installMediaActions({
+      play: () => {
+        const el = ensureAudio()
+        void el.play().catch(() => undefined)
+      },
+      pause: () => ensureAudio().pause(),
+      stop: () => {
+        const el = ensureAudio()
+        el.pause()
+        el.currentTime = 0
+        currentTime.value = 0
+        syncMediaPosition(el)
+      },
+      nexttrack: () => void next(),
+      previoustrack: () => void prev(),
+      seekto: (details) => {
+        const el = ensureAudio()
+        if (typeof details.seekTime === 'number' && Number.isFinite(details.seekTime)) {
+          el.currentTime = Math.max(0, details.seekTime)
+          currentTime.value = el.currentTime
+          syncMediaPosition(el)
+        }
+      },
+      seekbackward: (details) => {
+        const el = ensureAudio()
+        const offset = typeof details.seekOffset === 'number' && details.seekOffset > 0 ? details.seekOffset : 10
+        el.currentTime = Math.max(0, (el.currentTime || 0) - offset)
+        currentTime.value = el.currentTime
+        syncMediaPosition(el)
+      },
+      seekforward: (details) => {
+        const el = ensureAudio()
+        const offset = typeof details.seekOffset === 'number' && details.seekOffset > 0 ? details.seekOffset : 10
+        const max = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Number.POSITIVE_INFINITY
+        el.currentTime = Math.min(max, (el.currentTime || 0) + offset)
+        currentTime.value = el.currentTime
+        syncMediaPosition(el)
+      },
+    })
+  }
 
   function ensureAudio(): HTMLAudioElement {
     if (audio) return audio
@@ -42,26 +113,34 @@ export const usePlayerStore = defineStore('player', () => {
     el.volume = volume.value
     el.addEventListener('timeupdate', () => {
       currentTime.value = el.currentTime || 0
+      syncMediaPosition(el)
     })
     el.addEventListener('durationchange', () => {
       if (Number.isFinite(el.duration) && el.duration > 0) duration.value = el.duration
+      syncMediaPosition(el)
     })
     el.addEventListener('loadedmetadata', () => {
       if (Number.isFinite(el.duration) && el.duration > 0) duration.value = el.duration
+      syncMediaPosition(el)
     })
     el.addEventListener('play', () => {
       playing.value = true
+      setMediaPlaybackState('playing')
+      syncMediaPosition(el)
       startReporting()
     })
     el.addEventListener('pause', () => {
       if (!el.ended) {
         playing.value = false
+        setMediaPlaybackState('paused')
+        syncMediaPosition(el)
         stopReporting()
         void reportProgress(false)
       }
     })
     el.addEventListener('ended', () => {
       playing.value = false
+      setMediaPlaybackState('paused')
       stopReporting()
       void handleEnded()
     })
@@ -69,6 +148,7 @@ export const usePlayerStore = defineStore('player', () => {
       if (el.getAttribute('src')) {
         playing.value = false
         loading.value = false
+        setMediaPlaybackState('none')
       }
     })
     audio = el
@@ -125,6 +205,8 @@ export const usePlayerStore = defineStore('player', () => {
     loading.value = true
     currentTime.value = 0
     duration.value = (track.durationMs || 0) / 1000
+    ensureMediaActions()
+    syncMediaMetadata(track)
     const el = ensureAudio()
     try {
       const decision = await api('/playback/decide', {
@@ -226,6 +308,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (!el.getAttribute('src') || !(el.duration > 0)) return
     el.currentTime = Math.max(0, Math.min(1, ratio)) * el.duration
     currentTime.value = el.currentTime
+    syncMediaPosition(el)
   }
 
   function setVolume(value: number) {
@@ -268,11 +351,17 @@ export const usePlayerStore = defineStore('player', () => {
     duration.value = 0
     expanded.value = false
     playing.value = false
+    disposeMediaActions?.()
+    disposeMediaActions = null
+    syncMediaMetadata(null)
+    setMediaPlaybackState('none')
+    setMediaPosition(null)
   }
 
   function init() {
     const el = ensureAudio()
     el.volume = volume.value
+    ensureMediaActions()
   }
 
   return {

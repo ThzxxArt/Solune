@@ -4,29 +4,23 @@
   "version": "0.1.0",
   "identifier": "com.thzxxart.solune",
   "build": {
-    "frontendDist": "../web-shell"
+    "frontendDist": "../../../native/shell"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Solune · 拾光",
-        "width": 1280,
-        "height": 820,
-        "minWidth": 960,
-        "minHeight": 640,
-        "resizable": true,
-        "center": true
-      }
-    ],
+    "windows": [],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' http: https: data: blob:; media-src 'self' http: https: blob:; connect-src 'self' http: https: ws: wss:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost http: https:"
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
     "icon": [
-      "../../assets/branding/icon-512.png"
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
     ],
     "category": "Video",
     "shortDescription": "Solune 拾光桌面客户端",
