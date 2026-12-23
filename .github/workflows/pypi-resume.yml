@@ -1,0 +1,180 @@
+name: PyPI Resume (v0.1.0)
+
+# PyPI limits first-time project creation (currently 4 new projects per 24 hours), so the
+# one-shot v0.1.0 release run cannot publish all 23 brand-new packages at once. This workflow
+# checks PyPI daily and uploads the remaining distributions until all 46 files exist, then
+# removes the temporary PyPI notice from the v0.1.0 GitHub Release notes.
+# It can be deleted after v0.1.0 has been fully published to PyPI.
+
+on:
+  schedule:
+    - cron: "15 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pypi-resume-v0.1.0
+  cancel-in-progress: false
+
+env:
+  CI: true
+
+jobs:
+  check:
+    name: PyPI · check missing v0.1.0 distributions
+    runs-on: ubuntu-latest
+    outputs:
+      missing: ${{ steps.check.outputs.missing }}
+    steps:
+      - name: Check PyPI for all 23 packages (wheel + sdist)
+        id: check
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          packages = [
+              "solune",
+              "solune-plugin-ai-openai",
+              "solune-plugin-danmaku-dandanplay",
+              "solune-plugin-example-hello-ui",
+              "solune-plugin-kinds-core",
+              "solune-plugin-kinds-extra",
+              "solune-plugin-kinds-media",
+              "solune-plugin-metadata-bangumi",
+              "solune-plugin-metadata-douban",
+              "solune-plugin-metadata-nfo",
+              "solune-plugin-metadata-tmdb",
+              "solune-plugin-notify-bark",
+              "solune-plugin-notify-webhook",
+              "solune-plugin-notify-wecom",
+              "solune-plugin-parser-zh",
+              "solune-plugin-recommend-similar",
+              "solune-plugin-sdk",
+              "solune-plugin-storage-cloud",
+              "solune-plugin-storage-smb",
+              "solune-plugin-storage-webdav",
+              "solune-plugin-subtitles-assrt",
+              "solune-plugin-subtitles-opensubtitles",
+              "solune-plugin-theme-aurora",
+          ]
+          missing = []
+          for name in packages:
+              try:
+                  with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/json", timeout=30) as resp:
+                      data = json.load(resp)
+                  files = {entry["filename"] for entry in data.get("releases", {}).get("0.1.0", [])}
+                  stem = name.replace("-", "_")
+                  expected = {
+                      f"{stem}-0.1.0-py3-none-any.whl",
+                      f"{stem}-0.1.0.tar.gz",
+                  }
+                  if not expected.issubset(files):
+                      missing.append(name)
+              except urllib.error.HTTPError as exc:
+                  if exc.code == 404:
+                      missing.append(name)
+                  else:
+                      raise
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"missing={'true' if missing else 'false'}\n")
+          print(f"missing={len(missing)}", ", ".join(missing))
+          PY
+
+  publish:
+    name: PyPI · publish remaining v0.1.0 distributions
+    needs: check
+    if: needs.check.outputs.missing == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v0.1.0
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Set up Python
+        run: uv python install 3.13
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Build frontends
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build and verify Python distributions
+        run: |
+          python3 scripts/prepare_python_dist.py
+          uv build --all-packages --out-dir dist/python
+          python3 scripts/verify_python_dist.py --dist dist/python --version 0.1.0
+          uvx twine check dist/python/*
+      - name: Clean staged frontend assets
+        if: always()
+        run: python3 scripts/prepare_python_dist.py --clean
+      - name: Publish to PyPI (Trusted Publishing)
+        if: env.PYPI_API_TOKEN == ''
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/python/
+          skip-existing: true
+          attestations: true
+      - name: Publish to PyPI (API token)
+        if: env.PYPI_API_TOKEN != ''
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/python/
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          skip-existing: true
+          attestations: false
+
+  finalize:
+    name: GitHub Release · clear temporary PyPI notice
+    needs: [check, publish]
+    if: needs.check.outputs.missing == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove temporary PyPI notice from release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v0.1.0
+        run: |
+          set -euo pipefail
+          body="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body)"
+          BODY="$body" python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          body = os.environ["BODY"]
+          cleaned = re.sub(
+              r"\n?<!-- pypi-pending:start -->.*?<!-- pypi-pending:end -->\n?",
+              "\n",
+              body,
+              flags=re.DOTALL,
+          )
+          Path("release-notes-updated.md").write_text(cleaned.strip() + "\n", encoding="utf-8")
+          PY
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes-updated.md
