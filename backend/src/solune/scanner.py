@@ -353,22 +353,26 @@ class Scanner:
             # Only files belonging to this library and its current (storage, root) pairs are in scope;
             # another library sharing the same filesystem root must never be reconciled or marked missing.
             db_files: list[MediaFile] = []
+            occupied_locations: set[tuple[str, str, str]] = set()
             if storage_pairs:
                 pair_filters = [
                     and_(MediaFile.storage_id == storage_id, MediaFile.root_path == root_path)
                     for storage_id, root_path in sorted(storage_pairs)
                 ]
-                db_files = list(
-                    (
-                        await session.execute(
-                            select(MediaFile)
-                            .join(MediaItem, MediaItem.id == MediaFile.item_id)
-                            .where(MediaItem.library_id == library_id, or_(*pair_filters))
-                        )
+                all_rows = (
+                    await session.execute(
+                        select(MediaFile, MediaItem.library_id)
+                        .join(MediaItem, MediaItem.id == MediaFile.item_id)
+                        .where(or_(*pair_filters))
                     )
-                    .scalars()
-                    .all()
-                )
+                ).all()
+                occupied_locations = {
+                    (media_file.storage_id, media_file.root_path, media_file.rel_path)
+                    for media_file, _library_id in all_rows
+                }
+                db_files = [
+                    media_file for media_file, item_library_id in all_rows if item_library_id == library_id
+                ]
             by_loc = {(f.storage_id, f.root_path, f.rel_path): f for f in db_files}
             by_fp: dict[str, list[MediaFile]] = {}
             for f in db_files:
@@ -380,7 +384,12 @@ class Scanner:
             changed: list[tuple[str, FoundEntry]] = []
 
             for entry in entries:
-                existing = by_loc.get((entry.storage_id, entry.root_path, entry.rel_path))
+                location = (entry.storage_id, entry.root_path, entry.rel_path)
+                existing = by_loc.get(location)
+                if existing is None and location in occupied_locations:
+                    # Another library already owns this exact location (the DB enforces a global
+                    # unique constraint on storage/root/rel_path); leave it untouched.
+                    continue
                 if (
                     existing is not None
                     and existing.size == entry.size

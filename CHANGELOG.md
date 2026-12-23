@@ -16,7 +16,7 @@ Solune（拾光）首个正式版本：面向中文用户、一切皆插件的�
 - **前端**：Vue 3 用户侧与管理后台、墨夜 / 宣纸白主题、English i18n、TV 焦点模式、PWA、子路径部署、全局离线提示条、Media Session 媒体键 / 锁屏控制。
 - **原生壳**：Tauri 2 桌面壳（共享设置页、`/healthz` 探测、系统托盘、菜单、关闭隐藏、origin 锁定、外部链接系统浏览器、严格 CSP）与 Capacitor 6 移动壳（Android 动态服务器配置、受限 JS 桥、返回键处理、离线错误页；iOS ATS、后台音频与 `CapacitorBrowser`），共享 `native/shell` 配置与错误页。
 - **发布工程**：PyPI 分发包（内置编译后的用户侧 / 管理侧前端与官方插件 extra）、多架构 GHCR 镜像（非 root 运行）、Linux `.deb` / `.rpm` / AppImage、Windows NSIS / MSI、macOS Universal DMG、Android 签名 APK / AAB、iOS 签名 IPA 的 GitHub Release 流水线；Docker Compose 默认拉取 GHCR 镜像。
-- **质量保障**：后端 147 项 pytest（覆盖率 ≥ 85%）、前端 537 项 Vitest（Web 386 / Admin 151，覆盖率门槛 ≥ 85%）、66 项 Playwright E2E 与 42 张视觉基线、455–456 项真实服务器系统检查、5 项 Tauri Rust 单测、5 项 Android JVM 单测，以及 Python 分发包构建 / 干净环境 wheel 冒烟测试。
+- **质量保障**：后端 148 项 pytest（覆盖率 ≥ 85%）、前端 537 项 Vitest（Web 386 / Admin 151，覆盖率门槛 ≥ 85%）、66 项 Playwright E2E 与 42 张视觉基线、455–456 项真实服务器系统检查、5 项 Tauri Rust 单测、5 项 Android JVM 单测，以及 Python 分发包构建 / 干净环境 wheel 冒烟测试。
 
 ### 安全与稳定性加固
 

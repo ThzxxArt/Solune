@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import create_user_and_login
+from conftest import create_library_via_api, create_user_and_login, top_items
 from PIL import Image
 from sqlalchemy import select
 
@@ -306,6 +306,15 @@ def test_library_path_removal_only_marks_matching_storage(admin_client, movie_li
     state = tc.portal.call(states)  # type: ignore[attr-defined]
     assert state["file-alt"] is None
     assert any(value is not None for key, value in state.items() if key != "file-alt")
+
+
+def test_overlapping_library_scan_skips_locations_owned_by_another_library(admin_client, movie_library):
+    tc = admin_client
+    overlapping, result = create_library_via_api(tc, "重叠电影库", "movie", movie_library["root"])
+    assert result["failed"] == 0
+    assert top_items(tc, overlapping["id"]) == []
+    original_items = top_items(tc, movie_library["library"]["id"])
+    assert [entry["id"] for entry in original_items] == [movie_library["item"]["id"]]
 
 
 def test_repeated_share_request_rotates_token(admin_client, movie_library):
