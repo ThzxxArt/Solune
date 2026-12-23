@@ -319,6 +319,347 @@ GitHub Releases 提供桌面与移动安装包（正式版由 `release.yml` 构�
 
 ---
 
+## 🏭 生产部署：安装、升级、使用与卸载
+
+本节给出一套可直接用于生产环境的完整操作教程。Docker Compose 是推荐部署方式（内置 ffmpeg 与前端）；裸机部署推荐 PyPI + systemd；更多参数与反向代理细节见 [`docs/部署指南.md`](docs/部署指南.md)。
+
+### 一、生产安装
+
+#### 1. Docker Compose（推荐）
+
+前置：Docker 24+ 与 Docker Compose v2。镜像 `ghcr.io/thzxxart/solune:0.1.0` 内置 ffmpeg、用户侧 Web 与管理后台，以非 root 用户 UID `10001` 运行。
+
+```bash
+# 1. 获取部署文件（放在 /opt/solune 等固定目录）
+sudo mkdir -p /opt/solune && sudo chown "$USER":"$USER" /opt/solune
+git clone https://github.com/ThzxxArt/Solune.git /opt/solune/Solune
+cd /opt/solune/Solune/deploy
+
+# 2. 编辑 compose.yaml：按需修改端口、媒体目录挂载（建议 :ro 只读）与环境变量
+#    可选：export SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.0 覆盖镜像版本
+$EDITOR compose.yaml
+
+# 3. 拉取并启动
+docker compose pull
+docker compose up -d
+
+# 4. 检查运行状态与健康检查
+docker compose ps
+docker compose logs -f --tail=100 solune     # Ctrl+C 退出日志跟踪
+curl -fsS http://127.0.0.1:8000/healthz
+```
+
+浏览器打开 `http://服务器IP:8000`，按向导创建第一个管理员；管理后台位于 `http://服务器IP:8000/admin/`。
+
+生产要点：
+
+- **持久化数据**：命名的 `solune-data` 卷挂载到容器 `/data`，保存数据库、缓存、转码临时文件、`secrets.key` 与插件配置。若改用宿主机目录挂载 `/data`，先执行 `sudo chown -R 10001:10001 /srv/solune/data`。
+- **修改端口**：编辑 `compose.yaml` 的 `ports`，如 `"8096:8000"`。
+- **反向代理 HTTPS**：公网访问务必在 Caddy / Nginx 终止 TLS，示例见 `deploy/Caddyfile` 与 `deploy/nginx.conf`；只暴露 80/443，后端仅监听 `127.0.0.1` 或容器内网。WebSocket（`/api/v1/ws`、`/api/v1/party/*/ws`）与流媒体/HLS 需要透传 Upgrade 并关闭代理缓冲；子路径部署设置 `SOLUNE_BASE_PATH=/solune`。
+- **从源码构建**：使用 `docker compose -f compose.yaml -f compose.build.yaml up -d --build`（不走 GHCR）。
+- **开机自启**：compose 服务已设置 `restart: unless-stopped`，同时确保宿主机 Docker 服务开机启动（`sudo systemctl enable docker`）。
+- **首次备份**（建议上线前先做一次）：见下方「备份与恢复」。
+
+#### 2. PyPI + systemd（裸机生产推荐）
+
+前置：Linux 服务器、Python 3.13+（含 venv；若无可用 `uv` 安装 Python 3.13）、系统 `ffmpeg` / `ffprobe`（用于媒体探测、抽帧与转码）。PyPI 内核 wheel 已内置构建好的双前端，无需 Node.js。
+
+```bash
+# 1. 安装系统依赖（以 Debian / Ubuntu 为例；无 ffmpeg 将无法转码与抽帧）
+sudo apt-get update
+sudo apt-get install -y ffmpeg ca-certificates
+
+# 2. 创建专用系统用户与目录
+sudo useradd --system --home-dir /var/lib/solune --create-home --shell /usr/sbin/nologin solune
+sudo mkdir -p /opt/solune
+sudo chown solune:solune /opt/solune /var/lib/solune
+
+# 3. 创建虚拟环境并安装 Solune（内核 + 21 个官方插件）
+sudo -u solune python3.13 -m venv /opt/solune/venv
+sudo -u solune /opt/solune/venv/bin/pip install --upgrade pip
+sudo -u solune /opt/solune/venv/bin/pip install "solune[official]"
+
+# 若系统没有现成的 Python 3.13，可改用 uv：
+# sudo -u solune uv venv /opt/solune/venv --python 3.13
+# sudo -u solune uv pip install --python /opt/solune/venv/bin/python "solune[official]"
+
+# 4. 验证版本
+sudo -u solune /opt/solune/venv/bin/solune version
+```
+
+创建 systemd 服务 `/etc/systemd/system/solune.service`：
+
+```ini
+[Unit]
+Description=Solune media center
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=solune
+Group=solune
+WorkingDirectory=/var/lib/solune
+Environment=SOLUNE_DATA_DIR=/var/lib/solune
+Environment=SOLUNE_SITE_NAME=拾光
+# 可选：SOLUNE_SECRET_KEY、SOLUNE_DB_URL、SOLUNE_BASE_PATH 等
+ExecStart=/opt/solune/venv/bin/solune serve --host 127.0.0.1 --port 8000 --data-dir /var/lib/solune
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now solune
+sudo systemctl status solune --no-pager
+sudo journalctl -u solune -f                 # 查看日志，Ctrl+C 退出
+curl -fsS http://127.0.0.1:8000/healthz
+```
+
+- 需要局域网直接访问时，把 `--host 127.0.0.1` 改为 `0.0.0.0` 并放行防火墙 8000 端口；公网环境建议保持 `127.0.0.1` 并由反向代理提供 HTTPS。
+- 忘记管理员密码：`sudo -u solune /opt/solune/venv/bin/solune create-admin --username admin --data-dir /var/lib/solune`。
+- 若直接以当前用户运行而非 systemd，数据目录默认为 `~/.solune`。
+
+#### 3. 源码运行
+
+适用于二次开发或自定义构建：
+
+```bash
+git clone https://github.com/ThzxxArt/Solune.git /opt/Solune
+cd /opt/Solune
+uv sync --all-packages
+corepack enable
+pnpm --dir frontend install
+pnpm --dir frontend build
+uv run solune serve --host 127.0.0.1 --port 8000 --data-dir /var/lib/solune
+```
+
+生产环境请使用 systemd 托管 `uv run solune serve`（可把上面 unit 的 `ExecStart` 改为 `/opt/Solune/.venv/bin/solune serve ...`），不要直接在前台终端运行。Granian 运行时可通过 `--server granian` 或 `SOLUNE_SERVER=granian` 启用。
+
+#### 4. 桌面端与移动端安装包
+
+正式构建产物发布在 [GitHub Releases](https://github.com/ThzxxArt/Solune/releases)（桌面/移动壳是自托管服务端的 WebView 客户端，服务端仍需按上面方式部署）：
+
+| 平台 | 安装包与安装方式 |
+|---|---|
+| Linux | `Solune_0.1.0_amd64.deb`：`sudo apt install ./Solune_0.1.0_amd64.deb`；`.rpm`：`sudo dnf install ./Solune-0.1.0-1.x86_64.rpm`；AppImage：`chmod +x Solune_0.1.0_amd64.AppImage && ./Solune_0.1.0_amd64.AppImage`（如无 FUSE 可加 `--appimage-extract-and-run`） |
+| Windows | `Solune_0.1.0_x64-setup.exe`（NSIS，推荐）或 `.msi`，双击按向导安装 |
+| macOS | `Solune_0.1.0_universal.dmg`，打开后拖入「应用程序」（Universal，支持 Intel 与 Apple Silicon） |
+| Android | `Solune-0.1.0-android.apk`（正式 keystore 签名），允许安装未知来源后安装；`.aab` 用于应用商店分发 |
+| iOS | v0.1.0 **不提供签名 IPA**（无 Apple Developer 签名凭据）；可使用 iOS Safari 添加到主屏幕作为 PWA 访问 |
+
+> v0.1.0 说明：Windows 与 macOS 安装包目前为**未签名构建**，系统可能显示 SmartScreen / Gatekeeper 提示；请仅从官方 GitHub Release 下载并核对 `SHA256SUMS.txt`。后续配置对应签名证书后会自动发布签名安装包。
+>
+> 桌面 / 移动端首次启动会显示服务器设置页：填写 `https://你的域名` 或局域网 `http://服务器IP:8000`（需先在服务器放行端口），应用会探测 `/healthz`（8 秒超时）后进入；地址保存在本机，可在应用设置页「客户端服务器 → 切换服务器」修改，或使用 `?setup=1` / `?url=https://...` 强制重新配置。
+
+### 二、备份与恢复
+
+升级、迁移或卸载前务必备份 **数据库 + `secrets.key`**（缺失 `secrets.key` 会影响已签发的登录令牌与插件密钥派生）。原始媒体文件永不被 Solune 修改，不在备份范围内。
+
+**Docker Compose 在线备份**（SQLite 在线备份，不停服）：
+
+```bash
+cd /opt/solune/Solune/deploy
+mkdir -p backups
+
+# 通过容器内 Python 对 SQLite 做一致性在线备份
+docker compose exec -T solune /app/.venv/bin/python - <<'PY'
+import sqlite3
+src = sqlite3.connect("/data/solune.db")
+dst = sqlite3.connect("/data/backup.db")
+src.backup(dst)
+dst.close()
+src.close()
+PY
+docker compose cp solune:/data/backup.db "./backups/solune-$(date +%F).db"
+docker compose cp solune:/data/secrets.key "./backups/secrets.key"
+docker compose exec solune rm -f /data/backup.db
+
+# 可选：完整打包数据卷（含缩略图/插件/缓存等；需短暂停服以保持一致）
+docker compose stop solune
+docker run --rm -v deploy_solune-data:/data -v "$PWD/backups:/backup" alpine \
+  tar czf "/backup/solune-data-$(date +%F).tar.gz" -C /data .
+docker compose start solune
+```
+
+**PyPI / 源码部署备份**：
+
+```bash
+# SQLite 在线备份（不停服）；数据目录按实际 --data-dir 修改，默认 ~/.solune
+sudo sqlite3 /var/lib/solune/solune.db ".backup '/var/backups/solune-$(date +%F).db'"
+sudo cp /var/lib/solune/secrets.key /var/backups/solune-secrets.key
+```
+
+**恢复**：先停止 Solune 服务，备份当前数据后，将数据库文件与 `secrets.key` 放回数据目录，并删除旧的 `solune.db-wal` / `solune.db-shm`（若存在），再启动服务并检查 `/healthz`、登录与媒体库。PostgreSQL 部署请使用 `pg_dump` / `pg_restore` 备份恢复；数据目录结构见 [`docs/部署指南.md`](docs/部署指南.md)。
+
+### 三、升级
+
+升级前建议先阅读 [`CHANGELOG.md`](CHANGELOG.md)，并完成上面的数据库 + `secrets.key` 备份。数据库结构升级由 Alembic 在服务启动时**自动迁移**；回滚需要恢复升级前的数据库备份。
+
+#### 1. Docker Compose 升级
+
+```bash
+cd /opt/solune/Solune/deploy
+
+# 1. 备份（见上）
+# 2. 修改 compose.yaml 中的镜像标签，或临时指定目标版本：
+export SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.1
+# 3. 拉取新镜像并重建容器（保留 /data 卷与媒体挂载）
+docker compose pull
+docker compose up -d
+
+# 4. 查看启动迁移日志与健康状态
+docker compose logs -f --tail=100 solune
+curl -fsS http://127.0.0.1:8000/healthz
+```
+
+从源码构建升级：拉取/切换新版本代码后执行 `docker compose -f compose.yaml -f compose.build.yaml up -d --build`。
+
+#### 2. PyPI + systemd 升级
+
+```bash
+# 1. 备份（见上）
+sudo systemctl stop solune
+# 2. 升级内核与官方插件到最新版本
+sudo -u solune /opt/solune/venv/bin/pip install --upgrade "solune[official]"
+# 3. 启动服务（自动执行数据库迁移）
+sudo systemctl start solune
+sudo systemctl status solune --no-pager
+sudo -u solune /opt/solune/venv/bin/solune version
+curl -fsS http://127.0.0.1:8000/healthz
+```
+
+#### 3. 源码部署升级
+
+```bash
+cd /opt/Solune
+# 1. 备份数据（见上）
+git fetch --tags
+git checkout <目标版本 tag，例如 v0.1.1>
+uv sync --all-packages
+corepack enable
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend build
+sudo systemctl restart solune
+```
+
+#### 4. 桌面端 / 移动端升级
+
+- 从 GitHub Releases 下载新版本安装包，覆盖安装即可：
+  - Linux：`sudo apt install ./Solune_<新版本>_amd64.deb` / `sudo dnf upgrade ./Solune-<新版本>-1.x86_64.rpm`，AppImage 替换文件；
+  - Windows：运行新版 `.exe` / `.msi` 安装程序；
+  - macOS：打开新 `.dmg` 替换「应用程序」中的 Solune；
+  - Android：直接安装新版 APK（必须使用同一发布 keystore 签名，否则系统会提示签名不一致）；
+  - iOS：仅在有签名 IPA 时通过对应分发渠道升级；没有签名 IPA 时可继续使用 PWA。
+- 桌面 / 移动端只升级容器外壳，业务功能由服务端版本决定；服务端升级后刷新客户端即可（菜单「刷新页面」）。保存的服务器地址与登录状态保留在本机 WebView 存储中。
+
+#### 5. 升级后验收
+
+1. `/healthz` 返回的 `version` 为预期新版本；
+2. 管理后台可登录，`系统` 页显示插件、ffmpeg / 转码能力正常；
+3. 打开一个媒体库手动扫描、播放一个视频 / 音乐 / 图片；
+4. 检查插件中心、定时任务与备份任务；如升级包含硬编码配置或插件大版本变更，按 `CHANGELOG.md` 处理。
+
+### 四、日常使用
+
+1. **初始化**：首次打开 `http://服务器IP:8000` 创建管理员账号（自动成为 admin）；之后普通用户可由管理员在「用户」页创建，或按需开启注册。
+2. **建媒体库**：进入 `http://服务器IP:8000/admin/` →「媒体库」→「新建媒体库」→ 选择类型（电影 / 电视剧 / 综艺 / 短剧 / 短视频 / 音乐 / 图片）→ 填写服务器上的**绝对路径**（Docker 部署填写容器内挂载路径，如 `/media/movies`）→ 保存并扫描。推荐媒体目录只读挂载（`:ro`），Solune 不会修改原始文件。
+3. **日常访问入口**：
+
+| 入口 | 说明 |
+|---|---|
+| `http://服务器IP:8000/` | 用户侧（浏览、搜索、播放、片单、一起看、设置） |
+| `http://服务器IP:8000/admin/` | 管理后台（媒体库、内容、插件、市场、存储、用户、任务、系统） |
+| `http://服务器IP:8000/api/docs` | Swagger API 文档 |
+| `http://服务器IP:8000/healthz` | 健康检查（返回 `{"status":"ok","version":"0.1.0"}`） |
+
+4. **插件与扩展**：管理后台「插件」中配置 TMDB / 豆瓣 / Bangumi、字幕、弹幕、AI、通知等官方插件；「存储」中添加 WebDAV / SMB / 云盘；「插件市场」需按 [`docs/部署指南.md`](docs/部署指南.md) 配置签名索引。
+5. **常用运维命令**：
+
+```bash
+# Docker Compose
+docker compose ps                                  # 状态
+docker compose logs -f --tail=100 solune           # 日志
+docker compose restart solune                      # 重启
+docker compose exec solune /app/.venv/bin/solune create-admin --username admin --data-dir /data  # 重置管理员密码
+
+# systemd（PyPI / 源码部署）
+sudo systemctl status solune --no-pager
+sudo journalctl -u solune -f
+sudo systemctl restart solune
+sudo -u solune /opt/solune/venv/bin/solune create-admin --username admin --data-dir /var/lib/solune
+```
+
+6. **生产安全建议**：通过反向代理启用 HTTPS；不要把 8000 端口直接暴露公网；备份并妥善保管 `secrets.key` 与数据库备份；按需设置 `SOLUNE_ALLOW_REGISTRATION=false`、家长分级与受限媒体库；反向代理层启用登录限流与访问日志。
+
+### 五、卸载
+
+> **卸载前请先备份数据库与 `secrets.key`。** 卸载应用不会删除你挂载的原始媒体文件；但删除数据目录 / 删除数据卷会永久删除数据库、观看历史、插件配置、缓存与 `secrets.key`，无法恢复。
+
+#### 1. 卸载 Docker Compose 部署
+
+```bash
+cd /opt/solune/Solune/deploy
+
+# 停止并删除容器与网络；保留数据卷与原始媒体目录
+docker compose down
+
+# 如确认不再需要 Solune 数据，可删除数据卷（不可恢复！）
+docker volume ls --filter name=solune          # 确认实际卷名，通常为 deploy_solune-data
+docker volume rm deploy_solune-data
+# 或者一步删除容器 + 数据卷：docker compose down -v
+
+# 可选：删除镜像、部署目录与反向代理配置
+docker image rm ghcr.io/thzxxart/solune:0.1.0
+sudo rm -rf /opt/solune
+```
+
+如使用宿主机目录挂载数据（如 `/srv/solune/data`），需自行 `sudo rm -rf /srv/solune/data`；媒体目录（如 `/mnt/media`）按需保留，切勿误删。
+
+#### 2. 卸载 PyPI / systemd 部署
+
+```bash
+# 停止并移除 systemd 服务
+sudo systemctl disable --now solune
+sudo rm -f /etc/systemd/system/solune.service
+sudo systemctl daemon-reload
+
+# 删除程序与数据目录（确认已备份！）
+sudo rm -rf /opt/solune /var/lib/solune
+sudo userdel solune || true
+```
+
+如使用默认数据目录，删除 `~/.solune`；如配置了反向代理、防火墙规则或独立数据库（PostgreSQL），一并清理对应站点配置、端口规则与数据库。`ffmpeg` 若不再被其他服务使用，可按系统包管理器卸载（`sudo apt remove ffmpeg`）。
+
+#### 3. 卸载源码部署
+
+```bash
+sudo systemctl disable --now solune 2>/dev/null || true
+sudo rm -f /etc/systemd/system/solune.service
+sudo systemctl daemon-reload
+sudo rm -rf /opt/Solune /var/lib/solune
+# 若以普通用户运行并使用了默认目录：rm -rf ~/.solune
+```
+
+#### 4. 卸载桌面端 / 移动端
+
+| 平台 | 卸载方式 |
+|---|---|
+| Linux（deb/rpm） | `sudo apt remove solune` 或 `sudo dnf remove solune`；AppImage 直接删除 AppImage 文件 |
+| Windows | 「设置 → 应用 → 已安装的应用」找到 Solune 卸载（或运行安装目录中的卸载程序） |
+| macOS | 将 `/Applications/Solune.app` 移到废纸篓 |
+| Android | 在系统应用管理中卸载 Solune；或连接电脑执行 `adb uninstall com.thzxxart.solune` |
+| iOS | 长按主屏幕图标删除应用（如已安装） |
+
+桌面 / 移动端卸载只移除本机客户端与 WebView 本地存储（服务器地址、界面缓存等），**不会影响服务端数据库与媒体文件**；如需彻底清理，请再按上面对应方式卸载服务端。若客户端只是要更换服务器，不必卸载：进入应用设置页「客户端服务器 → 切换服务器」即可。
+
+---
+
 ## 🧩 插件系统
 
 ### 四类插件
