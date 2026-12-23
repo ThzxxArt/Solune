@@ -116,6 +116,7 @@ jobs:
         with:
           packages-dir: dist/python/
           skip-existing: true
+          attestations: true
       - name: Publish to PyPI (API token)
         if: env.PYPI_API_TOKEN != ''
         uses: pypa/gh-action-pypi-publish@release/v1
@@ -123,6 +124,7 @@ jobs:
           packages-dir: dist/python/
           password: ${{ secrets.PYPI_API_TOKEN }}
           skip-existing: true
+          attestations: false
 
   docker:
     name: Docker · GHCR multi-arch image
