@@ -593,10 +593,21 @@ jobs:
     if: needs.meta.outputs.is_release != 'true'
     steps:
       - uses: actions/checkout@v4
-      - name: Download all build artifacts
+      - name: Download Python distributions
         uses: actions/download-artifact@v4
         with:
+          name: python-dist
+          path: dist/python-dist
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
           path: dist
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-release
+          path: dist/android-release
       - name: Assemble assets and generate checksums (dry run)
         run: |
           python3 scripts/assemble_release_assets.py \
@@ -620,10 +631,26 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Download all build artifacts
+      - name: Download Python distributions
         uses: actions/download-artifact@v4
         with:
+          name: python-dist
+          path: dist/python-dist
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
           path: dist
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-release
+          path: dist/android-release
+      - name: Download iOS IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/ios-ipa
       - name: Assemble assets and generate checksums
         run: |
           python3 scripts/assemble_release_assets.py \
