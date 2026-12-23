@@ -28,6 +28,7 @@ export const useLibraryStore = defineStore('library', () => {
     loaded.value = false
     libraries.value = []
     kinds.value = []
+    themes.value = []
   }
 
   const byKind = computed<Record<string, Library>>(() => {

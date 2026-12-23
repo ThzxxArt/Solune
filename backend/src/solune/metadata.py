@@ -41,6 +41,22 @@ MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _RATING_PRIORITY = ("douban", "tmdb", "bangumi", "imdb")
 
 
+def _safe_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value) if value not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+
+
 def title_similarity(a: str, b: str) -> float:
     na, nb = normalize_title(a or ""), normalize_title(b or "")
     if not na or not nb:
@@ -126,17 +142,20 @@ class MetadataService:
                 external_id=str(known["external_id"] or ""),
                 title=str(known["title"] or ""),
                 original_title=known["original_title"],
-                year=int(known["year"]) if known.get("year") else None,
+                year=_safe_int(known.get("year")),
                 overview=str(known["overview"] or ""),
                 poster_url=known["poster_url"],
                 backdrop_url=known["backdrop_url"],
-                score=float(known["score"] or 0),
-                payload={**(known["payload"] or {}), **extras},
+                score=_safe_float(known.get("score")),
+                payload={**(known["payload"] if isinstance(known["payload"], dict) else {}), **extras},
             )
         else:
             return None
+        if not isinstance(cand.payload, dict):
+            cand.payload = {}
         cand.provider = provider
         cand.external_id = str(cand.external_id or "")
+        cand.year = _safe_int(cand.year)
         cand.score = score_candidate(query, cand)
         return cand
 
@@ -151,7 +170,11 @@ class MetadataService:
                 logger.exception("metadata provider search failed", provider=name, title=query.title)
                 continue
             for raw in raw_list or []:
-                cand = self._normalize_candidate(name, raw, query)
+                try:
+                    cand = self._normalize_candidate(name, raw, query)
+                except Exception:
+                    logger.warning("invalid metadata candidate ignored", provider=name)
+                    continue
                 if cand is not None:
                     collected.append(cand)
         collected.sort(key=lambda c: c.score, reverse=True)
@@ -168,11 +191,11 @@ class MetadataService:
             external_id=str(data.get("external_id") or ""),
             title=str(data.get("title") or ""),
             original_title=data.get("original_title"),
-            year=int(data["year"]) if data.get("year") else None,
+            year=_safe_int(data.get("year")),
             overview=str(data.get("overview") or ""),
             poster_url=data.get("poster_url"),
             backdrop_url=data.get("backdrop_url"),
-            score=float(data.get("score") or 0),
+            score=_safe_float(data.get("score")),
             payload=dict(data.get("payload") or {}),
         )
 
@@ -246,7 +269,11 @@ class MetadataService:
                 continue
             scored: list[MetadataCandidate] = []
             for raw in raw_list or []:
-                cand = self._normalize_candidate(name, raw, query)
+                try:
+                    cand = self._normalize_candidate(name, raw, query)
+                except Exception:
+                    logger.warning("invalid metadata candidate ignored", provider=name)
+                    continue
                 if cand is not None:
                     scored.append(cand)
             if not scored:

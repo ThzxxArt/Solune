@@ -25,6 +25,7 @@ const aiMode = ref(false)
 const aiInterpretation = ref<any>(null)
 
 const SUGGESTIONS = ['让子弹飞', 'rzdf', '漫长的季节', 'qyn', '千与千寻', '夜航']
+let searchSeq = 0
 
 watch(
   () => route.query.q,
@@ -38,10 +39,12 @@ watch(
 
 async function runSearch() {
   const q = (typeof route.query.q === 'string' ? route.query.q : '').trim()
+  const seq = ++searchSeq
   if (!q) {
     items.value = []
     total.value = 0
     searched.value = false
+    loading.value = false
     return
   }
   loading.value = true
@@ -49,23 +52,28 @@ async function runSearch() {
   try {
     if (aiMode.value) {
       const res = await api('/search/assistant', { method: 'POST', body: { q, limit: 40 } })
+      if (seq !== searchSeq) return
       items.value = res.items || []
       total.value = res.total ?? items.value.length
       aiInterpretation.value = res.interpretation || null
     } else {
       const res = await api('/search', { query: { q, limit: 80 } })
+      if (seq !== searchSeq) return
       items.value = res.items || []
       total.value = res.total ?? items.value.length
       aiInterpretation.value = null
     }
   } catch (e) {
+    if (seq !== searchSeq) return
     error.value = errorMessage(e)
     items.value = []
     total.value = 0
     aiInterpretation.value = null
   } finally {
-    loading.value = false
-    searched.value = true
+    if (seq === searchSeq) {
+      loading.value = false
+      searched.value = true
+    }
   }
 }
 
@@ -98,6 +106,10 @@ function submit(value?: string) {
   const q = (value ?? input.value).trim()
   if (!q) return
   input.value = q
+  if (q === queryText.value) {
+    void runSearch()
+    return
+  }
   router.push({ path: '/search', query: { q } })
 }
 

@@ -536,9 +536,9 @@ class IntroDetectionService:
         chapter_hits: dict[str, list[Segment]] = {"intro": [], "outro": []}
         intro_frames: list[list[list[float] | None]] = []
         outro_frames: list[list[list[float] | None]] = []
-        durations: list[int] = []
+        intro_durations: list[int] = []
+        outro_durations: list[int] = []
         for _episode_id, path, duration_ms in sources:
-            durations.append(duration_ms)
             chapters = await probe_chapters(self.ctx.settings.ffprobe, str(path))
             for kind in ("intro", "outro"):
                 if kind in chapters:
@@ -552,6 +552,7 @@ class IntroDetectionService:
             )
             if frames:
                 intro_frames.append(frames)
+                intro_durations.append(duration_ms)
             outro_start = max(0.0, duration_ms / 1000 - window) if duration_ms > 0 else 0.0
             tail = await extract_frames(
                 self.ctx.settings.ffmpeg,
@@ -561,6 +562,7 @@ class IntroDetectionService:
             )
             if tail:
                 outro_frames.append(tail)
+                outro_durations.append(duration_ms)
 
         if chapter_hits["intro"]:
             hits = chapter_hits["intro"]
@@ -575,7 +577,7 @@ class IntroDetectionService:
             result.intro = detect_cross_episode(
                 intro_frames,
                 window_seconds=min(float(SCAN_WINDOW_SECONDS), 180.0),
-                episode_durations_ms=durations,
+                episode_durations_ms=intro_durations,
                 kind="intro",
             )
         if chapter_hits["outro"]:
@@ -591,7 +593,7 @@ class IntroDetectionService:
             result.outro = detect_cross_episode(
                 outro_frames,
                 window_seconds=min(float(SCAN_WINDOW_SECONDS), 180.0),
-                episode_durations_ms=durations,
+                episode_durations_ms=outro_durations,
                 kind="outro",
             )
         if result.intro is None and result.outro is None:

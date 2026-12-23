@@ -157,7 +157,14 @@ public class MainActivity extends BridgeActivity {
                         return;
                     }
                     activity.prefs.edit().remove(KEY_ACTIVE_SERVER).apply();
-                    activity.recreate();
+                    WebView webView = activity.bridge != null ? activity.bridge.getWebView() : null;
+                    if (webView != null) {
+                        // Load the bundled setup page explicitly with ?setup=1 so the shell does not
+                        // immediately auto-connect back to the previous server from localStorage.
+                        webView.loadUrl("http://localhost/index.html?setup=1");
+                    } else {
+                        activity.recreate();
+                    }
                 }
             );
         }
@@ -165,6 +172,7 @@ public class MainActivity extends BridgeActivity {
         /** Synchronous helper used by the setup/error pages to prefill the last known server. */
         @JavascriptInterface
         public String getLastUrl() {
+            if (!activity.isLocalPage(activity.currentWebUrl())) return "";
             String active = activity.prefs.getString(KEY_ACTIVE_SERVER, null);
             if (active != null && !active.isEmpty()) return active;
             String last = activity.prefs.getString(KEY_LAST_SERVER, "");

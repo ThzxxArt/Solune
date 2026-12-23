@@ -56,8 +56,12 @@ def test_release_workflow_and_installer_inputs_are_present():
         "desktop/tauri/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg",
         "app-release.apk",
         "app-release.aab",
+        "apksigner",
+        "jarsigner",
         "ios.ipa",
         "gh release create",
+        "release-notes.md",
+        "--require-ios",
         "scripts/assemble_release_assets.py",
     ):
         assert required in release_workflow, required
@@ -66,6 +70,7 @@ def test_release_workflow_and_installer_inputs_are_present():
         encoding="utf-8"
     )
     assert "signingConfigs" in android_gradle and "ANDROID_KEYSTORE_FILE" in android_gradle
+    assert "preReleaseBuild" in android_gradle and "GradleException" in android_gradle
     dockerfile = (REPO / "deploy" / "Dockerfile").read_text(encoding="utf-8")
     assert "USER solune" in dockerfile and "org.opencontainers.image.source" in dockerfile
     backend_pyproject = (REPO / "backend" / "pyproject.toml").read_text(encoding="utf-8")

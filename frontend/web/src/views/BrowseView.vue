@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ArrowDownWideNarrow, ChevronDown, Film, Inbox, Loader2 } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
@@ -22,6 +22,7 @@ const year = ref('')
 const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
+const loadMoreError = ref('')
 
 const libraryId = computed(() => String(route.params.libraryId || ''))
 const kind = computed(() => library.value?.kind || '')
@@ -57,15 +58,19 @@ async function fetchMeta() {
   }
 }
 
+let fetchSeq = 0
+
 async function fetchItems(reset = true) {
   const id = libraryId.value
   if (!id) return
+  const seq = ++fetchSeq
   if (reset) {
     page.value = 1
     loading.value = true
     error.value = ''
   } else {
     loadingMore.value = true
+    loadMoreError.value = ''
   }
   try {
     const targetPage = reset ? 1 : page.value + 1
@@ -79,32 +84,47 @@ async function fetchItems(reset = true) {
         page_size: pageSize,
       },
     })
-    if (libraryId.value !== id) return
+    if (seq !== fetchSeq || libraryId.value !== id) return
     items.value = reset ? res.items : [...items.value, ...res.items]
     total.value = res.total
     page.value = targetPage
     if (res.library && !library.value) library.value = res.library
   } catch (e) {
-    error.value = errorMessage(e)
+    if (seq !== fetchSeq || libraryId.value !== id) return
+    if (reset) error.value = errorMessage(e)
+    else loadMoreError.value = errorMessage(e)
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (seq === fetchSeq) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
+
+let suppressFilterWatch = false
 
 async function loadAll() {
   library.value = null
   items.value = []
   total.value = 0
+  error.value = ''
+  loadMoreError.value = ''
+  suppressFilterWatch = true
   sort.value = 'recent'
   genre.value = ''
   year.value = ''
-  error.value = ''
-  await Promise.all([fetchMeta(), fetchItems(true)])
+  void fetchMeta()
+  const itemsRequest = fetchItems(true)
+  await nextTick()
+  suppressFilterWatch = false
+  await itemsRequest
 }
 
 watch(libraryId, () => void loadAll(), { immediate: true })
-watch([sort, genre, year], () => void fetchItems(true))
+watch([sort, genre, year], () => {
+  if (suppressFilterWatch) return
+  void fetchItems(true)
+})
 
 function resetFilters() {
   genre.value = ''
@@ -200,7 +220,18 @@ const hasMore = computed(() => items.value.length < total.value)
       </div>
       <div class="browse__foot">
         <span class="browse__count">{{ t('已显示 {shown} / {total} 部', { shown: items.length, total }) }}</span>
-        <button v-if="hasMore" class="btn btn-ghost" type="button" :disabled="loadingMore" @click="fetchItems(false)">
+        <span v-if="loadMoreError" class="browse__more-error" role="alert">{{ loadMoreError }}</span>
+        <button
+          v-if="loadMoreError"
+          class="btn btn-ghost"
+          type="button"
+          :disabled="loadingMore"
+          @click="fetchItems(false)"
+        >
+          <Loader2 v-if="loadingMore" :size="16" class="spin" />
+          {{ loadingMore ? t('加载中…') : t('重试') }}
+        </button>
+        <button v-else-if="hasMore" class="btn btn-ghost" type="button" :disabled="loadingMore" @click="fetchItems(false)">
           <Loader2 v-if="loadingMore" :size="16" class="spin" />
           {{ loadingMore ? t('加载中…') : t('加载更多') }}
         </button>
@@ -396,6 +427,10 @@ const hasMore = computed(() => items.value.length < total.value)
   font-size: 12.5px;
   color: var(--sol-text-3);
   letter-spacing: 0.03em;
+}
+.browse__more-error {
+  font-size: 13px;
+  color: var(--sol-danger, #ff8a8a);
 }
 .spin {
   animation: sol-spin 1s linear infinite;

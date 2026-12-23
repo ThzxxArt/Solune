@@ -31,6 +31,7 @@ async function makeRouter(path: string) {
     history: createMemoryHistory(),
     routes: [
       { path: '/bare', name: 'bare', meta: { bare: true }, component: BareView },
+      { path: '/login', name: 'login', meta: { bare: true, public: true }, component: BareView },
       { path: '/wrapped', name: 'wrapped', component: WrappedView },
       { path: '/:pathMatch(.*)*', redirect: '/wrapped' },
     ],
@@ -77,6 +78,22 @@ describe('App', () => {
     await flushPromises()
     expect(wrapper.find('.bare-view').exists()).toBe(true)
     expect(wrapper.find('.shell-stub').exists()).toBe(false)
+  })
+
+  it('clears the session and redirects to login on an unauthorized event', async () => {
+    const router = await makeRouter('/wrapped')
+    const auth = useAuthStore(pinia)
+    auth.user = { id: 'u1', username: 'admin', displayName: 'Admin', role: 'admin' }
+    const wrapper = mount(App, {
+      global: { plugins: [pinia, router], stubs: { AppShell: ShellStub } },
+    })
+    await flushPromises()
+    window.dispatchEvent(new Event('solune:unauthorized'))
+    await flushPromises()
+    expect(auth.user).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(router.currentRoute.value.query.redirect).toBe('/wrapped')
+    wrapper.unmount()
   })
 
   it('shows an offline banner when the browser loses connectivity', async () => {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
@@ -118,7 +119,8 @@ class OpenSubtitlesProvider:
         link = data.get("link") if isinstance(data, dict) else None
         if not link:
             raise RuntimeError("OpenSubtitles 未返回下载地址")
-        file_response = await self.ctx.http.get(str(link), headers={"User-Agent": USER_AGENT})
+        download_url = urljoin(self.base_url + "/", str(link))
+        file_response = await self.ctx.http.get(download_url, headers={"User-Agent": USER_AGENT})
         if file_response.status_code >= 400:
             raise RuntimeError("OpenSubtitles 字幕文件下载失败")
         content = file_response.content

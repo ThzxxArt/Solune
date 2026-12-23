@@ -229,7 +229,7 @@ jobs:
           images: ghcr.io/thzxxart/solune
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
       - name: Download image digests
         uses: actions/download-artifact@v4
@@ -459,6 +459,8 @@ jobs:
           test -f "$apk" && test -f "$aab"
           apksigner="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/34.0.0/apksigner"
           "$apksigner" verify --verbose "$apk"
+          jarsigner -verify -strict "$aab" >/dev/null
+          echo "APK and AAB signatures verified"
           mkdir -p dist/android
           cp "$apk" "dist/android/Solune-${version}-android.apk"
           cp "$aab" "dist/android/Solune-${version}-android.aab"
@@ -619,12 +621,20 @@ jobs:
         with:
           name: android-release
           path: dist/android-release
+      - name: Download iOS IPA
+        if: needs.ios-dist.outputs.has_ipa == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/ios-ipa
       - name: Assemble assets and generate checksums (dry run)
+        env:
+          REQUIRE_IOS: ${{ needs.ios-dist.outputs.has_ipa }}
         run: |
-          python3 scripts/assemble_release_assets.py \
-            --input dist \
-            --output release \
-            --version "${{ needs.meta.outputs.version }}"
+          set -euo pipefail
+          args=(--input dist --output release --version "${{ needs.meta.outputs.version }}")
+          if [ "$REQUIRE_IOS" = "true" ]; then args+=(--require-ios); fi
+          python3 scripts/assemble_release_assets.py "${args[@]}"
       - name: Upload aggregated dry-run release bundle
         uses: actions/upload-artifact@v4
         with:
@@ -671,6 +681,41 @@ jobs:
           args=(--input dist --output release --version "${{ needs.meta.outputs.version }}")
           if [ "$REQUIRE_IOS" = "true" ]; then args+=(--require-ios); fi
           python3 scripts/assemble_release_assets.py "${args[@]}"
+      - name: Prepare release notes
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          HAS_IPA: ${{ needs.ios-dist.outputs.has_ipa }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          match = re.search(
+              rf"^## \[{re.escape(version)}\].*?(?=^## \[|\Z)", changelog, re.MULTILINE | re.DOTALL
+          )
+          notes = [match.group(0).strip() if match else f"## [{version}]", ""]
+          caveats: list[str] = []
+          if os.environ.get("HAS_IPA") != "true":
+              caveats.append(
+                  "- **iOS**：本次未配置 Apple 签名凭据，因此不包含签名 IPA；可使用 iOS Safari「添加到主屏幕」以 PWA 方式访问（CI 已完成模拟器编译验证）。"
+              )
+          if not os.environ.get("APPLE_CERTIFICATE"):
+              caveats.append(
+                  "- **macOS**：未配置 Developer ID 证书与公证凭据，`.dmg` 为未签名 / 未公证构建；首次打开需在「系统设置 → 隐私与安全性」中允许（或右键打开），并请核对 `SHA256SUMS.txt`。"
+              )
+          if not os.environ.get("WINDOWS_CERTIFICATE"):
+              caveats.append(
+                  "- **Windows**：未配置代码签名证书，NSIS `.exe` / MSI 为未签名构建，SmartScreen 可能提示；请核对 `SHA256SUMS.txt`。"
+              )
+          caveats.append("- **Android**：APK / AAB 使用发布 keystore 签名。")
+          notes.extend(["### 构建与签名说明", *caveats, ""])
+          Path("release-notes.md").write_text("\n".join(notes).rstrip() + "\n", encoding="utf-8")
+          PY
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -687,6 +732,6 @@ jobs:
           gh release create "$TAG" release/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "Solune v${VERSION}" \
-            --notes-file CHANGELOG.md \
+            --notes-file release-notes.md \
             --verify-tag \
             "${extra[@]}"

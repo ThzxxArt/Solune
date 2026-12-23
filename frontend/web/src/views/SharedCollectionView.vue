@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ListVideo, Sparkles } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
@@ -15,7 +15,10 @@ const collection = ref<Collection | null>(null)
 const loading = ref(true)
 const error = ref('')
 
+let requestSeq = 0
+
 async function load() {
+  const seq = ++requestSeq
   loading.value = true
   error.value = ''
   try {
@@ -23,15 +26,22 @@ async function load() {
     const res = await api<{ collection: Collection }>(`/shared/collections/${encodeURIComponent(token)}`, {
       auth: false,
     })
+    if (seq !== requestSeq) return
     collection.value = res.collection
   } catch (e) {
+    if (seq !== requestSeq) return
+    collection.value = null
     error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (seq === requestSeq) loading.value = false
   }
 }
 
-onMounted(load)
+watch(
+  () => route.params.token,
+  () => void load(),
+  { immediate: true },
+)
 </script>
 
 <template>

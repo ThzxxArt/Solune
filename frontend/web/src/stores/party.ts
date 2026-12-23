@@ -27,7 +27,16 @@ export const usePartyStore = defineStore('party', () => {
 
   let ws: WebSocket | null = null
   let syncHandler: SyncHandler | null = null
-  let pendingOpen: { resolve: (ok: boolean) => void } | null = null
+  let pendingOpen: { resolve: (ok: boolean) => void; timer: number } | null = null
+
+  function settlePending(ok: boolean) {
+    const pending = pendingOpen
+    pendingOpen = null
+    if (pending) {
+      window.clearTimeout(pending.timer)
+      pending.resolve(ok)
+    }
+  }
 
   const invitePath = computed(() => (roomId.value && itemId.value ? `/play/${itemId.value}?party=${roomId.value}` : ''))
 
@@ -83,6 +92,7 @@ export const usePartyStore = defineStore('party', () => {
   }
 
   function closeSocket() {
+    settlePending(false)
     if (ws) {
       ws.onopen = null
       ws.onmessage = null
@@ -112,32 +122,19 @@ export const usePartyStore = defineStore('party', () => {
     }
     socket.onclose = () => {
       if (ws === socket) connected.value = false
-      if (pendingOpen) {
-        pendingOpen.resolve(false)
-        pendingOpen = null
-      }
+      settlePending(false)
     }
     socket.onerror = () => {
-      if (pendingOpen) {
-        pendingOpen.resolve(false)
-        pendingOpen = null
-      }
+      settlePending(false)
     }
     const opened = await new Promise<boolean>((resolve) => {
-      pendingOpen = { resolve }
       const timer = window.setTimeout(() => {
-        if (pendingOpen) {
-          pendingOpen.resolve(false)
-          pendingOpen = null
-        }
+        if (pendingOpen?.resolve === resolve) settlePending(false)
       }, 5000)
+      pendingOpen = { resolve, timer }
       socket.onopen = () => {
-        window.clearTimeout(timer)
         connected.value = true
-        if (pendingOpen) {
-          pendingOpen.resolve(true)
-          pendingOpen = null
-        }
+        settlePending(true)
       }
     })
     if (!opened) lastError.value = t('无法连接放映厅')
@@ -157,7 +154,13 @@ export const usePartyStore = defineStore('party', () => {
     chats.value = room.chats || []
     active.value = true
     isHost.value = hostId.value === selfId.value
-    await connect()
+    const ok = await connect()
+    if (!ok) {
+      const reason = lastError.value || t('无法连接放映厅')
+      leave()
+      lastError.value = reason
+      throw new Error(reason)
+    }
     return roomId.value
   }
 

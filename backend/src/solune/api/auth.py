@@ -240,8 +240,15 @@ async def refresh(
     user = await db.get(User, row.user_id)
     if user is None or user.disabled:
         raise api_error(401, "invalid_refresh_token", "账号不可用")
-    row.revoked = True
-    await db.flush()
+    # Atomically consume the token: two concurrent refresh calls must never both succeed.
+    consumed = await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.id == row.id, RefreshToken.revoked.is_(False))
+        .values(revoked=True)
+    )
+    if int(consumed.rowcount or 0) != 1:
+        await db.rollback()
+        raise api_error(401, "invalid_refresh_token", "登录已过期，请重新登录")
     return await _issue_tokens(ctx, db, user, request, response, row.device_name)
 
 

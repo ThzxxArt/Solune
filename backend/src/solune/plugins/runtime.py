@@ -85,6 +85,78 @@ _SQL_WORDS = {
 # --------------------------------------------------------------------------- #
 
 
+def _sql_tokens(sql: str) -> list[tuple[str, str]]:
+    """Small SQL lexer used to spot comma-separated tables in FROM clauses."""
+
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    length = len(sql)
+    while index < length:
+        char = sql[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char == "'":
+            # SQL string literal ('' escapes a quote); content is not SQL structure.
+            index += 1
+            while index < length:
+                if sql[index] == "'":
+                    if index + 1 < length and sql[index + 1] == "'":
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            tokens.append(("string", ""))
+            continue
+        if char == '"':
+            index += 1
+            value: list[str] = []
+            while index < length:
+                if sql[index] == '"':
+                    if index + 1 < length and sql[index + 1] == '"':
+                        value.append('"')
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                value.append(sql[index])
+                index += 1
+            tokens.append(("ident", "".join(value)))
+            continue
+        if char == "`":
+            end = sql.find("`", index + 1)
+            if end == -1:
+                tokens.append(("ident", sql[index + 1 :]))
+                break
+            tokens.append(("ident", sql[index + 1 : end]))
+            index = end + 1
+            continue
+        if char == "[":
+            end = sql.find("]", index + 1)
+            if end == -1:
+                tokens.append(("ident", sql[index + 1 :]))
+                break
+            tokens.append(("ident", sql[index + 1 : end]))
+            index = end + 1
+            continue
+        if char.isalpha() or char == "_":
+            start = index
+            while index < length and (sql[index].isalnum() or sql[index] in "_$"):
+                index += 1
+            tokens.append(("word", sql[start:index]))
+            continue
+        if char.isdigit():
+            start = index
+            while index < length and (sql[index].isalnum() or sql[index] == "."):
+                index += 1
+            tokens.append(("number", sql[start:index]))
+            continue
+        tokens.append(("punct", char))
+        index += 1
+    return tokens
+
+
 class PluginDB:
     """Namespace-scoped SQL access for one plugin.
 
@@ -98,6 +170,60 @@ class PluginDB:
         self.plugin_id = plugin_id
         self.prefix = f"px_{safe}__"
         self._sessionmaker = sessionmaker
+
+    def _check_comma_tables(self, sql: str) -> None:
+        tokens = _sql_tokens(sql)
+        in_from = [False]
+        for index, (kind, value) in enumerate(tokens):
+            low = value.lower() if kind in {"word", "ident"} else value
+            if kind == "punct" and low == "(":
+                in_from.append(False)
+                continue
+            if kind == "punct" and low == ")":
+                if len(in_from) > 1:
+                    in_from.pop()
+                continue
+            if kind == "word" and low == "from":
+                in_from[-1] = True
+                continue
+            if kind == "word" and low in {
+                "where",
+                "group",
+                "order",
+                "limit",
+                "having",
+                "union",
+                "except",
+                "intersect",
+                "returning",
+                "window",
+                "values",
+                "set",
+            }:
+                in_from[-1] = False
+                continue
+            if kind == "punct" and low == "," and in_from[-1]:
+                cursor = index + 1
+                if cursor >= len(tokens):
+                    continue
+                if tokens[cursor] == ("punct", "("):
+                    continue  # subquery: its own FROM clause is checked separately
+                if (
+                    tokens[cursor][0] in {"word", "ident"}
+                    and tokens[cursor][1].lower() == "main"
+                    and cursor + 1 < len(tokens)
+                    and tokens[cursor + 1] == ("punct", ".")
+                ):
+                    cursor += 2
+                if cursor >= len(tokens) or tokens[cursor][0] not in {"word", "ident"}:
+                    continue
+                name = tokens[cursor][1].lower()
+                if name in _SQL_WORDS:
+                    continue
+                if not name.startswith(self.prefix):
+                    raise PermissionError(
+                        f"plugin {self.plugin_id!r} may only touch tables prefixed with {self.prefix!r}"
+                    )
 
     def _prepare(self, sql: str) -> str:
         if not isinstance(sql, str) or not sql.strip():
@@ -114,9 +240,24 @@ class PluginDB:
         first = words[0].lower()
         if first not in _ALLOWED_SQL_STARTS:
             raise PermissionError(f"plugin {self.plugin_id!r} may not run {first.upper()} statements")
-        if first in {"create", "drop", "alter"} and (
-            len(words) < 2 or words[1].lower() not in _CREATE_OBJECTS
-        ):
+        second = words[1].lower() if len(words) > 1 else ""
+        if first == "create":
+            target = words[2].lower() if len(words) > 2 else ""
+            if second in {"temp", "temporary"}:
+                if target != "table":
+                    raise PermissionError(
+                        f"plugin {self.plugin_id!r} may only create tables/indexes in its namespace"
+                    )
+            elif second == "unique":
+                if target != "index":
+                    raise PermissionError(
+                        f"plugin {self.plugin_id!r} may only create tables/indexes in its namespace"
+                    )
+            elif second not in {"table", "index"}:
+                raise PermissionError(
+                    f"plugin {self.plugin_id!r} may only create tables/indexes in its namespace"
+                )
+        elif first in {"drop", "alter"} and second not in {"table", "index"}:
             raise PermissionError(
                 f"plugin {self.plugin_id!r} may only manage tables/indexes in its namespace"
             )
@@ -136,6 +277,7 @@ class PluginDB:
                 raise PermissionError(
                     f"plugin {self.plugin_id!r} may only touch tables prefixed with {self.prefix!r}"
                 )
+        self._check_comma_tables(cleaned)
         return cleaned
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> int:

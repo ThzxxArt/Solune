@@ -31,6 +31,30 @@ declare global {
 }
 
 let loading: Promise<void> | null = null
+const appliedThemeTokens = new Set<string>()
+
+function removePluginStyles(): void {
+  document.head.querySelectorAll('link[data-solune-plugin]').forEach((node) => node.remove())
+}
+
+function clearThemeTokens(): void {
+  for (const key of appliedThemeTokens) {
+    document.documentElement.style.removeProperty(key)
+  }
+  appliedThemeTokens.clear()
+}
+
+/** Remove all plugin UI artifacts (used on logout/account switch). */
+export function resetPluginUi(): void {
+  for (const key of Object.keys(pluginUi.slots)) delete pluginUi.slots[key]
+  pluginUi.slots = {}
+  pluginUi.manifest = { plugins: [], themes: [] }
+  pluginUi.loaded = false
+  loading = null
+  removePluginStyles()
+  clearThemeTokens()
+  if (typeof window !== 'undefined' && window.Solune) delete window.Solune
+}
 
 export async function loadUiPlugins(force = false): Promise<void> {
   if (pluginUi.loaded && !force) return
@@ -38,16 +62,26 @@ export async function loadUiPlugins(force = false): Promise<void> {
   loading = (async () => {
     try {
       const manifest = await api<PluginUiManifest>('/plugins/ui')
+      if (force) {
+        removePluginStyles()
+        clearThemeTokens()
+      }
       pluginUi.manifest = manifest
       window.Solune = { vue: Vue, version: '0.1.0' }
       // Reset slot registry on (re)load.
       for (const key of Object.keys(pluginUi.slots)) delete pluginUi.slots[key]
       for (const plugin of manifest.plugins) {
         for (const href of plugin.styles || []) {
-          if (document.querySelector(`link[data-solune-plugin="${plugin.id}"]`)) continue
+          const resolved = withBase(href)
+          const exists = Array.from(document.head.querySelectorAll('link[data-solune-plugin]')).some(
+            (node) =>
+              node.getAttribute('data-solune-plugin') === plugin.id &&
+              (node.getAttribute('href') === href || node.getAttribute('href') === resolved),
+          )
+          if (exists) continue
           const link = document.createElement('link')
           link.rel = 'stylesheet'
-          link.href = withBase(href)
+          link.href = resolved
           link.dataset.solunePlugin = plugin.id
           document.head.appendChild(link)
         }
@@ -88,9 +122,13 @@ export async function loadUiPlugins(force = false): Promise<void> {
 
 /** Apply the token bundle of the first enabled theme plugin to the document root. */
 export function applyThemeTokens(): void {
+  clearThemeTokens()
   const theme = pluginUi.manifest.themes?.[0]
   if (!theme?.tokens) return
   for (const [key, value] of Object.entries(theme.tokens)) {
-    if (key.startsWith('--')) document.documentElement.style.setProperty(key, value)
+    if (key.startsWith('--')) {
+      document.documentElement.style.setProperty(key, value)
+      appliedThemeTokens.add(key)
+    }
   }
 }

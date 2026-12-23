@@ -18,13 +18,13 @@ from solune.models import Job as JobRow
 from solune.probe import (
     _to_int,
     extract_video_frame,
-    ffmpeg_available,
     is_image_path,
     normalize_container,
     read_audio_tags,
     read_image_info,
     run_ffprobe,
 )
+from solune.probe import ffmpeg_available as check_ffmpeg_available
 from solune.storage import LocalStorageBackend, StorageManager, compile_excludes, safe_join
 from solune.subtitles import (
     ass_to_vtt,
@@ -603,7 +603,7 @@ def test_storage_backends_excludes_and_fingerprints(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_probe_helpers_and_failure_modes(tmp_path, ffmpeg_available_flag=None):
+def test_probe_helpers_and_failure_modes(tmp_path, ffmpeg_available):
     assert normalize_container("mov,mp4,m4a,3gp,3g2,mj2", ".mp4") == "mp4"
     assert normalize_container("matroska,webm", ".mkv") == "mkv"
     assert normalize_container("whatever", ".webm") == "webm"
@@ -628,7 +628,7 @@ def test_probe_helpers_and_failure_modes(tmp_path, ffmpeg_available_flag=None):
         ffmpeg=str(tmp_path / "no-ffmpeg"),
     )
     assert asyncio.run(run_ffprobe(settings, tmp_path / "x.mp4")) is None
-    assert asyncio.run(ffmpeg_available(settings)) is False
+    assert asyncio.run(check_ffmpeg_available(settings)) is False
     assert asyncio.run(extract_video_frame(settings, tmp_path / "x.mp4", tmp_path / "f.jpg")) is False
 
     # a real ffprobe run with the ffprobe binary itself as an invalid media input
@@ -637,7 +637,7 @@ def test_probe_helpers_and_failure_modes(tmp_path, ffmpeg_available_flag=None):
     bad.write_bytes(b"not a media file")
     assert asyncio.run(run_ffprobe(real, bad)) is None
     assert asyncio.run(extract_video_frame(real, bad, tmp_path / "frame.jpg")) is False
-    assert asyncio.run(ffmpeg_available(real)) in (True, False)
+    assert asyncio.run(check_ffmpeg_available(real)) in (True, False)
 
     # audio tags & image info failure modes
     assert read_audio_tags(tmp_path / "missing.mp3") == {}
@@ -649,7 +649,9 @@ def test_probe_helpers_and_failure_modes(tmp_path, ffmpeg_available_flag=None):
     assert read_image_info(img) == {"width": 32, "height": 48}
 
     # real probing, frame extraction & tag reading when ffmpeg is available
-    real_ffmpeg = asyncio.run(ffmpeg_available(real))
+    if not ffmpeg_available:
+        pytest.skip("ffmpeg/ffprobe are not installed")
+    real_ffmpeg = asyncio.run(check_ffmpeg_available(real))
     assert real_ffmpeg == True  # noqa: E712 - CI installs ffmpeg
     video = tmp_path / "v.mp4"
     make_video(video, duration=1.0)

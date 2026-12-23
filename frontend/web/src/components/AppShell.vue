@@ -25,7 +25,7 @@ import OnboardingTour from './OnboardingTour.vue'
 import SearchPalette from './SearchPalette.vue'
 import { gradientFor } from '@/lib/media'
 import { t } from '@/lib/i18n'
-import { withBase } from '@/lib/runtime'
+import { ADMIN_PATH, withBase } from '@/lib/runtime'
 import type { KindInfo } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
@@ -152,7 +152,7 @@ async function logout() {
         </template>
         <p v-else class="side-empty">
           {{ t('还没有媒体库。') }}<br />
-          <a v-if="auth.isAdmin" :href="withBase('/admin/')">{{ t('去管理后台创建 →') }}</a>
+          <a v-if="auth.isAdmin" :href="ADMIN_PATH">{{ t('去管理后台创建 →') }}</a>
           <span v-else>{{ t('请联系管理员创建媒体库。') }}</span>
         </p>
 
@@ -169,7 +169,7 @@ async function logout() {
           <SlidersHorizontal :size="18" />
           <span>{{ t('设置') }}</span>
         </router-link>
-        <a v-if="auth.isAdmin" :href="withBase('/admin/')" class="side-link">
+        <a v-if="auth.isAdmin" :href="ADMIN_PATH" class="side-link">
           <ShieldCheck :size="18" />
           <span>{{ t('管理后台') }}</span>
         </a>

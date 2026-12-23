@@ -4,7 +4,7 @@ import { Camera, Image as ImageIcon } from 'lucide-vue-next'
 import MediaImage from '@/components/MediaImage.vue'
 import { api, errorMessage } from '@/lib/api'
 import { t } from '@/lib/i18n'
-import { withBase } from '@/lib/runtime'
+import { ADMIN_PATH } from '@/lib/runtime'
 import type { Item, Library } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
 import { useUiStore } from '@/stores/ui'
@@ -103,7 +103,7 @@ watch(
       <h3>{{ library ? t('还没有照片') : t('还没有创建图片库') }}</h3>
       <p v-if="library">{{ t('在图片库目录下按相册新建文件夹并放入照片，然后在管理侧点击扫描。') }}</p>
       <p v-else>{{ t('前往管理后台新建一个类型为「图片」的媒体库，按文件夹整理的照片会自动成为相册。') }}</p>
-      <a v-if="!library" class="btn btn-primary btn-sm" :href="withBase('/admin/')">{{ t('前往管理后台') }}</a>
+      <a v-if="!library" class="btn btn-primary btn-sm" :href="ADMIN_PATH">{{ t('前往管理后台') }}</a>
     </div>
 
     <div v-else class="album-grid">

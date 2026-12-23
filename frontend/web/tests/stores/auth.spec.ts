@@ -77,9 +77,10 @@ describe('useAuthStore', () => {
 
     pinia = freshPinia()
     mockedRefresh.mockResolvedValueOnce({ accessToken: 'x' })
+    mockedApi.mockResolvedValueOnce({ user: admin })
     const auth3 = useAuthStore(pinia)
     await auth3.bootstrap()
-    expect(auth3.user).toBeNull()
+    expect(auth3.user).toEqual(admin)
     expect(auth3.ready).toBe(true)
   })
 

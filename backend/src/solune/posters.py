@@ -247,9 +247,9 @@ def _render_cinema(
         y += 104
     tagline = data.get("tagline") or ""
     if tagline:
-        draw.text(
-            (width // 2, y + 12), _wrap(tagline, 24, 1)[0], font=_font(32), fill=(185, 185, 200), anchor="ma"
-        )
+        lines = _wrap(tagline, 24, 1)
+        if lines:
+            draw.text((width // 2, y + 12), lines[0], font=_font(32), fill=(185, 185, 200), anchor="ma")
     rating = data.get("rating")
     if rating:
         draw.text(
@@ -384,9 +384,14 @@ def _render_aurora(
     )
     tagline = data.get("tagline") or ""
     if tagline:
-        draw.text(
-            (108, min(y + 16, height - 180)), _wrap(tagline, 26, 1)[0], font=_font(28), fill=(196, 202, 238)
-        )
+        lines = _wrap(tagline, 26, 1)
+        if lines:
+            draw.text(
+                (108, min(y + 16, height - 180)),
+                lines[0],
+                font=_font(28),
+                fill=(196, 202, 238),
+            )
     rating = data.get("rating")
     if rating:
         draw.rounded_rectangle((108, height - 132, 272, height - 86), radius=23, fill=accent)

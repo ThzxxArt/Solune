@@ -210,10 +210,11 @@ describe('usePartyStore', () => {
     await Promise.resolve()
     const socket = FakeWebSocket.instances[0]
     socket.fail()
-    const id = await pending
-    expect(id).toBe('R2')
+    await expect(pending).rejects.toThrow('无法连接放映厅')
     expect(party.members).toEqual([])
     expect(party.chats).toEqual([])
+    expect(party.active).toBe(false)
+    expect(party.roomId).toBe('')
     expect(party.connected).toBe(false)
     expect(party.lastError).toBe('无法连接放映厅')
   })

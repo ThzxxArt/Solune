@@ -1,8 +1,11 @@
+import { ref } from 'vue'
 import { t } from './i18n'
 import { withBase } from './runtime'
 
 export const API_BASE = withBase('/api/v1')
 const TOKEN_KEY = 'solune.access'
+/** Bumped whenever the access token changes so computed media URLs can react to refreshes. */
+export const tokenRevision = ref(0)
 
 export const tokenStore = {
   get(): string {
@@ -18,6 +21,7 @@ export const tokenStore = {
     } catch {
       /* ignore */
     }
+    tokenRevision.value += 1
   },
   clear() {
     try {
@@ -25,6 +29,7 @@ export const tokenStore = {
     } catch {
       /* ignore */
     }
+    tokenRevision.value += 1
   },
 }
 
@@ -56,24 +61,45 @@ function buildQuery(query?: Query): string {
 
 let refreshPromise: Promise<any | null> | null = null
 
+async function requestRefresh(): Promise<any | null> {
+  try {
+    const res = await fetch(`${API_BASE}/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: '{}',
+    })
+    if (!res.ok) return null
+    const data = await res.json()
+    if (data?.accessToken) tokenStore.set(data.accessToken)
+    return data
+  } catch {
+    return null
+  }
+}
+
 /** Try to obtain a fresh session using the HttpOnly refresh cookie. */
 export async function refreshSession(): Promise<any | null> {
   if (!refreshPromise) {
+    const beforeToken = tokenStore.get()
     refreshPromise = (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/auth/refresh`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: '{}',
-        })
-        if (!res.ok) return null
-        const data = await res.json()
-        if (data?.accessToken) tokenStore.set(data.accessToken)
-        return data
-      } catch {
-        return null
+      const runRefresh = async () => {
+        const locks = typeof navigator !== 'undefined' ? (navigator as any).locks : null
+        if (locks?.request) {
+          try {
+            return await locks.request('solune-auth-refresh', async () => {
+              // Another tab may have rotated the token while this tab waited for the lock.
+              const current = tokenStore.get()
+              if (current && current !== beforeToken) return { accessToken: current }
+              return requestRefresh()
+            })
+          } catch {
+            /* Web Locks unavailable or rejected: fall back to a direct refresh. */
+          }
+        }
+        return requestRefresh()
       }
+      return runRefresh()
     })().finally(() => {
       refreshPromise = null
     })
@@ -112,6 +138,10 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
   if (res.status === 401 && auth && retry && !path.startsWith('/auth/')) {
     const refreshed = await refreshSession()
     if (refreshed) return api<T>(path, { ...options, retry: false })
+    if (token) {
+      tokenStore.clear()
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('solune:unauthorized'))
+    }
   }
 
   if (!res.ok) {

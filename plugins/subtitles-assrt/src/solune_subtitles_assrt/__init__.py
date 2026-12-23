@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
@@ -108,7 +109,9 @@ class AssrtProvider:
         url = str(target.get("url") or "")
         if not url:
             raise RuntimeError("Assrt 字幕地址为空")
-        file_response = await self.ctx.http.get(url, headers={"User-Agent": "Solune/0.1.0"})
+        file_response = await self.ctx.http.get(
+            urljoin(self.base_url + "/", url), headers={"User-Agent": "Solune/0.1.0"}
+        )
         if file_response.status_code >= 400:
             raise RuntimeError("Assrt 字幕文件下载失败")
         content = file_response.content

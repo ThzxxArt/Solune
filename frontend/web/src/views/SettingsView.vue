@@ -89,9 +89,14 @@ async function chooseTheme(theme: ThemeName) {
 }
 
 async function saveAutoplay() {
+  const previous = !autoplayNext.value
   savingAutoplay.value = true
   try {
-    await savePreferences({ autoplayNext: autoplayNext.value }, autoplayNext.value ? t('已开启自动连播下一集') : t('已关闭自动连播下一集'))
+    const ok = await savePreferences(
+      { autoplayNext: autoplayNext.value },
+      autoplayNext.value ? t('已开启自动连播下一集') : t('已关闭自动连播下一集'),
+    )
+    if (!ok) autoplayNext.value = previous
   } finally {
     savingAutoplay.value = false
   }

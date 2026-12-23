@@ -33,4 +33,12 @@ describe('runtime base path helpers', () => {
     expect(runtime.BASE_PATH).toBe('')
     expect(runtime.withBase('/api/v1')).toBe('/api/v1')
   })
+
+  it('honours a custom adminPath from runtime config', async () => {
+    window.__SOLUNE_CONFIG__ = { basePath: '/solune', adminPath: 'console/admin' }
+    vi.resetModules()
+    const runtime = await import('@/lib/runtime')
+    expect(runtime.BASE_PATH).toBe('/solune')
+    expect(runtime.ADMIN_PATH).toBe('/console/admin/')
+  })
 })

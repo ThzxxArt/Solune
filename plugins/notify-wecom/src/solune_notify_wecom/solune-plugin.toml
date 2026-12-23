@@ -12,6 +12,7 @@ homepage = "https://developer.work.weixin.qq.com/document/path/91770"
 
 [permissions]
 "net.outbound" = ["qyapi.weixin.qq.com"]
+"net.outbound_config" = ["webhook_url"]
 "event.subscribe" = ["watchlist.new_episode", "item.imported", "library.scanned", "item.metadata.updated"]
 
 [[capabilities]]

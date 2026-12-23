@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 
 from ..access import item_accessible
 from ..images import VALID_SIZES
-from ..models import Library, MediaFile, MediaItem, MediaStream, PlaybackSession
+from ..models import MediaCredit, MediaFile, MediaItem, MediaStream, Person, PlaybackSession
 from ..playback import file_stream_response
 from ..storage import safe_join
 from ..subtitles import subtitle_to_ass_file, subtitle_to_vtt_file
@@ -29,30 +29,59 @@ _IMMUTABLE = {"Cache-Control": "private, max-age=31536000, immutable"}
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
-async def _public_image_key(db: DbDep, key: str) -> bool:
-    """Whether a scraped image belongs to a publicly shareable item (public library, rating ≤ 6)."""
+async def _image_key_accessible(db: DbDep, key: str, user: object | None) -> bool:
+    """Whether a scraped image belongs to at least one item the viewer may access.
 
-    row = (
-        await db.execute(
-            select(MediaItem.id)
-            .outerjoin(Library, Library.id == MediaItem.library_id)
-            .where(
-                MediaItem.deleted_at.is_(None),
-                MediaItem.age_rating <= 6,
-                or_(MediaItem.library_id.is_(None), Library.visibility == "public"),
-                or_(MediaItem.poster == key, MediaItem.backdrop == key, MediaItem.logo == key),
+    Anonymous viewers only see images of public-library items rated <= 6; signed-in
+    users are checked against library visibility and their parental limit as well, so
+    knowing a content hash can never bypass access control.
+    """
+
+    rows = (
+        (
+            await db.execute(
+                select(MediaItem)
+                .where(
+                    MediaItem.deleted_at.is_(None),
+                    or_(MediaItem.poster == key, MediaItem.backdrop == key, MediaItem.logo == key),
+                )
+                .limit(20)
             )
-            .limit(1)
         )
-    ).scalar_one_or_none()
-    return row is not None
+        .scalars()
+        .all()
+    )
+    public_only = user is None
+    for item in rows:
+        if await item_accessible(db, item, user, public_only=public_only):
+            return True
+    # Cast portraits are stored on Person.avatar and may be fetched by viewers who can
+    # access at least one item the person is credited on.
+    person_ids = (await db.execute(select(Person.id).where(Person.avatar == key).limit(20))).scalars().all()
+    if person_ids:
+        credited_items = (
+            (
+                await db.execute(
+                    select(MediaItem)
+                    .join(MediaCredit, MediaCredit.item_id == MediaItem.id)
+                    .where(MediaCredit.person_id.in_(person_ids), MediaItem.deleted_at.is_(None))
+                    .limit(40)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for item in credited_items:
+            if await item_accessible(db, item, user, public_only=public_only):
+                return True
+    return False
 
 
 @router.get("/images/{key}")
 async def get_image(key: str, user: OptionalUser, ctx: CtxDep, db: DbDep, size: str = "md") -> Response:
     if not _IMAGE_KEY_RE.fullmatch(key) or size not in VALID_SIZES:
         raise api_error(404, "image_not_found", "图片不存在")
-    if user is None and not await _public_image_key(db, key):
+    if not await _image_key_accessible(db, key, user):
         raise api_error(404, "image_not_found", "图片不存在")
     path = await asyncio.to_thread(ctx.images.ensure_variant, key, size)
     if path is None or not path.is_file():

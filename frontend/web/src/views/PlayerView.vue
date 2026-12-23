@@ -36,7 +36,7 @@ import {
   type DanmakuComment,
   type DanmakuSettings,
 } from '@/lib/danmaku'
-import { formatDuration, topKind } from '@/lib/media'
+import { artworkUrl, formatDuration, topKind } from '@/lib/media'
 import {
   installMediaActions,
   setMediaMetadata,
@@ -147,9 +147,14 @@ let assToken = 0
 let progressTimer: number | undefined
 let hideTimer: number | undefined
 let hudTimer: number | undefined
+let autoNextTimer: number | undefined
+let loadSeq = 0
+let marksSeq = 0
+let danmakuSeq = 0
 let finished = false
 let readyHandler: (() => void) | null = null
 let disposeMediaActions: (() => void) | null = null
+const translatedUrls = new Set<string>()
 let attachedVideo: HTMLVideoElement | null = null
 let applyingRemote = false
 let resyncTimer: number | undefined
@@ -305,7 +310,7 @@ function setupVideoMediaSession() {
     title: titleText.value || current.title,
     artist: isEpisode ? seriesTitle : t('Solune 拾光'),
     album: isEpisode && seriesTitle ? seriesTitle : t('视频'),
-    artwork: current.poster || current.series?.poster || null,
+    artwork: artworkUrl(current.poster || current.series?.poster) || null,
   })
   const video = () => art?.video || null
   const seekBy = (delta: number) => {
@@ -354,6 +359,8 @@ function destroyPlayer() {
   destroyAss()
   disposeMediaActions?.()
   disposeMediaActions = null
+  for (const url of translatedUrls) URL.revokeObjectURL(url)
+  translatedUrls.clear()
   setMediaMetadata(null)
   setMediaPlaybackState('none')
   setMediaPosition(null)
@@ -579,16 +586,19 @@ watch(
 /* ------------------------------------------------------------------------- */
 
 async function loadMarks(itemId: string) {
+  const seq = ++marksSeq
   activeSkip.value = null
   skipDismissed.value = { intro: false, outro: false }
   pendingIntroStart.value = null
   pendingOutroStart.value = null
   try {
     const res = await api<SkipMarks>(`/items/${itemId}/skip-marks`)
+    if (seq !== marksSeq || item.value?.id !== itemId) return
     marks.value = res
     marksTargetId.value = res.targetId
     updateSkipWindow()
   } catch {
+    if (seq !== marksSeq || item.value?.id !== itemId) return
     marks.value = null
     marksTargetId.value = ''
   }
@@ -660,18 +670,21 @@ function toggleDanmakuSettings() {
 
 async function loadDanmakuFor(itemId: string) {
   if (!itemId || danmakuLoadedId === itemId) return
-  danmakuLoadedId = itemId
+  const seq = ++danmakuSeq
   danmakuLoading.value = true
   try {
     const res = await api<{ comments: DanmakuComment[]; count: number }>(`/items/${itemId}/danmaku`)
+    if (seq !== danmakuSeq || item.value?.id !== itemId) return
+    danmakuLoadedId = itemId
     danmakuComments.value = res.comments || []
     danmakuCount.value = res.count ?? danmakuComments.value.length
     danmakuRenderer?.setComments(danmakuComments.value)
   } catch {
+    if (seq !== danmakuSeq || item.value?.id !== itemId) return
     danmakuComments.value = []
     danmakuCount.value = 0
   } finally {
-    danmakuLoading.value = false
+    if (seq === danmakuSeq) danmakuLoading.value = false
   }
 }
 
@@ -708,7 +721,7 @@ async function castTo(device: any) {
   if (!current || castBusy.value) return
   castBusy.value = device.id
   try {
-    const url = `${window.location.origin}${current.url}`
+    const url = new URL(current.url, window.location.origin).toString()
     await api('/cast/play', {
       method: 'POST',
       body: {
@@ -729,6 +742,14 @@ async function castTo(device: any) {
   } finally {
     castBusy.value = ''
   }
+}
+
+function stopActiveCastSilently() {
+  const cast = activeCast.value
+  if (!cast) return
+  activeCast.value = null
+  castControlBusy.value = false
+  api('/cast/control', { method: 'POST', body: { deviceId: cast.deviceId, action: 'stop' } }).catch(() => undefined)
 }
 
 async function castControl(action: 'play' | 'pause' | 'stop') {
@@ -828,6 +849,10 @@ async function translateActiveSubtitle() {
     const id = `ai-${activeSub.value}-${translateLang.value}`
     const existing = current.subtitles.find((entry) => entry.id === id)
     if (existing) {
+      if (existing.url.startsWith('blob:')) {
+        URL.revokeObjectURL(existing.url)
+        translatedUrls.delete(existing.url)
+      }
       existing.url = url
     } else {
       current.subtitles.push({
@@ -842,6 +867,7 @@ async function translateActiveSubtitle() {
         url,
       })
     }
+    translatedUrls.add(url)
     applySubtitle(id)
     ui.toast(t('AI 翻译完成（{provider}）', { provider: res.provider }), 'success', 2200)
   } catch (e) {
@@ -1062,10 +1088,20 @@ function wake() {
   }, 3500)
 }
 
+function isHlsSource(raw: string): boolean {
+  try {
+    const pathname = new URL(raw, window.location.origin).pathname.toLowerCase()
+    return pathname.includes('/hls/') || pathname.endsWith('.m3u8')
+  } catch {
+    const clean = raw.split('?')[0].toLowerCase()
+    return clean.includes('/hls/') || clean.endsWith('.m3u8')
+  }
+}
+
 function mountPlayer(d: PlaybackDecision) {
   if (!stageEl.value) return
   destroyPlayer()
-  const isHls = d.url.includes('/hls/') || d.url.endsWith('.m3u8')
+  const isHls = isHlsSource(d.url)
   const file = item.value?.files?.find((f) => f.id === d.fileId)
   const directType = file?.container === 'webm' ? 'webm' : 'mp4'
 
@@ -1157,9 +1193,14 @@ function mountPlayer(d: PlaybackDecision) {
     void report(true)
     if (nextTarget.value && autoplayNext.value && !party.active) {
       const upcoming = nextTarget.value
+      const startedFor = item.value?.id
       ui.toast(t(nextIsEpisode.value ? '即将播放下一集：{title}' : '即将播放下一项：{title}', { title: upcoming.title }), 'info', 1800)
-      window.setTimeout(() => {
-        if (router.currentRoute.value.name === 'play') advanceTo(upcoming)
+      if (autoNextTimer) window.clearTimeout(autoNextTimer)
+      autoNextTimer = window.setTimeout(() => {
+        autoNextTimer = undefined
+        if (router.currentRoute.value.name === 'play' && item.value?.id === startedFor && nextTarget.value?.id === upcoming.id) {
+          advanceTo(upcoming)
+        }
       }, 1200)
     }
   })
@@ -1202,14 +1243,21 @@ async function syncCollection(rawId: string) {
 
 async function load(rawId: string, keepParty = false) {
   if (!rawId) return
+  const seq = ++loadSeq
+  if (autoNextTimer) {
+    window.clearTimeout(autoNextTimer)
+    autoNextTimer = undefined
+  }
   loading.value = true
   error.value = ''
   await syncCollection(rawId)
+  if (seq !== loadSeq) return
   // Report the outgoing progress *before* resetting `finished` so an auto-advanced
   // episode keeps its "watched" flag on the server.
   await report(false)
   destroyPlayer()
   await stopSession()
+  stopActiveCastSilently()
   if (!keepParty) leaveParty()
   finished = false
   showInfo.value = false
@@ -1233,16 +1281,26 @@ async function load(rawId: string, keepParty = false) {
       method: 'POST',
       body: { itemId: rawId, capabilities, preferences: { quality: quality.value } },
     })
+    if (seq !== loadSeq) {
+      if (d.playbackId) api(`/playback/sessions/${d.playbackId}/stop`, { method: 'POST' }).catch(() => undefined)
+      return
+    }
     decision.value = d
     const detail = await api(`/items/${d.itemId}`)
+    if (seq !== loadSeq) {
+      await stopSession()
+      return
+    }
     item.value = detail.item
     void loadMarks(d.itemId)
     void loadDanmakuFor(d.itemId)
     loading.value = false
     await nextTick()
+    if (seq !== loadSeq) return
     mountPlayer(d)
     await setupPartyForItem(d.itemId)
   } catch (e) {
+    if (seq !== loadSeq) return
     loading.value = false
     error.value = errorMessage(e)
   }
@@ -1263,11 +1321,19 @@ function onMediaKey(event: Event) {
 }
 
 async function leave() {
+  loadSeq += 1
+  marksSeq += 1
+  danmakuSeq += 1
+  if (autoNextTimer) {
+    window.clearTimeout(autoNextTimer)
+    autoNextTimer = undefined
+  }
   window.removeEventListener('solune:media-key', onMediaKey)
   await report(false)
   destroyPlayer()
   danmakuRenderer?.stop()
   await stopSession()
+  stopActiveCastSilently()
   leaveParty()
   if (hideTimer) window.clearTimeout(hideTimer)
   if (hudTimer) window.clearTimeout(hudTimer)

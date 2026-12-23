@@ -222,11 +222,17 @@ describe('api()', () => {
   })
 
   it('throws the 401 when refresh fails', async () => {
+    tokenStore.set('stale')
+    const unauthorized = vi.fn()
+    window.addEventListener('solune:unauthorized', unauthorized)
     fetchMock
       .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
       .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
     await expect(api('/me')).rejects.toMatchObject({ status: 401 })
     expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(tokenStore.get()).toBe('')
+    expect(unauthorized).toHaveBeenCalledTimes(1)
+    window.removeEventListener('solune:unauthorized', unauthorized)
   })
 
   it('does not retry on 401 when retry is disabled, auth is false, or path is /auth/*', async () => {

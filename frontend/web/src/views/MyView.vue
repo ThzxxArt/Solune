@@ -20,7 +20,7 @@ import {
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
 import { t } from '@/lib/i18n'
-import { withBase } from '@/lib/runtime'
+import { ADMIN_PATH } from '@/lib/runtime'
 import { formatDuration, formatDurationLong, gradientFor, itemSubtitle, mediaUrl, topKind } from '@/lib/media'
 import type { Item, Paged, Progress, SubscriptionEntry } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
@@ -228,7 +228,7 @@ async function logout() {
       <div class="profile__actions">
         <router-link class="btn btn-ghost btn-sm" to="/collections"><ListVideo :size="15" /> {{ t('我的片单') }}</router-link>
         <router-link class="btn btn-ghost btn-sm" to="/settings"><SlidersHorizontal :size="15" /> {{ t('设置') }}</router-link>
-        <a v-if="auth.isAdmin" class="btn btn-ghost btn-sm" :href="withBase('/admin/')"><Settings2 :size="15" /> {{ t('管理后台') }}</a>
+        <a v-if="auth.isAdmin" class="btn btn-ghost btn-sm" :href="ADMIN_PATH"><Settings2 :size="15" /> {{ t('管理后台') }}</a>
         <button class="btn btn-ghost btn-sm" type="button" @click="logout"><LogOut :size="15" /> {{ t('退出登录') }}</button>
       </div>
     </section>

@@ -16,8 +16,9 @@ const WINDOW_TITLE: &str = "Solune · 拾光";
 ///
 /// The first remote origin visited after the local setup page is treated as the configured Solune
 /// server. Same-origin navigation stays inside the app; links to any other origin are handed to the
-/// system browser instead of being loaded in the privileged desktop webview. Returning to the local
-/// setup page clears the active origin so the user can switch servers safely.
+/// system browser instead of being loaded in the privileged desktop webview. Only the explicit
+/// "reconfigure" menu action (or first launch from the local setup page) may return to the local
+/// shell and clear the active origin.
 #[derive(Clone, Default)]
 struct ShellState {
     local_base: Arc<Mutex<Option<Url>>>,
@@ -28,6 +29,12 @@ struct ShellState {
 impl ShellState {
     fn new() -> Self {
         Self::default()
+    }
+
+    fn reset_active_origin(&self) {
+        if let Ok(mut active) = self.active_origin.lock() {
+            *active = None;
+        }
     }
 }
 
@@ -62,10 +69,17 @@ fn reset_url(local_base: &Url) -> Url {
 
 fn classify_navigation(url: &Url, state: &ShellState) -> NavAction {
     if is_local_shell_url(url) {
-        if let Ok(mut active) = state.active_origin.lock() {
-            *active = None;
-        }
-        return NavAction::Allow;
+        // Remote pages must never navigate back into the privileged local shell (which would let
+        // them reset the origin lock); only the menu "reconfigure" action clears the active origin.
+        let active = match state.active_origin.lock() {
+            Ok(guard) => guard,
+            Err(_) => return NavAction::Block,
+        };
+        return if active.is_some() {
+            NavAction::Block
+        } else {
+            NavAction::Allow
+        };
     }
     if matches!(url.scheme(), "http" | "https") {
         let origin = url.origin().ascii_serialization();
@@ -96,8 +110,10 @@ fn open_external(url: &Url) {
     let target = url.as_str();
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", target])
+        // Use FileProtocolHandler directly (no cmd.exe shell) so URL query metacharacters
+        // such as '&' are passed intact and cannot be interpreted as shell commands.
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", target])
             .spawn();
     }
     #[cfg(target_os = "macos")]
@@ -153,12 +169,12 @@ fn quit_app(app: &tauri::AppHandle) {
     app.exit(0);
 }
 
-fn install_tray(app: &tauri::App) {
+fn install_tray(app: &tauri::App) -> bool {
     let menu = match build_tray_menu(app) {
         Ok(menu) => menu,
         Err(error) => {
             eprintln!("failed to build Solune tray menu: {error}");
-            return;
+            return false;
         }
     };
     let mut builder = TrayIconBuilder::with_id("solune-tray")
@@ -181,7 +197,9 @@ fn install_tray(app: &tauri::App) {
     if let Err(error) = builder.build(app) {
         // A missing tray implementation (e.g. headless session) must not block the app.
         eprintln!("failed to create Solune tray icon: {error}");
+        return false;
     }
+    true
 }
 
 fn main() {
@@ -203,9 +221,7 @@ fn main() {
                         .ok()
                         .and_then(|guard| guard.clone())
                         .unwrap_or_else(fallback_local_url);
-                    if let Ok(mut active) = state.active_origin.lock() {
-                        *active = None;
-                    }
+                    state.reset_active_origin();
                     let _ = window.navigate(reset_url(&local_base));
                     let _ = window.unminimize();
                     let _ = window.show();
@@ -264,19 +280,20 @@ fn main() {
                 *guard = Some(local_base);
             }
 
-            // Closing the window hides it to the tray; use the tray / menu "退出 Solune" to quit.
+            // Closing the window hides it to the tray when a tray is available; otherwise allow
+            // the close so the window cannot disappear without any way to restore it.
+            let tray_installed = install_tray(app);
             let window_to_hide = window.clone();
             let state_for_close = app.state::<ShellState>().inner().clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::CloseRequested { api, .. } = event {
-                    if !state_for_close.quitting.load(Ordering::SeqCst) {
+                    if tray_installed && !state_for_close.quitting.load(Ordering::SeqCst) {
                         api.prevent_close();
                         let _ = window_to_hide.hide();
                     }
                 }
             });
 
-            install_tray(app);
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -322,16 +339,22 @@ mod tests {
     }
 
     #[test]
-    fn local_shell_navigation_resets_active_origin_for_server_switching() {
+    fn remote_page_cannot_reset_origin_lock_by_navigating_to_local_shell() {
         let state = ShellState::new();
         assert_eq!(
             classify_navigation(&parse("https://old.example.com/"), &state),
             NavAction::Allow
         );
         assert_eq!(
+            classify_navigation(&parse("tauri://localhost/index.html?setup=1"), &state),
+            NavAction::Block
+        );
+        assert_eq!(
             classify_navigation(&parse("https://new.example.com/"), &state),
             NavAction::OpenExternal
         );
+        // Only the explicit reconfigure action clears the lock and returns to the setup page.
+        state.reset_active_origin();
         assert_eq!(
             classify_navigation(&parse("tauri://localhost/index.html?setup=1"), &state),
             NavAction::Allow

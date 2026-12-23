@@ -29,7 +29,7 @@ import MediaImage from '@/components/MediaImage.vue'
 import PhotoLightbox, { type LightboxImage } from '@/components/PhotoLightbox.vue'
 import PosterCard from '@/components/PosterCard.vue'
 import Row from '@/components/Row.vue'
-import { API_BASE, api, errorMessage, tokenStore } from '@/lib/api'
+import { API_BASE, api, errorMessage, tokenRevision, tokenStore } from '@/lib/api'
 import { t, te } from '@/lib/i18n'
 import {
   KIND_LABEL_FALLBACK,
@@ -78,6 +78,7 @@ const canSubscribe = computed(() => {
 })
 const posterUrl = computed(() => {
   if (!item.value) return ''
+  void tokenRevision.value
   const params = new URLSearchParams({ token: tokenStore.get() })
   if (posterTemplate.value && posterTemplate.value !== 'classic') params.set('template', posterTemplate.value)
   if (posterAccent.value) params.set('accent', posterAccent.value)
@@ -168,6 +169,9 @@ const trackList = computed<Track[]>(() =>
   })),
 )
 
+let loadSeq = 0
+let seasonSeq = 0
+const favoriteBusy = ref(false)
 const photoImages = computed<LightboxImage[]>(() => {
   const current = item.value
   if (!current) return []
@@ -177,6 +181,7 @@ const photoImages = computed<LightboxImage[]>(() => {
       {
         src: mediaUrl(current.poster, 'orig'),
         thumb: mediaUrl(current.poster, 'md'),
+        poster: current.poster,
         title: current.title,
         subtitle: current.extra?.width ? `${current.extra.width} × ${current.extra.height}` : '',
       },
@@ -187,6 +192,7 @@ const photoImages = computed<LightboxImage[]>(() => {
     .map((child) => ({
       src: mediaUrl(child.poster, 'orig'),
       thumb: mediaUrl(child.poster, 'md'),
+      poster: child.poster || '',
       title: child.title,
       subtitle: child.extra?.width ? `${child.extra.width} × ${child.extra.height}` : '',
     }))
@@ -247,16 +253,20 @@ function libraryLink(library: NonNullable<Item['library']>): string {
 }
 
 async function load(id: string) {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   similar.value = []
   overviewOpen.value = false
+  posterOpen.value = false
+  collectionsOpen.value = false
   lightbox.value = null
   seasonId.value = ''
   seasonDetail.value = null
   loadingMoreChildren.value = false
   try {
     const res = await api(`/items/${id}`)
+    if (seq !== loadSeq) return
     if (!res || !res.item) {
       item.value = null
       return
@@ -275,9 +285,10 @@ async function load(id: string) {
     }
     void loadSimilar(res.item)
   } catch (e) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -326,14 +337,16 @@ async function openPoster() {
 }
 
 async function loadSeason(id: string) {
+  const seq = ++seasonSeq
   seasonLoading.value = true
   try {
     const res = await api(`/items/${id}`)
+    if (seq !== seasonSeq || seasonId.value !== id) return
     seasonDetail.value = res.item
   } catch {
-    seasonDetail.value = null
+    if (seq === seasonSeq && seasonId.value === id) seasonDetail.value = null
   } finally {
-    seasonLoading.value = false
+    if (seq === seasonSeq) seasonLoading.value = false
   }
 }
 
@@ -488,14 +501,17 @@ async function createCollectionAndAdd() {
 
 async function toggleFavorite() {
   const current = item.value
-  if (!current) return
+  if (!current || favoriteBusy.value) return
   const next = !current.favorite
+  favoriteBusy.value = true
   try {
     await api(`/items/${current.id}/favorite`, { method: next ? 'POST' : 'DELETE' })
-    current.favorite = next
+    if (item.value?.id === current.id) item.value.favorite = next
     ui.toast(next ? t('已加入收藏') : t('已取消收藏'), 'success', 1800)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
+  } finally {
+    favoriteBusy.value = false
   }
 }
 
@@ -763,7 +779,7 @@ function goBack() {
           </div>
           <div v-if="photoImages.length" class="photo-grid">
             <button v-for="(photo, index) in photoImages" :key="index" class="photo-cell" type="button" @click="lightbox = index">
-              <MediaImage :source="(item.children || [])[index]?.poster" size="md" :title="photo.title" kind="photo" :alt="photo.title || t('照片')" />
+              <MediaImage :source="photo.poster || photo.src" size="md" :title="photo.title" kind="photo" :alt="photo.title || t('照片')" />
               <span class="photo-cell__shade"></span>
               <span class="photo-cell__title clamp-1">{{ photo.title }}</span>
             </button>

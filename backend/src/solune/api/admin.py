@@ -532,9 +532,9 @@ async def admin_update_library(
         )
         existing_excludes = {(row.storage_id, row.root_path): list(row.exclude or []) for row in old_rows}
         validated = await _validate_paths(db, ctx, body.paths, existing_excludes)
-        old_roots = {row.root_path for row in old_rows}
-        new_roots = {root for _storage_id, root, _exclude in validated}
-        removed_roots = old_roots - new_roots
+        old_pairs = {(row.storage_id, row.root_path) for row in old_rows}
+        new_pairs = {(storage_id, root) for storage_id, root, _exclude in validated}
+        removed_pairs = old_pairs - new_pairs
         for row in old_rows:
             await db.delete(row)
         await db.flush()
@@ -544,13 +544,17 @@ async def admin_update_library(
                     library_id=library.id, storage_id=storage_id, root_path=root_path, exclude=exclude
                 )
             )
-        if removed_roots:
+        for storage_id, removed_root in sorted(removed_pairs):
             await db.execute(
                 update(MediaFile)
-                .where(MediaFile.root_path.in_(removed_roots), MediaFile.missing_at.is_(None))
+                .where(
+                    MediaFile.storage_id == storage_id,
+                    MediaFile.root_path == removed_root,
+                    MediaFile.missing_at.is_(None),
+                )
                 .values(missing_at=utcnow())
             )
-        changed["paths"] = sorted(new_roots)
+        changed["paths"] = sorted({root for _storage_id, root in new_pairs})
     library.updated_at = utcnow()
     _audit(db, admin, "library.update", library.name, changed, request)
     await db.commit()

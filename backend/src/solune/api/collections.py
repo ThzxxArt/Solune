@@ -335,8 +335,8 @@ async def remove_collection_item(
 @router.post("/{collection_id}/share")
 async def enable_share(collection_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
     collection, _role_name = await _get_accessible(db, collection_id, user, owner_only=True)
-    if not collection.share_token:
-        collection.share_token = secrets.token_urlsafe(12)
+    # Always mint a fresh token so re-issuing a share link invalidates the previous URL.
+    collection.share_token = secrets.token_urlsafe(12)
     collection.is_public = True
     await db.commit()
     await db.refresh(collection)

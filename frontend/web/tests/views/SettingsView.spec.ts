@@ -199,7 +199,8 @@ describe('SettingsView', () => {
     await toggle.trigger('click')
     await flushPromises()
     expect(toastSpy).toHaveBeenCalledWith('失败', 'error')
-    expect(toggle.classes()).not.toContain('on')
+    // A failed save restores the previous switch state instead of leaving a lie in the UI.
+    expect(toggle.classes()).toContain('on')
   })
 
   it('saves display name with validation and error branch', async () => {

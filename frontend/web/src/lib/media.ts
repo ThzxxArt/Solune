@@ -1,4 +1,5 @@
-import { API_BASE, tokenStore } from './api'
+import { API_BASE, tokenRevision, tokenStore } from './api'
+import { withBase } from './runtime'
 import { t } from './i18n'
 import type { Item } from './types'
 
@@ -7,12 +8,21 @@ export type ImageSize = 'sm' | 'md' | 'lg' | 'orig'
 /** Build an authenticated URL for a poster/backdrop hash or a `file:<id>` photo reference. */
 export function mediaUrl(source: string | null | undefined, size: ImageSize = 'md'): string {
   if (!source) return ''
+  // Read the revision so Vue computeds using mediaUrl re-render after token refresh/logout.
+  void tokenRevision.value
   const token = encodeURIComponent(tokenStore.get())
   if (source.startsWith('file:')) {
     const fileId = source.slice(5)
     return `${API_BASE}/media/photos/${fileId}?size=${size}&token=${token}`
   }
   return `${API_BASE}/media/images/${source}?size=${size}&token=${token}`
+}
+
+export function artworkUrl(source: string | null | undefined): string {
+  if (!source) return ''
+  if (/^(https?:|blob:|data:)/i.test(source)) return source
+  if (source.startsWith('/')) return withBase(source)
+  return mediaUrl(source, 'md')
 }
 
 export function isPhotoPoster(source: string | null | undefined): boolean {

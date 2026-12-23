@@ -2,7 +2,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
-import { applyThemeTokens, loadUiPlugins, pluginUi } from '@/lib/plugins'
+import { applyThemeTokens, loadUiPlugins, pluginUi, resetPluginUi } from '@/lib/plugins'
 
 vi.mock('@/lib/api', () => ({
   api: vi.fn(),
@@ -41,11 +41,14 @@ describe('loadUiPlugins', () => {
     expect(pluginUi.manifest.themes).toHaveLength(1)
     expect((window as any).Solune.version).toBe('0.1.0')
     expect((window as any).Solune.vue).toBeTruthy()
-    // second style is skipped because a link for the plugin already exists
+    expect(pluginUi.manifest.themes).toHaveLength(1)
     const links = document.head.querySelectorAll('link[data-solune-plugin="demo"]')
-    expect(links).toHaveLength(1)
+    expect(links).toHaveLength(2)
+    expect(Array.from(links).map((link) => link.getAttribute('href'))).toEqual([
+      'https://cdn.example.test/demo.css',
+      'https://cdn.example.test/other.css',
+    ])
     expect(links[0].getAttribute('rel')).toBe('stylesheet')
-    expect(links[0].getAttribute('href')).toBe('https://cdn.example.test/demo.css')
 
     const slots = pluginUi.slots['home.sections']
     expect(slots).toHaveLength(3)
@@ -60,11 +63,11 @@ describe('loadUiPlugins', () => {
     await loadUiPlugins()
     expect(mockedApi).toHaveBeenCalledTimes(1)
 
-    // force reload resets slots and skips existing style link
+    // force reload resets slots and removes stale plugin styles
     mockedApi.mockResolvedValueOnce({ plugins: [], themes: [] })
     await loadUiPlugins(true)
     expect(pluginUi.slots).toEqual({})
-    expect(document.head.querySelectorAll('link[data-solune-plugin]').length).toBe(1)
+    expect(document.head.querySelectorAll('link[data-solune-plugin]').length).toBe(0)
     expect(pluginUi.manifest.plugins).toEqual([])
   })
 
@@ -171,10 +174,24 @@ describe('applyThemeTokens', () => {
     expect(document.documentElement.style.getPropertyValue('--sol-gold')).toBe('#123456')
     expect(document.documentElement.style.getPropertyValue('color')).toBe('')
 
+    // Removing the theme clears previously applied custom properties.
     pluginUi.manifest = {
       plugins: [],
       themes: [{ id: 'x', pluginId: 'p', label: 'X', description: '', tokens: undefined as any }],
     }
     applyThemeTokens()
+    expect(document.documentElement.style.getPropertyValue('--sol-gold')).toBe('')
+
+    // Logout/account-switch cleanup removes styles, slots and theme variables.
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'
+    link.dataset.solunePlugin = 'demo'
+    document.head.appendChild(link)
+    pluginUi.slots = { 'home.sections': [] }
+    pluginUi.loaded = true
+    resetPluginUi()
+    expect(document.head.querySelectorAll('link[data-solune-plugin]').length).toBe(0)
+    expect(pluginUi.loaded).toBe(false)
+    expect(pluginUi.manifest).toEqual({ plugins: [], themes: [] })
   })
 })

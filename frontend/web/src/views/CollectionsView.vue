@@ -174,7 +174,7 @@ async function onImportFile(event: Event) {
     </div>
 
     <div v-else class="collection-grid">
-      <article v-for="collection in items" :key="collection.id" class="collection-card" role="link" tabindex="0" @click="openCollection(collection)" @keydown.enter="openCollection(collection)">
+      <article v-for="collection in items" :key="collection.id" class="collection-card" role="link" tabindex="0" @click="openCollection(collection)" @keydown.enter.self="openCollection(collection)">
         <div class="collection-card__cover" :style="!collection.cover ? { background: gradientFor(collection.name) } : undefined">
           <MediaImage v-if="collection.cover" :source="collection.cover" size="md" :title="collection.name" alt="" />
           <span v-else class="collection-card__glyph">{{ collection.name.slice(0, 2) }}</span>

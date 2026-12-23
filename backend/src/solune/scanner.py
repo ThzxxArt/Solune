@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 import structlog
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .jobs import JobCancelled, JobContext
@@ -196,9 +196,7 @@ class Scanner:
         stats.found = len(entries)
         await self._report(progress, 0.06, f"发现 {len(entries)} 个媒体文件，正在比对…")
 
-        changed_ids, new_entries = await self._reconcile(
-            spec, entries, stats, [root for _sid, root, _ex, _backend in path_specs]
-        )
+        changed_ids, new_entries = await self._reconcile(spec, library_id, entries, stats, path_specs)
         await self._report(
             progress, 0.1, f"新增 {len(new_entries)}，变更 {len(changed_ids)}，移动 {stats.moved}"
         )
@@ -343,30 +341,46 @@ class Scanner:
         return out
 
     async def _reconcile(
-        self, spec: KindSpec, entries: list[FoundEntry], stats: ScanStats, path_roots: list[str]
+        self,
+        spec: KindSpec,
+        library_id: str,
+        entries: list[FoundEntry],
+        stats: ScanStats,
+        path_specs: list[tuple[str, str, list[str], object]],
     ) -> tuple[list[tuple[str, FoundEntry]], list[FoundEntry]]:
-        all_roots = set(path_roots)
+        storage_pairs = {(storage_id, root) for storage_id, root, _exclude, _backend in path_specs}
         async with self.ctx.sessionmaker() as session:
-            # Existing files under the scanned roots (roots removed from the library are out of scope).
+            # Only files belonging to this library and its current (storage, root) pairs are in scope;
+            # another library sharing the same filesystem root must never be reconciled or marked missing.
             db_files: list[MediaFile] = []
-            if all_roots:
+            if storage_pairs:
+                pair_filters = [
+                    and_(MediaFile.storage_id == storage_id, MediaFile.root_path == root_path)
+                    for storage_id, root_path in sorted(storage_pairs)
+                ]
                 db_files = list(
-                    (await session.execute(select(MediaFile).where(MediaFile.root_path.in_(all_roots))))
+                    (
+                        await session.execute(
+                            select(MediaFile)
+                            .join(MediaItem, MediaItem.id == MediaFile.item_id)
+                            .where(MediaItem.library_id == library_id, or_(*pair_filters))
+                        )
+                    )
                     .scalars()
                     .all()
                 )
-            by_loc = {(f.root_path, f.rel_path): f for f in db_files}
+            by_loc = {(f.storage_id, f.root_path, f.rel_path): f for f in db_files}
             by_fp: dict[str, list[MediaFile]] = {}
             for f in db_files:
                 if f.fingerprint:
                     by_fp.setdefault(f.fingerprint, []).append(f)
-            present_keys = {(e.root_path, e.rel_path) for e in entries}
+            present_keys = {(e.storage_id, e.root_path, e.rel_path) for e in entries}
             seen_ids: set[str] = set()
             new_entries: list[FoundEntry] = []
             changed: list[tuple[str, FoundEntry]] = []
 
             for entry in entries:
-                existing = by_loc.get((entry.root_path, entry.rel_path))
+                existing = by_loc.get((entry.storage_id, entry.root_path, entry.rel_path))
                 if (
                     existing is not None
                     and existing.size == entry.size
@@ -400,7 +414,7 @@ class Scanner:
                 for candidate in by_fp.get(entry.fingerprint, []):
                     if candidate.id in seen_ids:
                         continue
-                    if (candidate.root_path, candidate.rel_path) in present_keys:
+                    if (candidate.storage_id, candidate.root_path, candidate.rel_path) in present_keys:
                         continue  # a second copy; fall through to a new item
                     moved = candidate
                     break

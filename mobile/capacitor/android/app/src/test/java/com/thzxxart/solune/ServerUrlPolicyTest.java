@@ -32,6 +32,8 @@ public class ServerUrlPolicyTest {
         assertTrue(ServerUrlPolicy.isLocalPage("http://localhost/"));
         assertTrue(ServerUrlPolicy.isLocalPage("http://localhost/index.html?setup=1"));
         assertTrue(ServerUrlPolicy.isLocalPage("https://LOCALHOST/error.html"));
+        assertFalse(ServerUrlPolicy.isLocalPage("http://localhost:8000/"));
+        assertFalse(ServerUrlPolicy.isLocalPage("ftp://localhost/"));
         assertFalse(ServerUrlPolicy.isLocalPage("http://127.0.0.1:8000/"));
         assertFalse(ServerUrlPolicy.isLocalPage("http://localhost.evil.example/"));
         assertFalse(ServerUrlPolicy.isLocalPage(""));

@@ -1848,7 +1848,7 @@ describe('PlayerView', () => {
       body: {
         itemId: 'it1',
         deviceId: 'd1',
-        url: `${window.location.origin}https://media.test/movie.mp4`,
+        url: 'https://media.test/movie.mp4',
         title: '电影标题',
         mime: 'video/mp4',
       },
@@ -1957,6 +1957,18 @@ describe('PlayerView', () => {
     expect(wrapper.find('.cast-active').exists()).toBe(false)
     await castBtn.trigger('click')
     expect(castBtn.classes()).not.toContain('on')
+
+    // Casting again and leaving the player stops the device silently.
+    await castBtn.trigger('click')
+    await flushPromises()
+    await wrapper.find('.cast-list li button').trigger('click')
+    await flushPromises()
+    wrapper.unmount()
+    await flushPromises()
+    expect(mockedApi).toHaveBeenCalledWith('/cast/control', {
+      method: 'POST',
+      body: { deviceId: 'd1', action: 'stop' },
+    })
   })
 
   it('searches online subtitles, downloads tracks and handles empty/error responses', async () => {

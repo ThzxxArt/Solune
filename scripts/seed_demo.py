@@ -798,8 +798,12 @@ PHOTO_ALBUMS = [
 ]
 
 
-def build(out: Path) -> None:
+def build(out: Path, *, force: bool = False) -> None:
     if out.exists():
+        if not force and any(out.iterdir()):
+            raise RuntimeError(
+                f"output directory already exists and is not empty: {out} (pass --force to replace it)"
+            )
         shutil.rmtree(out)
     out.mkdir(parents=True)
     tmp = out / ".frames"
@@ -1020,9 +1024,10 @@ def build(out: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate Solune demo media library")
     parser.add_argument("--out", default="demo-media", help="output directory (default: demo-media)")
+    parser.add_argument("--force", action="store_true", help="replace an existing non-empty output directory")
     args = parser.parse_args()
     try:
-        build(Path(args.out))
+        build(Path(args.out), force=args.force)
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc

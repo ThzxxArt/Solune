@@ -57,22 +57,13 @@ def assemble(input_dir: Path, output_dir: Path, version: str, *, require_ios: bo
         if not matches:
             errors.append(f"missing {label} matching {pattern}")
             continue
-        if pattern.startswith("*.") and not pattern.endswith((".whl", ".tar.gz")):
-            for item in matches:
-                if version not in item.name:
-                    errors.append(f"{item.name} does not contain release version {version}")
-        if label == "Python wheels":
-            for item in matches:
-                if version not in item.name:
-                    errors.append(f"{item.name} does not contain release version {version}")
-            if len(matches) != 23:
-                errors.append(f"expected 23 Python wheels, found {len(matches)}")
-        if label == "Python sdists":
-            for item in matches:
-                if version not in item.name:
-                    errors.append(f"{item.name} does not contain release version {version}")
-            if len(matches) != 23:
-                errors.append(f"expected 23 Python sdists, found {len(matches)}")
+        for item in matches:
+            if version not in item.name:
+                errors.append(f"{item.name} does not contain release version {version}")
+        if label == "Python wheels" and len(matches) != 23:
+            errors.append(f"expected 23 Python wheels, found {len(matches)}")
+        if label == "Python sdists" and len(matches) != 23:
+            errors.append(f"expected 23 Python sdists, found {len(matches)}")
 
     ios_matches = sorted(output_dir.glob("*-ios.ipa"))
     if not ios_matches:

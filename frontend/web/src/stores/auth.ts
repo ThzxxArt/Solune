@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api, refreshSession, tokenStore } from '@/lib/api'
 import { applyLocalePreference } from '@/lib/i18n'
+import { resetPluginUi } from '@/lib/plugins'
 import { applyTvPreference } from '@/lib/tv'
 import type { User } from '@/lib/types'
 import { useUiStore } from './ui'
@@ -39,6 +40,14 @@ export const useAuthStore = defineStore('auth', () => {
       if (!user.value) {
         const data = await refreshSession()
         if (data?.user) user.value = data.user
+        else if (data?.accessToken || tokenStore.get()) {
+          try {
+            const me = await api('/auth/me')
+            user.value = me.user
+          } catch {
+            tokenStore.clear()
+          }
+        }
       }
       syncPreferences(user.value?.preferences)
     } finally {
@@ -73,15 +82,20 @@ export const useAuthStore = defineStore('auth', () => {
     return data.user as User
   }
 
+  function clearSession() {
+    tokenStore.clear()
+    user.value = null
+    resetPluginUi()
+  }
+
   async function logout() {
     try {
       await api('/auth/logout', { method: 'POST', body: {} })
     } catch {
       /* ignore */
     }
-    tokenStore.clear()
-    user.value = null
+    clearSession()
   }
 
-  return { user, ready, isAdmin, bootstrap, login, setup, updateProfile, logout }
+  return { user, ready, isAdmin, bootstrap, login, setup, updateProfile, logout, clearSession }
 })

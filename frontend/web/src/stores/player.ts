@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { api } from '@/lib/api'
 import { AUDIO_CAPABILITIES } from '@/lib/capabilities'
 import { t } from '@/lib/i18n'
+import { artworkUrl, mediaUrl } from '@/lib/media'
 import {
   installMediaActions,
   setMediaMetadata,
@@ -41,6 +42,8 @@ export const usePlayerStore = defineStore('player', () => {
   let reportTimer: number | undefined
   let lastPlaybackId: string | null = null
   let disposeMediaActions: (() => void) | null = null
+  let generation = 0
+  let closing = false
 
   function syncMediaMetadata(track: Track | null) {
     if (!track) {
@@ -51,7 +54,7 @@ export const usePlayerStore = defineStore('player', () => {
       title: track.title,
       artist: track.artist || t('未知歌手'),
       album: track.album || 'Solune',
-      artwork: track.cover || null,
+      artwork: artworkUrl(track.cover) || null,
     })
   }
 
@@ -130,7 +133,7 @@ export const usePlayerStore = defineStore('player', () => {
       startReporting()
     })
     el.addEventListener('pause', () => {
-      if (!el.ended) {
+      if (!el.ended && !closing) {
         playing.value = false
         setMediaPlaybackState('paused')
         syncMediaPosition(el)
@@ -198,9 +201,18 @@ export const usePlayerStore = defineStore('player', () => {
     return null
   }
 
+  function stopPreviousSession() {
+    if (!lastPlaybackId) return
+    const previous = lastPlaybackId
+    lastPlaybackId = null
+    api(`/playback/sessions/${previous}/stop`, { method: 'POST' }).catch(() => undefined)
+  }
+
   async function startTrack(i: number, autoplay = true) {
     const track = queue.value[i]
     if (!track) return
+    const gen = ++generation
+    stopPreviousSession()
     index.value = i
     loading.value = true
     currentTime.value = 0
@@ -213,16 +225,23 @@ export const usePlayerStore = defineStore('player', () => {
         method: 'POST',
         body: { itemId: track.id, capabilities: AUDIO_CAPABILITIES, preferences: {} },
       })
-      if (index.value !== i) return
+      if (gen !== generation || index.value !== i) {
+        if (decision.playbackId) {
+          api(`/playback/sessions/${decision.playbackId}/stop`, { method: 'POST' }).catch(() => undefined)
+        }
+        return
+      }
       lastPlaybackId = decision.playbackId || null
       el.src = decision.url
       el.load()
       if (autoplay) await el.play()
     } catch (error) {
-      playing.value = false
-      useUiStore().toast(error instanceof Error ? error.message : t('无法播放这首歌'), 'error')
+      if (gen === generation) {
+        playing.value = false
+        useUiStore().toast(error instanceof Error ? error.message : t('无法播放这首歌'), 'error')
+      }
     } finally {
-      loading.value = false
+      if (gen === generation) loading.value = false
     }
   }
 
@@ -262,7 +281,6 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function playSingle(track: Track) {
-    const last = queue.value.length - 1
     if (current.value?.id === track.id) {
       toggle()
       return
@@ -271,7 +289,6 @@ export const usePlayerStore = defineStore('player', () => {
       queue.value.push(track)
     }
     const target = queue.value.findIndex((item) => item.id === track.id)
-    void last
     await startTrack(target, true)
   }
 
@@ -336,15 +353,14 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function close() {
     const el = ensureAudio()
+    generation += 1
+    closing = true
     stopReporting()
     void reportProgress(false)
     el.pause()
     el.removeAttribute('src')
     el.load()
-    if (lastPlaybackId) {
-      api(`/playback/sessions/${lastPlaybackId}/stop`, { method: 'POST' }).catch(() => undefined)
-      lastPlaybackId = null
-    }
+    stopPreviousSession()
     queue.value = []
     index.value = -1
     currentTime.value = 0
@@ -356,6 +372,8 @@ export const usePlayerStore = defineStore('player', () => {
     syncMediaMetadata(null)
     setMediaPlaybackState('none')
     setMediaPosition(null)
+    loading.value = false
+    closing = false
   }
 
   function init() {

@@ -24,7 +24,15 @@ function runtimeConfig(): SoluneRuntimeConfig {
 }
 
 export const BASE_PATH = normalizeBasePath(runtimeConfig().basePath)
-export const ADMIN_PATH = `${BASE_PATH}/admin/`
+
+function resolveAdminPath(value: string | undefined, basePath: string): string {
+  const raw = (value || '').trim()
+  if (!raw) return `${basePath}/admin/`
+  const normalized = normalizeBasePath(raw)
+  return normalized ? `${normalized}/` : '/admin/'
+}
+
+export const ADMIN_PATH = resolveAdminPath(runtimeConfig().adminPath, BASE_PATH)
 
 export function withBase(path: string): string {
   if (!path) return path

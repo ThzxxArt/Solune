@@ -319,10 +319,13 @@ describe('BrowseView', () => {
     await flushPromises()
     await wrapper.find('.browse__foot button').trigger('click')
     await flushPromises()
-    expect(wrapper.find('.browse__empty h3').text()).toBe('加载失败')
-    await wrapper.find('.browse__empty button').trigger('click')
-    await flushPromises()
+    // A failed "load more" keeps the already loaded list visible and offers an inline retry.
     expect(wrapper.findAll('.pcard')).toHaveLength(2)
+    expect(wrapper.find('.browse__more-error').text()).toBe('更多失败')
+    await wrapper.find('.browse__foot button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.pcard')).toHaveLength(3)
+    expect(wrapper.find('.browse__count').text()).toBe('已显示 3 / 5 部')
     expect(wrapper.find('.browse__foot button').text()).toContain('加载更多')
 
     // metadata error only

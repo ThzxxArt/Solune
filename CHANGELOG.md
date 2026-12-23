@@ -16,7 +16,15 @@ Solune（拾光）首个正式版本：面向中文用户、一切皆插件的�
 - **前端**：Vue 3 用户侧与管理后台、墨夜 / 宣纸白主题、English i18n、TV 焦点模式、PWA、子路径部署、全局离线提示条、Media Session 媒体键 / 锁屏控制。
 - **原生壳**：Tauri 2 桌面壳（共享设置页、`/healthz` 探测、系统托盘、菜单、关闭隐藏、origin 锁定、外部链接系统浏览器、严格 CSP）与 Capacitor 6 移动壳（Android 动态服务器配置、受限 JS 桥、返回键处理、离线错误页；iOS ATS、后台音频与 `CapacitorBrowser`），共享 `native/shell` 配置与错误页。
 - **发布工程**：PyPI 分发包（内置编译后的用户侧 / 管理侧前端与官方插件 extra）、多架构 GHCR 镜像（非 root 运行）、Linux `.deb` / `.rpm` / AppImage、Windows NSIS / MSI、macOS Universal DMG、Android 签名 APK / AAB、iOS 签名 IPA 的 GitHub Release 流水线；Docker Compose 默认拉取 GHCR 镜像。
-- **质量保障**：后端 131 项 pytest（覆盖率 ≥ 85%）、前端 535 项 Vitest（Web 384 / Admin 151，覆盖率门槛 ≥ 85%）、66 项 Playwright E2E 与 42 张视觉基线、456 项真实服务器系统检查、5 项 Tauri Rust 单测、4 项 Android JVM 单测，以及 Python 分发包构建 / 干净环境 wheel 冒烟测试。
+- **质量保障**：后端 147 项 pytest（覆盖率 ≥ 85%）、前端 537 项 Vitest（Web 386 / Admin 151，覆盖率门槛 ≥ 85%）、66 项 Playwright E2E 与 42 张视觉基线、455–456 项真实服务器系统检查、5 项 Tauri Rust 单测、5 项 Android JVM 单测，以及 Python 分发包构建 / 干净环境 wheel 冒烟测试。
+
+### 安全与稳定性加固
+
+- **访问控制**：媒体图片 / 照片与演职人员头像统一按公开/受限媒体库、匿名分级上限（≤6）与登录用户家长分级校验；播放器容器播放与跨条目预览按家长分级过滤剧集与曲目。
+- **会话与分享**：refresh token 以条件更新原子单次消费（并发刷新仅一个成功，Web 端跨标签页串行刷新并在失败时清理会话）；收藏片单每次生成分享链接都会轮换 token，前端新增「重新生成链接」入口。
+- **插件安全**：插件数据库守卫拒绝逗号连接外部表、临时视图/触发器等绕过；UI 插件静态资源仅允许清单声明父目录内的安全后缀；字幕插件下载链接改用 `urljoin` 并补齐出站域名白名单。
+- **稳定性与数据一致性**：扫描器按媒体库与 `(storage_id, root_path)` 隔离并对齐路径映射；移除媒体库路径只标记对应存储与根路径的文件；元数据坏候选容错、片头时长对齐、海报空白标语容错、播放器/搜索/浏览页面请求竞态与分页重试修复。
+- **原生与发布**：Android `ServerUrlPolicy` 仅允许 localhost 的 HTTP(80)/HTTPS(443) 安全上下文并在返回设置页时显式加载；iOS 最低设备能力修正为 arm64；Tauri 修复 Windows 外链参数注入、托盘创建失败回退及远程页面无法经本地 shell 重置 origin 锁；Release 工作流补齐 AAB 签名校验、Android release 缺签名时快速失败、dry-run 聚合 iOS IPA、Release Notes 按版本生成并说明签名状态。
 
 ### 说明
 

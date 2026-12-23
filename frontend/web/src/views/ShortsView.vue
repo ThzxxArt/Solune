@@ -7,7 +7,7 @@ import { api, errorMessage } from '@/lib/api'
 import { detectCapabilities } from '@/lib/capabilities'
 import { t } from '@/lib/i18n'
 import { gradientFor } from '@/lib/media'
-import { withBase } from '@/lib/runtime'
+import { ADMIN_PATH } from '@/lib/runtime'
 import type { Item, PlaybackDecision } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
 import { useUiStore } from '@/stores/ui'
@@ -94,7 +94,12 @@ async function activate(target: number) {
       method: 'POST',
       body: { itemId: item.id, capabilities: detectCapabilities(), preferences: {} },
     })
-    if (seq !== requestSeq) return
+    if (seq !== requestSeq || index.value !== target) {
+      if (d.playbackId) {
+        api(`/playback/sessions/${d.playbackId}/stop`, { method: 'POST' }).catch(() => undefined)
+      }
+      return
+    }
     decision.value = d
     await nextTick()
     const el = videoEl.value
@@ -287,6 +292,17 @@ function onTouchEnd(event: TouchEvent) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+  const target = event.target as HTMLElement | null
+  if (
+    target &&
+    (target.isContentEditable ||
+      ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
+      !!target.closest?.('[contenteditable="true"]'))
+  ) {
+    return
+  }
+  if (ui.paletteOpen || document.querySelector('[role="dialog"]')) return
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     void next()
@@ -325,7 +341,7 @@ function retry() {
       <span class="shorts-state__icon"><Clapperboard :size="26" /></span>
       <h2>{{ t('还没有短视频库') }}</h2>
       <p>{{ t('前往管理后台新建一个类型为「短视频」的媒体库，竖屏视频会自动出现在这里。') }}</p>
-      <a class="btn btn-primary btn-sm" :href="withBase('/admin/')">{{ t('前往管理后台') }}</a>
+      <a class="btn btn-primary btn-sm" :href="ADMIN_PATH">{{ t('前往管理后台') }}</a>
     </div>
 
     <div v-else-if="!items.length" class="shorts-state glass">

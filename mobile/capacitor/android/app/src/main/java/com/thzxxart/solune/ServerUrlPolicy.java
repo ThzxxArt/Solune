@@ -24,8 +24,14 @@ final class ServerUrlPolicy {
     /** Whether the current WebView page is one of the bundled localhost setup/error pages. */
     static boolean isLocalPage(String rawUrl) {
         URI uri = parse(rawUrl);
-        if (uri == null || uri.getHost() == null) return false;
-        return "localhost".equalsIgnoreCase(uri.getHost());
+        if (uri == null || uri.getHost() == null || uri.getScheme() == null) return false;
+        if (!"localhost".equalsIgnoreCase(uri.getHost())) return false;
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!scheme.equals("http") && !scheme.equals("https")) return false;
+        int port = normalizedPort(uri);
+        // The bundled shell is served on the default local origin; a self-hosted Solune
+        // instance such as http://localhost:8000 must never be treated as the trusted shell.
+        return scheme.equals("http") ? port == 80 : port == 443;
     }
 
     /** Whether the current page belongs to the same origin as the configured server. */

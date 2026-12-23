@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Check, ChevronLeft, Copy, Download, Link2, ListVideo, Play, Share2, SquarePen, Trash2, UserPlus, X } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
@@ -49,7 +49,13 @@ async function load() {
   }
 }
 
-onMounted(load)
+watch(
+  () => route.params.id,
+  (id) => {
+    if (id) void load()
+  },
+  { immediate: true },
+)
 
 async function removeItem(itemId: string, title: string) {
   if (!collection.value) return
@@ -130,6 +136,22 @@ async function toggleShare() {
       : await api(`/me/collections/${current.id}/share`, { method: 'POST' })
     mergeCollection(res.collection)
     ui.toast(t(current.shared ? '已关闭分享链接' : '分享链接已开启，复制发给朋友吧'), 'success', 2200)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    shareBusy.value = false
+  }
+}
+
+async function regenerateShare() {
+  const current = collection.value
+  if (!current || shareBusy.value || !isOwner.value) return
+  if (!window.confirm(t('重新生成分享链接后，旧链接会立即失效，确定继续吗？'))) return
+  shareBusy.value = true
+  try {
+    const res = await api(`/me/collections/${current.id}/share`, { method: 'POST' })
+    mergeCollection(res.collection)
+    ui.toast(t('已重新生成分享链接，旧链接已失效'), 'success', 2200)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -276,6 +298,9 @@ async function exportCollection() {
           <button class="btn btn-ghost btn-sm" type="button" @click="copyShareLink">
             <Check v-if="copyState" :size="14" /><Copy v-else :size="14" />
             {{ copyState ? t('已复制') : t('复制链接') }}
+          </button>
+          <button v-if="isOwner" class="btn btn-ghost btn-sm" type="button" :disabled="shareBusy" @click="regenerateShare">
+            {{ t('重新生成链接') }}
           </button>
         </div>
         <div v-if="collection.collaborators?.length || isOwner" class="collab-row">

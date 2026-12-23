@@ -11,7 +11,7 @@ icon = "💬"
 homepage = "https://www.opensubtitles.com"
 
 [permissions]
-"net.outbound" = ["api.opensubtitles.com"]
+"net.outbound" = ["api.opensubtitles.com", "opensubtitles.com", "*.opensubtitles.com"]
 "net.outbound_config" = ["base_url"]
 
 [[capabilities]]

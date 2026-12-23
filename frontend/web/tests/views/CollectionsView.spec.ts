@@ -164,6 +164,10 @@ describe('CollectionsView', () => {
     expect(toastSpy).toHaveBeenCalledWith('片单已删除', 'success')
     // stop propagation prevented navigation
     expect(push).not.toHaveBeenCalled()
+    // pressing Enter on the nested delete button must not trigger the card's link handler
+    const deleteBtn = wrapper.find('.collection-card__delete')
+    await deleteBtn.trigger('keydown', { key: 'Enter' })
+    expect(push).not.toHaveBeenCalled()
 
     confirmSpy.mockReturnValueOnce(true)
     mockedApi.mockRejectedValueOnce(new Error('删除失败'))

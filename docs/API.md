@@ -43,7 +43,7 @@
 | POST | `/auth/logout` | 任意 | 撤销刷新令牌并清除 Cookie |
 | GET | `/auth/me` | 登录 | `{ user, permissions: { isAdmin }, server }` |
 | PATCH | `/auth/me` | 登录 | 修改 `displayName`、合并 `preferences`（如 `theme: "dark" \| "light"`、`autoplayNext`、`tvMode`、`language: "zh-CN" \| "en"`、`parentalMaxAge: 0 \| 6 \| 12 \| 16 \| 18`） |
-| POST | `/auth/me/password` | 登录 | `{ currentPassword, newPassword }` → 撤销旧会话并返回新令牌 |
+| POST | `/auth/me/password` | 登录 | `{ currentPassword, newPassword }` → 撤销该用户全部旧刷新令牌并返回新令牌对（无状态 JWT access token 在有效期届满前仍可用） |
 | GET / POST | `/auth/me/api-keys` | 登录 | 列出 / 创建个人 API Key（密钥仅创建时返回一次） |
 | DELETE | `/auth/me/api-keys/{id}` | 登录 | 删除 API Key |
 

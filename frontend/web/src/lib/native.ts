@@ -1,4 +1,5 @@
 /** Small bridge layer for the official Tauri / Capacitor native shells. */
+import { withBase } from './runtime'
 
 interface SoluneNativeBridge {
   connect?: (url: string) => void
@@ -52,7 +53,7 @@ export function openServerSettings(): void {
     window.location.assign(`${base || 'capacitor://localhost'}/index.html?setup=1`)
     return
   }
-  window.location.assign('/')
+  window.location.assign(withBase('/'))
 }
 
 /** Open an external URL in the system / in-app browser instead of the shell WebView. */

@@ -8,6 +8,7 @@ export interface LightboxImage {
   thumb?: string
   title?: string
   subtitle?: string
+  poster?: string
 }
 
 const props = defineProps<{ images: LightboxImage[]; index: number }>()

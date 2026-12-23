@@ -253,9 +253,13 @@ class ProcessRpc:
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         payload = json.dumps({"id": request_id, "method": method, "params": params}, ensure_ascii=False)
-        async with self._write_lock:
-            process.stdin.write((payload + "\n").encode("utf-8"))
-            await process.stdin.drain()
+        try:
+            async with self._write_lock:
+                process.stdin.write((payload + "\n").encode("utf-8"))
+                await process.stdin.drain()
+        except Exception:
+            self._pending.pop(request_id, None)
+            raise
         try:
             return await asyncio.wait_for(future, timeout=timeout)
         except TimeoutError:

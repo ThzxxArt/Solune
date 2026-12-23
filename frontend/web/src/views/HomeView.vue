@@ -19,7 +19,7 @@ import PosterCard from '@/components/PosterCard.vue'
 import Row from '@/components/Row.vue'
 import { api, errorMessage } from '@/lib/api'
 import { t } from '@/lib/i18n'
-import { withBase } from '@/lib/runtime'
+import { ADMIN_PATH, withBase } from '@/lib/runtime'
 import type { HomeData, Item, KindInfo } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
@@ -125,7 +125,7 @@ function libraryKindFor(item: Item): string {
         <h1>{{ t('把') }}<span class="text-gradient">{{ t('光影与旋律') }}</span>{{ t('，收进一个家') }}</h1>
         <p>{{ t('你的媒体库还是空的。') }}{{ auth.isAdmin ? t('前往管理后台创建第一个媒体库，拾光会自动扫描、识别并刮削元数据。') : t('请联系管理员在管理后台创建媒体库。') }}</p>
         <div class="welcome__actions">
-          <a v-if="auth.isAdmin" class="btn btn-primary" :href="withBase('/admin/')"><ShieldCheck :size="17" /> {{ t('前往管理后台') }}</a>
+          <a v-if="auth.isAdmin" class="btn btn-primary" :href="ADMIN_PATH"><ShieldCheck :size="17" /> {{ t('前往管理后台') }}</a>
           <button class="btn btn-ghost" type="button" @click="load"><RefreshCw :size="16" /> {{ t('刷新') }}</button>
         </div>
         <div class="welcome__kinds">
