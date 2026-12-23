@@ -29,6 +29,7 @@ FORWARD_EVENTS = {
 class WsHub:
     def __init__(self) -> None:
         self._connections: set[WebSocket] = set()
+        self._owners: dict[WebSocket, str] = {}
         self._tickets: dict[str, tuple[str, float]] = {}
 
     # -- tickets ------------------------------------------------------------------
@@ -56,12 +57,15 @@ class WsHub:
 
     # -- connections ----------------------------------------------------------------
 
-    async def connect(self, ws: WebSocket) -> None:
+    async def connect(self, ws: WebSocket, user_id: str | None = None) -> None:
         await ws.accept()
         self._connections.add(ws)
+        if user_id:
+            self._owners[ws] = user_id
 
     def disconnect(self, ws: WebSocket) -> None:
         self._connections.discard(ws)
+        self._owners.pop(ws, None)
 
     def bind_events(self, events: Any) -> None:
         events.subscribe_all(self._on_event)
@@ -76,11 +80,16 @@ class WsHub:
         )
         dead: list[WebSocket] = []
         for ws in list(self._connections):
+            owner = self._owners.get(ws)
+            target_user = payload.get("userId")
+            if owner is not None and target_user is not None and str(target_user) != owner:
+                continue
             try:
                 await asyncio.wait_for(ws.send_text(message), timeout=2.0)
             except Exception:
                 dead.append(ws)
         for ws in dead:
             self._connections.discard(ws)
+            self._owners.pop(ws, None)
             with contextlib.suppress(Exception):
                 await ws.close()

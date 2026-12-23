@@ -49,7 +49,7 @@ class ImportItem(BaseModel):
 class CollectionImport(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
-    items: list[ImportItem] = Field(default_factory=list, max_length=500)
+    items: list[ImportItem] = Field(default_factory=list, max_length=10000)
 
 
 async def _role(db: AsyncSession, collection: Collection, user: User) -> str | None:
@@ -197,6 +197,7 @@ async def import_collection(body: CollectionImport, user: CurrentUser, db: DbDep
     db.add(collection)
     await db.flush()
     matched = 0
+    seen_items: set[str] = set()
     for position, entry in enumerate(body.items):
         item: MediaItem | None = None
         if entry.itemId:
@@ -225,8 +226,9 @@ async def import_collection(body: CollectionImport, user: CurrentUser, db: DbDep
                 if await item_accessible(db, candidate, user):
                     item = candidate
                     break
-        if item is None:
+        if item is None or item.id in seen_items:
             continue
+        seen_items.add(item.id)
         existing = await db.get(CollectionItem, (collection.id, item.id))
         if existing is None:
             db.add(

@@ -106,8 +106,12 @@ async function toggle(plugin: any) {
 async function restart(plugin: any) {
   toggling.value = plugin.id
   try {
-    await api(`/admin/plugins/${plugin.id}/restart`, { method: 'POST' })
-    message.success(t('已重启「{name}」', { name: plugin.name }))
+    const res = await api(`/admin/plugins/${plugin.id}/restart`, { method: 'POST' })
+    if (res?.item?.status === 'error') {
+      message.error(t('插件重启失败：{error}', { error: res.item.error || t('未知错误') }))
+    } else {
+      message.success(t('已重启「{name}」', { name: plugin.name }))
+    }
     await load(true)
   } catch (e) {
     message.error(errorText(e))

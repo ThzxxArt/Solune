@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch, type Component } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NPopconfirm, NTooltip } from 'naive-ui'
 import {
@@ -58,12 +58,20 @@ async function refreshBadges() {
   }
 }
 
-onMounted(refreshBadges)
+let badgeTimer: number | undefined
+
+onMounted(() => {
+  void refreshBadges()
+  badgeTimer = window.setInterval(refreshBadges, 15000)
+})
+onBeforeUnmount(() => {
+  if (badgeTimer) window.clearInterval(badgeTimer)
+  badgeTimer = undefined
+})
 watch(
   () => route.name,
   () => void refreshBadges(),
 )
-setInterval(refreshBadges, 15000)
 
 async function logout() {
   await auth.logout()

@@ -64,8 +64,8 @@ class DecideRequest(BaseModel):
 class ProgressRequest(BaseModel):
     itemId: str
     fileId: str | None = None
-    positionMs: int = Field(ge=0)
-    durationMs: int | None = Field(default=None, ge=0)
+    positionMs: int = Field(ge=0, le=2_000_000_000)
+    durationMs: int | None = Field(default=None, ge=0, le=2_000_000_000)
     finished: bool = False
 
 

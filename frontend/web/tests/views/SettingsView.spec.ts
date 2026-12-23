@@ -443,12 +443,15 @@ describe('SettingsView', () => {
     expect(tvSwitch.classes()).not.toContain('on')
     expect(tvSwitch.attributes('aria-checked')).toBe('false')
 
-    // Persistence failure shows an error toast.
+    // Persistence failure rolls back the local TV mode and shows an error toast.
     updateSpy.mockRejectedValueOnce(new Error('保存失败'))
     await tvSwitch.trigger('click')
     await flushPromises()
     expect(toastSpy).toHaveBeenCalledWith('保存失败', 'error')
-    expect(localStorage.getItem('solune.tv')).toBe('1')
+    expect(localStorage.getItem('solune.tv')).toBeNull()
+    expect(document.documentElement.dataset.tv).toBeUndefined()
+    expect(tvSwitch.classes()).not.toContain('on')
+    expect(tvSwitch.attributes('aria-checked')).toBe('false')
 
     // Stored local preference enables the switch on mount.
     localStorage.clear()

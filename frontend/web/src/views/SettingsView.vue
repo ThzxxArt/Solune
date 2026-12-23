@@ -91,9 +91,18 @@ async function saveAutoplay() {
 }
 
 async function toggleTvMode() {
-  tvMode.value = !tvMode.value
-  setTvMode(tvMode.value)
-  await savePreferences({ tvMode: tvMode.value }, tvMode.value ? t('已开启 TV 焦点模式') : t('已关闭 TV 焦点模式'))
+  const next = !tvMode.value
+  const previous = tvMode.value
+  tvMode.value = next
+  setTvMode(next)
+  const ok = await savePreferences(
+    { tvMode: next },
+    next ? t('已开启 TV 焦点模式') : t('已关闭 TV 焦点模式'),
+  )
+  if (!ok) {
+    tvMode.value = previous
+    setTvMode(previous)
+  }
 }
 
 async function chooseParental(next: number) {

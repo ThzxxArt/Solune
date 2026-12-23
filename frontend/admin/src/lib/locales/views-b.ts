@@ -24,6 +24,7 @@ const dict: Record<string, string> = {
   '服务': 'Service',
   '已重新扫描插件源': 'Plugin sources rescanned',
   '插件启用失败：{error}': 'Failed to enable plugin: {error}',
+  '插件重启失败：{error}': 'Failed to restart plugin: {error}',
   '插件开关：{name}': 'Plugin switch: {name}',
   '未知错误': 'Unknown error',
   '已停用「{name}」': 'Disabled "{name}"',

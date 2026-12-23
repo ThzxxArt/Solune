@@ -53,7 +53,7 @@ _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 
 class LibraryPathInput(BaseModel):
     rootPath: str = Field(min_length=1, max_length=1024)
-    exclude: list[str] = Field(default_factory=list)
+    exclude: list[str] | None = None
     storageId: str | None = Field(default=None, max_length=36)
 
 
@@ -148,7 +148,10 @@ def _audit(
 
 
 async def _validate_paths(
-    db: AsyncSession, ctx: CtxDep, paths: list[LibraryPathInput]
+    db: AsyncSession,
+    ctx: CtxDep,
+    paths: list[LibraryPathInput],
+    existing_excludes: dict[tuple[str, str], list[str]] | None = None,
 ) -> list[tuple[str, str, list[str]]]:
     """Validate library paths against their storage backend (local directory or remote plugin)."""
 
@@ -158,6 +161,8 @@ async def _validate_paths(
     seen: set[tuple[str, str]] = set()
     for entry in paths:
         raw = entry.rootPath.strip()
+        if not raw:
+            raise api_error(422, "invalid_path", "媒体目录路径不能为空")
         storage_id = entry.storageId or (local_row.id if local_row is not None else "local")
         storage = storages.get(storage_id)
         if storage is None:
@@ -185,7 +190,11 @@ async def _validate_paths(
         if key in seen:
             raise api_error(422, "duplicate_path", f"路径重复：{raw}")
         seen.add(key)
-        out.append((storage_id, resolved, [item.strip() for item in entry.exclude if item.strip()]))
+        if entry.exclude is None:
+            exclude = list((existing_excludes or {}).get(key, []))
+        else:
+            exclude = [item.strip() for item in entry.exclude if item.strip()]
+        out.append((storage_id, resolved, exclude))
     return out
 
 
@@ -459,10 +468,13 @@ async def admin_create_library(
         raise api_error(422, "unknown_kind", f"没有插件提供媒体类型 {body.kind!r}")
     if body.visibility not in {"public", "restricted"}:
         raise api_error(422, "invalid_visibility", "可见性只能是 public 或 restricted")
+    name = body.name.strip()
+    if not name:
+        raise api_error(422, "invalid_name", "媒体库名称不能为空")
     validated = await _validate_paths(db, ctx, body.paths)
     max_order = (await db.execute(select(func.coalesce(func.max(Library.sort_order), 0)))).scalar_one()
     library = Library(
-        name=body.name.strip(),
+        name=name,
         kind=body.kind,
         icon=body.icon or spec.icon,
         sort_order=int(max_order or 0) + 1,
@@ -513,12 +525,13 @@ async def admin_update_library(
         library.allowed_user_ids = [str(uid) for uid in body.allowedUserIds]
         changed["allowedUserIds"] = library.allowed_user_ids
     if body.paths is not None:
-        validated = await _validate_paths(db, ctx, body.paths)
         old_rows = (
             (await db.execute(select(LibraryPath).where(LibraryPath.library_id == library.id)))
             .scalars()
             .all()
         )
+        existing_excludes = {(row.storage_id, row.root_path): list(row.exclude or []) for row in old_rows}
+        validated = await _validate_paths(db, ctx, body.paths, existing_excludes)
         old_roots = {row.root_path for row in old_rows}
         new_roots = {root for _storage_id, root, _exclude in validated}
         removed_roots = old_roots - new_roots
@@ -553,6 +566,22 @@ async def admin_delete_library(
     item_ids = (
         (await db.execute(select(MediaItem.id).where(MediaItem.library_id == library.id))).scalars().all()
     )
+    # Stop active playback/transcode sessions before their files are cascaded away.
+    if item_ids:
+        library_items = select(MediaItem.id).where(MediaItem.library_id == library.id)
+        session_ids = (
+            (
+                await db.execute(
+                    select(PlaybackSession.id)
+                    .join(MediaFile, MediaFile.id == PlaybackSession.file_id)
+                    .where(MediaFile.item_id.in_(library_items), PlaybackSession.status == "active")
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for session_id in session_ids:
+            await ctx.transcode.stop_session(str(session_id), mark_db=False)
     # Remove FTS rows in chunks, then delete the library (items/files cascade at the DB level).
     for start in range(0, len(item_ids), 400):
         chunk = item_ids[start : start + 400]
@@ -618,9 +647,12 @@ async def admin_create_storage(
 ) -> dict[str, Any]:
     if body.pluginId != "local" and ctx.registry.one("storage.backend", name=body.pluginId) is None:
         raise api_error(422, "unknown_storage_plugin", f"没有插件提供存储后端 {body.pluginId!r}")
+    name = body.name.strip()
+    if not name:
+        raise api_error(422, "invalid_name", "存储名称不能为空")
     row = Storage(
         plugin_id=body.pluginId,
-        name=body.name.strip()[:120],
+        name=name[:120],
         config=body.config or {},
         enabled=bool(body.enabled),
         created_at=utcnow(),
@@ -675,6 +707,19 @@ async def admin_delete_storage(
     )
     if used:
         raise api_error(422, "storage_in_use", f"仍有 {used} 个媒体库路径在使用该存储")
+    file_count = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(MediaFile).where(MediaFile.storage_id == storage_id)
+            )
+        ).scalar_one()
+    )
+    if file_count:
+        raise api_error(
+            422,
+            "storage_in_use",
+            f"仍有 {file_count} 个媒体文件记录引用该存储（可先删除对应媒体库后再试）",
+        )
     name = row.name
     await db.delete(row)
     _audit(db, admin, "storage.delete", name, {"pluginId": row.plugin_id}, request)
@@ -828,7 +873,7 @@ async def admin_update_item(
     if body.originalTitle is not None:
         item.original_title = body.originalTitle.strip() or None
         changes["originalTitle"] = item.original_title
-    if body.year is not None:
+    if "year" in body.model_fields_set:
         item.year = body.year
         changes["year"] = body.year
     if body.overview is not None:
@@ -993,6 +1038,19 @@ async def admin_delete_user(
     if user.role == "admin" and await _admin_count(db) <= 1:
         raise api_error(422, "last_admin", "不能删除最后一个管理员")
     username = user.username
+    active_ids = (
+        (
+            await db.execute(
+                select(PlaybackSession.id).where(
+                    PlaybackSession.user_id == user.id, PlaybackSession.status == "active"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for session_id in active_ids:
+        await ctx.transcode.stop_session(str(session_id), mark_db=False)
     await db.execute(delete(Favorite).where(Favorite.user_id == user.id))
     await db.execute(delete(PlaybackState).where(PlaybackState.user_id == user.id))
     await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))

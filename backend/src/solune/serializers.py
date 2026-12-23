@@ -47,6 +47,7 @@ def item_brief(item: MediaItem, progress: PlaybackState | None = None) -> dict[s
         "ratings": {k: round(float(v), 1) for k, v in (item.ratings or {}).items() if v is not None},
         "genres": item.genres or [],
         "tags": item.tags or [],
+        "locked": list(item.locked or []),
         "overview": item.overview or "",
         "durationMs": item.duration_ms or None,
         "libraryId": item.library_id,

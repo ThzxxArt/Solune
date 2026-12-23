@@ -11,6 +11,7 @@ import structlog
 from sqlalchemy import func, select
 
 from .models import ExternalId, MediaFile, MediaItem, MediaStream
+from .storage import safe_join
 from .subtitles import decode_subtitle_bytes, subtitle_to_vtt
 
 if TYPE_CHECKING:
@@ -189,9 +190,14 @@ class SubtitleSearchService:
         if file is None:
             return None
         if stream.is_external and stream.path:
-            path = Path(stream.path)
-            if not path.is_file():
-                path = Path(file.root_path).expanduser() / stream.path
+            raw_path = Path(stream.path)
+            if raw_path.is_absolute():
+                path = raw_path
+            else:
+                try:
+                    path = safe_join(Path(file.root_path).expanduser(), stream.path)
+                except ValueError:
+                    return None
             if not path.is_file():
                 return None
             raw = await asyncio.to_thread(path.read_bytes)

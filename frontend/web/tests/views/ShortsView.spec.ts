@@ -584,6 +584,34 @@ describe('ShortsView', () => {
     expect(apiCallsAfter).toBe(apiCallsBefore)
   })
 
+  it('stops the previous playback session and reports progress when swiping to the next short', async () => {
+    const { wrapper } = await mountView(
+      defaultApi({
+        decide: (id) => decision(id, { playbackId: `pb-${id}` }),
+      }),
+    )
+    await flushPromises()
+    await flushPromises()
+    const video = wrapper.find('video').element as HTMLVideoElement
+    controlVideo(video).setTime(3.5)
+    await wrapper.findAll('.shorts-nav button')[1].trigger('click')
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('.shorts-title').text()).toBe('短视频二')
+    expect(mockedApi).toHaveBeenCalledWith('/playback/progress', {
+      method: 'POST',
+      body: {
+        itemId: 's1',
+        fileId: 'file-s1',
+        positionMs: 3500,
+        durationMs: 60000,
+        finished: false,
+      },
+    })
+    expect(mockedApi).toHaveBeenCalledWith('/playback/sessions/pb-s1/stop', { method: 'POST' })
+    expect(mockedApi).not.toHaveBeenCalledWith('/playback/sessions/pb-s2/stop', { method: 'POST' })
+  })
+
   it('stops the playback session on unmount even for short positions', async () => {
     const { wrapper } = await mountView(
       defaultApi({

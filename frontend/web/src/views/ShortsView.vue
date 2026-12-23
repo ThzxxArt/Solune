@@ -55,8 +55,33 @@ function destroyMedia() {
   }
 }
 
+/** Report progress/stop the active transcode session before switching items or leaving. */
+function finishCurrentPlayback(finished = false) {
+  const d = decision.value
+  if (!d) return
+  decision.value = null
+  const el = videoEl.value
+  const position = el ? Math.round((el.currentTime || 0) * 1000) : 0
+  if (position > 500 || finished) {
+    api('/playback/progress', {
+      method: 'POST',
+      body: {
+        itemId: d.itemId,
+        fileId: d.fileId,
+        positionMs: position,
+        durationMs: d.source.durationMs,
+        finished,
+      },
+    }).catch(() => undefined)
+  }
+  if (d.playbackId) {
+    api(`/playback/sessions/${d.playbackId}/stop`, { method: 'POST' }).catch(() => undefined)
+  }
+}
+
 async function activate(target: number) {
   if (target < 0 || target >= items.value.length) return
+  finishCurrentPlayback(false)
   const seq = ++requestSeq
   destroyMedia()
   index.value = target
@@ -162,18 +187,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   requestSeq += 1
-  const d = decision.value
-  const el = videoEl.value
-  if (d && el) {
-    const position = Math.round((el.currentTime || 0) * 1000)
-    if (position > 500) {
-      api('/playback/progress', {
-        method: 'POST',
-        body: { itemId: d.itemId, fileId: d.fileId, positionMs: position, durationMs: d.source.durationMs, finished: false },
-      }).catch(() => undefined)
-    }
-    if (d.playbackId) api(`/playback/sessions/${d.playbackId}/stop`, { method: 'POST' }).catch(() => undefined)
-  }
+  finishCurrentPlayback(false)
   destroyMedia()
 })
 
@@ -195,6 +209,7 @@ function prev() {
   if (index.value > 0) void activate(index.value - 1)
 }
 async function onEnded() {
+  finishCurrentPlayback(true)
   if (index.value + 1 < items.value.length) {
     await activate(index.value + 1)
     return

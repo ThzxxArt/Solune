@@ -159,6 +159,13 @@ class StorageManager:
         backend = self.backend_for(plugin_id, {})
         return backend if backend is not None else self._backends["local"]  # type: ignore[return-value]
 
+    def _unavailable_path(self, rel_path: str) -> Path:
+        base = self.cache_root / ".unavailable"
+        try:
+            return safe_join(base, rel_path)
+        except ValueError:
+            return base / "__invalid__"
+
     async def path_for(self, db: object, file: object) -> Path:
         """Resolve the local filesystem path for a MediaFile (direct or via remote cache)."""
 
@@ -174,14 +181,16 @@ class StorageManager:
             storage = await db.get(Storage, storage_id)  # type: ignore[attr-defined]
         except Exception:
             storage = None
-        if storage is None or getattr(storage, "plugin_id", "local") in ("", "local"):
+        if storage is None:
+            return self._unavailable_path(rel_path)
+        if getattr(storage, "plugin_id", "local") in ("", "local"):
             return fallback
         backend = self.backend_for(
             str(storage.plugin_id), dict(getattr(storage, "config", {}) or {}), storage_id=storage_id
         )
         if backend is None or not hasattr(backend, "resolve"):
-            return fallback
+            return self._unavailable_path(rel_path)
         try:
             return await asyncio.to_thread(backend.resolve, root_path, rel_path)  # type: ignore[attr-defined]
         except Exception:
-            return fallback
+            return self._unavailable_path(rel_path)

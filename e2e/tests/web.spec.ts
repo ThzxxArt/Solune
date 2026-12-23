@@ -514,6 +514,15 @@ test.describe('用户侧 Web', () => {
     await expect(anonPage.locator('.shared-hero h1')).toHaveText('周末重温')
     await expect(anonPage.locator('.shared-grid .pcard')).toHaveCount(3)
     await expect(anonPage.locator('.shared-hero')).toContainText('拾光主人')
+    // Anonymous visitors must be able to load poster artwork for public items.
+    await expect
+      .poll(() =>
+        anonPage
+          .locator('.shared-grid .pcard img')
+          .first()
+          .evaluate((el) => (el as HTMLImageElement).naturalWidth),
+      )
+      .toBeGreaterThan(0)
     await anon.close()
 
     await page.getByRole('button', { name: '关闭分享' }).click()

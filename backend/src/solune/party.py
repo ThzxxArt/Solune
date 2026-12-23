@@ -161,7 +161,11 @@ class PartyManager:
         if action not in {"play", "pause", "seek"}:
             return None
         now = time.time()
-        position = self.current_position(room, now) if position_ms is None else max(0, int(position_ms))
+        position = (
+            self.current_position(room, now)
+            if position_ms is None
+            else max(0, min(604_800_000, int(position_ms)))
+        )
         room.position_ms = position
         if action == "play":
             room.paused = False

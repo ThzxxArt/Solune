@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Query, Request
@@ -11,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..context import AppContext
-from ..models import ApiKey, User, utcnow
+from ..models import ApiKey, User, as_utc, utcnow
 from ..security import decode_access_token, hash_token
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -60,7 +61,10 @@ async def user_from_token(db: AsyncSession, ctx: AppContext, token: str | None) 
         user = await db.get(User, row.user_id)
         if user is None or user.disabled:
             return None
-        row.last_used_at = utcnow()
+        last_used = as_utc(row.last_used_at)
+        if last_used is None or utcnow() - last_used > timedelta(minutes=1):
+            row.last_used_at = utcnow()
+            await db.commit()
         return user
     payload = decode_access_token(ctx.secret, token)
     if payload is None:
@@ -96,6 +100,19 @@ async def get_current_user(
     return user
 
 
+async def get_optional_user(
+    request: Request,
+    db: DbDep,
+    ctx: CtxDep,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
+    token: str | None = TokenQuery,
+) -> User | None:
+    raw = extract_token(request, credentials, token)
+    if not raw:
+        return None
+    return await user_from_token(db, ctx, raw)
+
+
 async def get_admin_user(user: Annotated[User, Depends(get_current_user)]) -> User:
     if user.role != "admin":
         raise api_error(403, "forbidden", "需要管理员权限")
@@ -103,6 +120,7 @@ async def get_admin_user(user: Annotated[User, Depends(get_current_user)]) -> Us
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+OptionalUser = Annotated[User | None, Depends(get_optional_user)]
 AdminUser = Annotated[User, Depends(get_admin_user)]
 RawToken = Annotated[str, Depends(get_raw_token)]
 

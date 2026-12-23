@@ -165,10 +165,13 @@ class RemoteCacheBackend:
         if not local.is_file():
             entry = self._manifest.get(f"{self._root_hash(root_path)}:{rel_path}")
             if entry and entry.get("remote_id"):
+                tmp = local.with_name(local.name + ".part")
                 try:
                     local.parent.mkdir(parents=True, exist_ok=True)
-                    self.download_remote(str(entry["remote_id"]), root_path, rel_path, local)
+                    self.download_remote(str(entry["remote_id"]), root_path, rel_path, tmp)
+                    tmp.replace(local)
                 except Exception as exc:
+                    tmp.unlink(missing_ok=True)
                     logger.warning("storage resolve download failed (%s): %s", self.storage_id, exc)
         return local
 

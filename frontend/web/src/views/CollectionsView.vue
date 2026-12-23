@@ -187,7 +187,14 @@ async function onImportFile(event: Event) {
           <strong class="clamp-1">{{ collection.name }}</strong>
           <p class="clamp-1">{{ collection.description || t('还没有写描述') }}</p>
         </div>
-        <button class="collection-card__delete" type="button" :title="t('删除片单')" :aria-label="t('删除片单')" @click.stop="remove(collection)">
+        <button
+          v-if="collection.role !== 'editor'"
+          class="collection-card__delete"
+          type="button"
+          :title="t('删除片单')"
+          :aria-label="t('删除片单')"
+          @click.stop="remove(collection)"
+        >
           <Trash2 :size="15" />
         </button>
       </article>

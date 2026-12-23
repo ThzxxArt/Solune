@@ -175,7 +175,8 @@ class Scanner:
                         storage=plugin_id,
                         path=row.root_path,
                     )
-                    backend = self.ctx.storages.get("local")
+                    # Never fall back to local disk for a remote storage path.
+                    continue
                 path_specs.append((row.storage_id, row.root_path, list(row.exclude or []), backend))
             existing_episode_ids = set(
                 (
@@ -532,7 +533,15 @@ class Scanner:
                     top.poster = owner.poster
                     top.backdrop = owner.poster
             await session.flush()
-            await self.ctx.search.index_item(session, owner)
+            top_extra = ""
+            owner_extra = ""
+            if spec.structure == "album":
+                artist = str((top.extra or {}).get("artist") or "")
+                top_extra = artist
+                owner_extra = " ".join(part for part in (artist, top.title) if part)
+            await self.ctx.search.index_item(session, owner, extra_text=owner_extra)
+            if top.id != owner.id:
+                await self.ctx.search.index_item(session, top, extra_text=top_extra)
             top_id, top_new = top.id, new_top
             await session.commit()
         return top_id, top_new

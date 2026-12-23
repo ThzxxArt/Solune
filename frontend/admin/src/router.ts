@@ -31,7 +31,7 @@ const router = createRouter({
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
   await auth.bootstrap()
-  if (!to.meta.public && !auth.user) return { path: '/login' }
+  if (!to.meta.public && (!auth.user || !auth.isAdmin)) return { path: '/login' }
   if (to.name === 'login' && auth.user && auth.isAdmin) return { path: '/' }
   return true
 })

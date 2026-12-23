@@ -117,12 +117,16 @@ class ImageService:
     def photo_variant(self, file_id: str, source: Path, size: str) -> Path | None:
         if size not in VALID_SIZES:
             size = "md"
-        target = self._photos_dir / f"{file_id}_{size}.jpg"
-        if target.exists():
-            return target
         if size == "orig":
             # Keep the source format for originals; callers serve the source file.
-            return source
+            return source if source.is_file() else None
+        try:
+            stamp = int(source.stat().st_mtime)
+        except OSError:
+            return None
+        target = self._photos_dir / f"{file_id}_{stamp}_{size}.jpg"
+        if target.exists():
+            return target
         try:
             with self._guard, Image.open(source) as img:
                 img = ImageOps.exif_transpose(img)

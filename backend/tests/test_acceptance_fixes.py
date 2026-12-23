@@ -5,10 +5,20 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
-from conftest import get_item, top_items
+import pytest
+from conftest import (
+    create_library_via_api,
+    get_item,
+    make_image,
+    make_mp3,
+    make_video,
+    top_items,
+    wait_job,
+)
 
 from solune_plugin_sdk import MetadataCandidate
 
@@ -59,8 +69,6 @@ def test_media_files_posters_marks_and_counts_respect_parental_limit(admin_clien
         json={"name": "家长控制库", "kind": "movie", "paths": [{"rootPath": str(root)}]},
     ).json()["library"]
     scan = tc.post(f"/api/v1/admin/libraries/{created['id']}/scan", json={"full": False})
-    from conftest import wait_job
-
     assert wait_job(tc, scan.json()["jobId"])["status"] == "succeeded"
     movie = get_item(tc, top_items(tc, created["id"])[0]["id"])
     file_id = movie["files"][0]["id"]
@@ -266,3 +274,435 @@ def test_admin_review_offset_and_dynamic_job_types(admin_client):
     assert first["items"][0]["item"]["id"] != second["items"][0]["item"]["id"]
     jobs = tc.get("/api/v1/admin/jobs").json()
     assert "scan.library" in jobs["types"]
+
+
+# --------------------------------------------------------------------------- #
+# Production hardening pass: data integrity, public share media, plugin runtime
+# --------------------------------------------------------------------------- #
+
+
+def test_admin_item_locked_year_library_excludes_and_storage_in_use(admin_client, movie_library):
+    import asyncio
+
+    from solune.models import Library, MediaFile, MediaItem, Storage
+
+    tc = admin_client
+    item = movie_library["item"]
+    patched = tc.patch(
+        f"/api/v1/admin/items/{item['id']}",
+        json={"locked": ["title", "overview"], "year": 2001},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["item"]["locked"] == ["title", "overview"]
+    listing = tc.get("/api/v1/admin/items", params={"q": item["title"]}).json()
+    row = next(entry for entry in listing["items"] if entry["id"] == item["id"])
+    assert row["locked"] == ["title", "overview"]
+    # Editing through the admin UI sends the row's locked list back and can clear year explicitly.
+    edited = tc.patch(
+        f"/api/v1/admin/items/{item['id']}",
+        json={"title": "改标题", "locked": row["locked"], "year": None},
+    )
+    assert edited.status_code == 200
+    detail = get_item(tc, item["id"])
+    assert detail["title"] == "改标题" and detail["year"] is None
+    assert detail["locked"] == ["title", "overview"]
+    # Omitting year keeps it; setting a new year persists.
+    tc.patch(f"/api/v1/admin/items/{item['id']}", json={"year": 1999})
+    tc.patch(f"/api/v1/admin/items/{item['id']}", json={"overview": "只改简介"})
+    assert get_item(tc, item["id"])["year"] == 1999
+
+    # Updating library paths without an explicit exclude list preserves existing patterns.
+    root = tc.tmp_path / "exclude-lib"  # type: ignore[attr-defined]
+    root.mkdir()
+    created = tc.post(
+        "/api/v1/admin/libraries",
+        json={
+            "name": "排除测试库",
+            "kind": "movie",
+            "paths": [{"rootPath": str(root), "exclude": ["*.tmp", "  "]}],
+        },
+    ).json()["library"]
+    assert created["paths"][0]["exclude"] == ["*.tmp"]
+    invalid = tc.post(
+        "/api/v1/admin/libraries",
+        json={"name": "空路径库", "kind": "movie", "paths": [{"rootPath": "   "}]},
+    )
+    assert invalid.status_code == 422 and invalid.json()["error"]["code"] == "invalid_path"
+    kept = tc.patch(
+        f"/api/v1/admin/libraries/{created['id']}",
+        json={"paths": [{"rootPath": str(root)}]},
+    ).json()["library"]
+    assert kept["paths"][0]["exclude"] == ["*.tmp"]
+    changed = tc.patch(
+        f"/api/v1/admin/libraries/{created['id']}",
+        json={"paths": [{"rootPath": str(root), "exclude": ["*.bak"]}]},
+    ).json()["library"]
+    assert changed["paths"][0]["exclude"] == ["*.bak"]
+
+    # A storage referenced by historical MediaFile rows must not cause a 500 on delete.
+    async def seed_remote_file() -> None:
+        async with tc.app.state.ctx.sessionmaker() as session:
+            session.add(Storage(id="remote-x", plugin_id="storage.webdav", name="Remote", config={}))
+            session.add(Library(id="lib-remote-x", name="Remote Lib", kind="movie"))
+            session.add(
+                MediaItem(id="item-remote-x", library_id="lib-remote-x", kind="movie", title="Remote")
+            )
+            await session.flush()
+            session.add(
+                MediaFile(
+                    item_id="item-remote-x",
+                    storage_id="remote-x",
+                    root_path="/remote",
+                    rel_path="movie.mp4",
+                )
+            )
+            await session.commit()
+
+    asyncio.run(seed_remote_file())
+    blocked = tc.delete("/api/v1/admin/storages/remote-x")
+    assert blocked.status_code == 422
+    assert blocked.json()["error"]["code"] == "storage_in_use"
+
+
+def test_collection_import_accepts_large_payload_and_dedupes(admin_client, movie_library):
+    tc = admin_client
+    item = movie_library["item"]
+    items = [{"itemId": item["id"], "title": item["title"]} for _ in range(501)]
+    imported = tc.post(
+        "/api/v1/me/collections/import",
+        json={"name": "大导入片单", "items": items},
+    )
+    assert imported.status_code == 200, imported.text
+    payload = imported.json()
+    assert payload["matched"] == 1 and payload["itemsTotal"] == 501
+    assert payload["collection"]["itemCount"] == 1
+
+
+def test_scanner_indexes_series_albums_and_photo_albums(admin_client, ffmpeg_available):
+    if not ffmpeg_available:
+        pytest.skip("ffmpeg is required")
+    tc = admin_client
+    tmp: Path = tc.tmp_path  # type: ignore[attr-defined]
+
+    music_root = tmp / "search-music"
+    make_mp3(
+        music_root / "星尘" / "深空" / "01 序曲.mp3",
+        title="序曲",
+        artist="星尘",
+        album="深空",
+        track=1,
+    )
+    music_library, _ = create_library_via_api(tc, "搜索音乐库", "music", music_root)
+    album = get_item(tc, top_items(tc, music_library["id"])[0]["id"])
+    for query in ("深空", "星尘"):
+        hits = tc.get("/api/v1/search", params={"q": query}).json()["items"]
+        assert any(entry["id"] == album["id"] for entry in hits), (query, hits)
+
+    series_root = tmp / "search-series"
+    season = series_root / "迷雾剧场" / "Season 1"
+    season.mkdir(parents=True)
+    make_video(season / "迷雾剧场.S01E01.1080p.mp4", duration=1.0)
+    series_library, _ = create_library_via_api(tc, "搜索剧集库", "series", series_root)
+    series = get_item(tc, top_items(tc, series_library["id"])[0]["id"])
+    series_hits = tc.get("/api/v1/search", params={"q": "迷雾剧场"}).json()["items"]
+    assert any(entry["id"] == series["id"] for entry in series_hits)
+
+    photo_root = tmp / "search-photos"
+    make_image(photo_root / "秘密相册" / "01 清晨.jpg", size=(320, 240))
+    photo_library, _ = create_library_via_api(tc, "搜索图片库", "photo", photo_root)
+    photo_album = get_item(tc, top_items(tc, photo_library["id"])[0]["id"])
+    photo_hits = tc.get("/api/v1/search", params={"q": "秘密相册"}).json()["items"]
+    assert any(entry["id"] == photo_album["id"] for entry in photo_hits)
+
+
+def test_plugin_restart_retries_error_and_reload_tracks_changes(admin_client):
+    import shutil
+
+    tc = admin_client
+    data_dir: Path = tc.tmp_path / "data"  # type: ignore[attr-defined]
+    plugin_dir = data_dir / "plugins" / "demo-reload"
+    plugin_dir.mkdir(parents=True)
+    manifest_path = plugin_dir / "solune-plugin.toml"
+
+    def render(version: str, name: str, label: str) -> str:
+        return f"""
+[plugin]
+id = "demo.reload"
+name = "{name}"
+version = "{version}"
+solune_api = ">=1.0,<2.0"
+type = ["capability"]
+description = "reload demo"
+
+[[capabilities]]
+point = "media.kind"
+name = "podcast"
+
+[capabilities.meta]
+kind = "podcast"
+library_kind = "podcast"
+label = "{label}"
+icon = "mic"
+structure = "album"
+extensions = ["mp3"]
+"""
+
+    manifest_path.write_text(render("0.1.0", "播客一", "播客一"), encoding="utf-8")
+    reloaded = tc.post("/api/v1/admin/plugins/reload")
+    assert reloaded.status_code == 200
+    item = next(p for p in reloaded.json()["items"] if p["id"] == "demo.reload")
+    assert item["status"] == "disabled" and item["version"] == "0.1.0"
+    assert tc.post("/api/v1/admin/plugins/demo.reload/enable").json()["item"]["status"] == "running"
+
+    # Editing the manifest and rescanning restarts the running plugin with new metadata.
+    manifest_path.write_text(render("0.2.0", "播客二", "播客二"), encoding="utf-8")
+    reloaded = tc.post("/api/v1/admin/plugins/reload")
+    item = next(p for p in reloaded.json()["items"] if p["id"] == "demo.reload")
+    assert item["version"] == "0.2.0" and item["name"] == "播客二" and item["status"] == "running"
+    kinds = tc.get("/api/v1/libraries").json()["kinds"]
+    assert any(k["libraryKind"] == "podcast" and k["label"] == "播客二" for k in kinds)
+
+    # Removing the drop-in directory and rescanning removes the plugin cleanly.
+    shutil.rmtree(plugin_dir)
+    reloaded = tc.post("/api/v1/admin/plugins/reload")
+    assert all(p["id"] != "demo.reload" for p in reloaded.json()["items"])
+    assert all(e["pluginId"] != "demo.reload" for e in tc.get("/api/v1/admin/plugins").json()["extensions"])
+
+
+@pytest.mark.asyncio
+async def test_runtime_restart_retries_errored_plugin(bare_ctx):
+    from solune.models import PluginRecord
+    from solune.plugins.runtime import DiscoveredPlugin, PluginState
+    from solune_plugin_sdk import Plugin
+
+    calls: list[str] = []
+
+    class FlakyPlugin(Plugin):
+        async def setup(self, ctx):
+            calls.append("setup")
+
+        async def on_enable(self):
+            calls.append("enable")
+
+    manifest = {
+        "plugin": {"id": "demo.flaky", "name": "Flaky", "version": "0.1.0", "solune_api": "*"},
+        "capabilities": [],
+    }
+    async with bare_ctx.sessionmaker() as session:
+        record = PluginRecord(
+            id="demo.flaky",
+            version="0.1.0",
+            enabled=True,
+            manifest=manifest,
+            permissions={},
+            source="data-dir",
+            status="error",
+            error="boom",
+        )
+        session.add(record)
+        await session.commit()
+    plugin_obj = FlakyPlugin()
+    state = PluginState(
+        record=record, manifest=manifest, plugin=plugin_obj, source="data-dir", status="error", error="boom"
+    )
+    bare_ctx.runtime._states["demo.flaky"] = state
+    bare_ctx.runtime._discovered["demo.flaky"] = DiscoveredPlugin(
+        manifest=manifest, source="data-dir", entry=None, path=None, obj=plugin_obj
+    )
+    restarted = await bare_ctx.runtime.restart("demo.flaky")
+    assert restarted.status == "running" and calls == ["setup", "enable"]
+
+
+def test_guarded_http_rejects_redirect_to_unlisted_host():
+    import asyncio
+
+    import httpx
+
+    from solune.plugins.runtime import GuardedHttp
+
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"location": "https://evil.example/secret"})
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"location": "/final"})
+        return httpx.Response(200, json={"ok": True})
+
+    async def run() -> None:
+        http = GuardedHttp("demo.redirect", ["allowed.example"])
+        await http.aclose()
+        http._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with pytest.raises(PermissionError):
+            await http.get("https://allowed.example/start")
+        assert calls == ["https://allowed.example/start"]
+        # A redirect that stays within the allowlist is followed safely.
+        http._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        response = await http.get("https://allowed.example/redirect")
+        assert response.status_code == 200 and response.json() == {"ok": True}
+        assert calls[-2:] == [
+            "https://allowed.example/redirect",
+            "https://allowed.example/final",
+        ]
+        await http.aclose()
+
+    asyncio.run(run())
+
+
+def test_public_shared_media_and_subtitle_path_traversal(admin_client, movie_library):
+    import io
+
+    from PIL import Image
+    from sqlalchemy import select
+
+    from solune.models import MediaItem, MediaStream
+
+    tc = admin_client
+    ctx = tc.app.state.ctx
+    item = movie_library["item"]
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (10, 20, 30)).save(buf, "JPEG")
+    poster_key = ctx.images.import_bytes(buf.getvalue())
+
+    async def attach_poster() -> None:
+        async with ctx.sessionmaker() as session:
+            row = await session.get(MediaItem, item["id"])
+            assert row is not None
+            row.poster = poster_key
+            await session.commit()
+
+    tc.portal.call(attach_poster)  # type: ignore[attr-defined]
+    created = tc.post("/api/v1/me/collections", json={"name": "公开海报片单"}).json()["collection"]
+    tc.post(f"/api/v1/me/collections/{created['id']}/items", json={"itemId": item["id"]})
+    shared = tc.post(f"/api/v1/me/collections/{created['id']}/share").json()
+    public = tc.get(f"/api/v1/shared/collections/{shared['shareToken']}", headers={"Authorization": ""})
+    assert public.status_code == 200 and public.json()["collection"]["itemCount"] == 1
+
+    # Anonymous visitors can load posters of items visible in a public share.
+    anon_image = tc.get(
+        f"/api/v1/media/images/{poster_key}",
+        params={"size": "md"},
+        headers={"Authorization": ""},
+    )
+    assert anon_image.status_code == 200 and anon_image.headers["content-type"] == "image/jpeg"
+    # Age-restricted items are not exposed anonymously, while the admin still sees them.
+    tc.patch(f"/api/v1/admin/items/{item['id']}", json={"ageRating": 18})
+    assert (
+        tc.get(
+            f"/api/v1/media/images/{poster_key}",
+            params={"size": "md"},
+            headers={"Authorization": ""},
+        ).status_code
+        == 404
+    )
+    assert tc.get(f"/api/v1/media/images/{poster_key}", params={"size": "md"}).status_code == 200
+    tc.patch(f"/api/v1/admin/items/{item['id']}", json={"ageRating": 0})
+
+    # Relative external subtitle paths cannot escape the media root.
+    outside = tc.tmp_path / "outside-secret.srt"  # type: ignore[attr-defined]
+    outside.write_text("1\n00:00:00,000 --> 00:00:01,000\nSECRET\n", encoding="utf-8")
+
+    async def add_stream() -> str:
+        async with ctx.sessionmaker() as session:
+            file_id = item["files"][0]["id"]
+            existing = await session.execute(select(MediaStream.id).where(MediaStream.file_id == file_id))
+            _ = existing
+            stream = MediaStream(
+                file_id=file_id,
+                idx=99,
+                kind="subtitle",
+                codec="srt",
+                is_external=True,
+                path="../outside-secret.srt",
+                format="srt",
+            )
+            session.add(stream)
+            await session.commit()
+            await session.refresh(stream)
+            return stream.id
+
+    stream_id = tc.portal.call(add_stream)  # type: ignore[attr-defined]
+    response = tc.get(
+        f"/api/v1/media/subtitles/{stream_id}",
+        params={"token": tc.admin_token},  # type: ignore[attr-defined]
+    )
+    assert response.status_code == 404
+
+
+def test_auth_login_throttle_and_api_key_last_used(admin_client):
+    tc = admin_client
+    tc.post(
+        "/api/v1/admin/users",
+        json={"username": "throttle", "password": "throttle-pass-123", "displayName": "限流"},
+    )
+    for _ in range(5):
+        bad = tc.post("/api/v1/auth/login", json={"username": "throttle", "password": "wrong-password"})
+        assert bad.status_code == 401
+    blocked = tc.post("/api/v1/auth/login", json={"username": "throttle", "password": "throttle-pass-123"})
+    assert blocked.status_code == 429 and blocked.json()["error"]["code"] == "too_many_attempts"
+    # Another account is unaffected.
+    assert (
+        tc.post("/api/v1/auth/login", json={"username": "admin", "password": "solune-admin-123"}).status_code
+        == 200
+    )
+
+    created = tc.post("/api/v1/auth/me/api-keys", json={"name": "用量测试"}).json()
+    assert (
+        tc.get("/api/v1/libraries", headers={"Authorization": f"Bearer {created['key']}"}).status_code == 200
+    )
+    keys = tc.get("/api/v1/auth/me/api-keys").json()["items"]
+    row = next(entry for entry in keys if entry["id"] == created["id"])
+    assert row["lastUsedAt"] is not None
+
+
+def test_transcode_recover_and_admin_delete_stops_sessions(admin_client, movie_library):
+    tc = admin_client
+    ctx = tc.app.state.ctx
+    item = movie_library["item"]
+    library_id = movie_library["library"]["id"]
+    admin_id = tc.get("/api/v1/auth/me").json()["user"]["id"]
+    file_id = item["files"][0]["id"]
+
+    from solune.models import PlaybackSession
+
+    async def seed(session_id: str) -> None:
+        async with ctx.sessionmaker() as session:
+            session.add(
+                PlaybackSession(
+                    id=session_id,
+                    user_id=admin_id,
+                    item_id=item["id"],
+                    file_id=file_id,
+                    mode="transcode",
+                    token=f"tok-{session_id}",
+                    hls_dir=str(ctx.settings.transcodes_dir / session_id),
+                    status="active",
+                )
+            )
+            await session.commit()
+
+    # Leftover active sessions from a previous process are closed and scratch files removed.
+    stale_dir = ctx.settings.transcodes_dir / "stale-recover"
+    stale_dir.mkdir(parents=True)
+    (stale_dir / "index.m3u8").write_text("#EXTM3U", encoding="utf-8")
+    tc.portal.call(seed, "stale-recover")  # type: ignore[attr-defined]
+    tc.portal.call(ctx.transcode.recover)  # type: ignore[attr-defined]
+    assert not stale_dir.exists()
+
+    async def status(session_id: str) -> str | None:
+        async with ctx.sessionmaker() as session:
+            row = await session.get(PlaybackSession, session_id)
+            return row.status if row is not None else None
+
+    assert tc.portal.call(status, "stale-recover") == "stopped"  # type: ignore[attr-defined]
+
+    # Deleting a library stops any live session using its files before cascading the rows.
+    delete_dir = ctx.settings.transcodes_dir / "delete-session"
+    delete_dir.mkdir(parents=True)
+    (delete_dir / "seg_00000.m4s").write_bytes(b"data")
+    tc.portal.call(seed, "delete-session")  # type: ignore[attr-defined]
+    deleted = tc.delete(f"/api/v1/admin/libraries/{library_id}")
+    assert deleted.status_code == 200
+    assert not delete_dir.exists()
+    assert tc.portal.call(status, "delete-session") is None  # type: ignore[attr-defined]

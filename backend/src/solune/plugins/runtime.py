@@ -38,8 +38,25 @@ if TYPE_CHECKING:
 logger = structlog.get_logger("solune.plugins")
 
 _TABLE_REF = re.compile(
-    r"(?i)\b(from|join|into|update|table(?:\s+if\s+(?:not\s+)?exists)?|on|exists)\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?"
+    r"(?i)\b(from|join|into|update|table(?:\s+if\s+(?:not\s+)?exists)?|exists)\s+"
+    r"(?:if\s+(?:not\s+)?exists\s+)?(?:main\s*\.\s*)?[`\"\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\]]?"
 )
+_INDEX_ON = re.compile(
+    r"(?i)\bindex\b[\s\S]*?\bon\s+(?:main\s*\.\s*)?[`\"\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\]]?"
+)
+_SQL_COMMENT_RE = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
+_ALLOWED_SQL_STARTS = {
+    "select",
+    "with",
+    "insert",
+    "replace",
+    "update",
+    "delete",
+    "create",
+    "drop",
+    "alter",
+}
+_CREATE_OBJECTS = {"table", "index", "unique", "temp", "temporary"}
 _SQL_WORDS = {
     "select",
     "values",
@@ -83,8 +100,27 @@ class PluginDB:
         self._sessionmaker = sessionmaker
 
     def _prepare(self, sql: str) -> str:
-        prepared = sql.replace("{p}", self.prefix)
-        for match in _TABLE_REF.finditer(prepared):
+        if not isinstance(sql, str) or not sql.strip():
+            raise PermissionError("SQL statement is empty")
+        prepared = sql.replace("{p}", self.prefix).strip()
+        while prepared.endswith(";"):
+            prepared = prepared[:-1].rstrip()
+        cleaned = _SQL_COMMENT_RE.sub(" ", prepared).strip()
+        if ";" in cleaned:
+            raise PermissionError(f"plugin {self.plugin_id!r} may only execute a single SQL statement")
+        words = re.findall(r"[A-Za-z_]+", cleaned)
+        if not words:
+            raise PermissionError("SQL statement is empty")
+        first = words[0].lower()
+        if first not in _ALLOWED_SQL_STARTS:
+            raise PermissionError(f"plugin {self.plugin_id!r} may not run {first.upper()} statements")
+        if first in {"create", "drop", "alter"} and (
+            len(words) < 2 or words[1].lower() not in _CREATE_OBJECTS
+        ):
+            raise PermissionError(
+                f"plugin {self.plugin_id!r} may only manage tables/indexes in its namespace"
+            )
+        for match in _TABLE_REF.finditer(cleaned):
             name = match.group(2).lower()
             if name in _SQL_WORDS:
                 continue
@@ -92,7 +128,15 @@ class PluginDB:
                 raise PermissionError(
                     f"plugin {self.plugin_id!r} may only touch tables prefixed with {self.prefix!r}"
                 )
-        return prepared
+        for match in _INDEX_ON.finditer(cleaned):
+            name = match.group(1).lower()
+            if name in _SQL_WORDS:
+                continue
+            if not name.startswith(self.prefix):
+                raise PermissionError(
+                    f"plugin {self.plugin_id!r} may only touch tables prefixed with {self.prefix!r}"
+                )
+        return cleaned
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> int:
         prepared = self._prepare(sql)
@@ -132,7 +176,7 @@ class GuardedHttp:
         self._allowed = [str(h).strip().lower() for h in (allowed_hosts or [])]
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
-            follow_redirects=True,
+            follow_redirects=False,
             headers={"User-Agent": "Solune/0.1.0 (+https://github.com/ThzxxArt/Solune)"},
         )
 
@@ -159,8 +203,42 @@ class GuardedHttp:
             )
 
     async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        self._guard(url)
-        return await self._client.request(method, url, **kwargs)
+        follow = bool(kwargs.pop("follow_redirects", True))
+        current_method = method.upper()
+        current_url = str(url)
+        request_kwargs = dict(kwargs)
+        original_host = (urlparse(current_url).hostname or "").lower().rstrip(".")
+        last_response: httpx.Response | None = None
+        for _hop in range(6):
+            self._guard(current_url)
+            last_response = await self._client.request(
+                current_method, current_url, follow_redirects=False, **request_kwargs
+            )
+            if not follow or last_response.status_code not in {301, 302, 303, 307, 308}:
+                return last_response
+            location = last_response.headers.get("location")
+            if not location:
+                return last_response
+            next_url = str(httpx.URL(current_url).join(location))
+            if last_response.status_code == 303 or (
+                last_response.status_code in {301, 302} and current_method not in {"GET", "HEAD"}
+            ):
+                current_method = "GET"
+                for key in ("json", "content", "data", "files"):
+                    request_kwargs.pop(key, None)
+            next_host = (urlparse(next_url).hostname or "").lower().rstrip(".")
+            if next_host != original_host:
+                headers = request_kwargs.get("headers")
+                if isinstance(headers, dict):
+                    request_kwargs["headers"] = {
+                        key: value
+                        for key, value in headers.items()
+                        if key.lower() not in {"authorization", "cookie"}
+                    }
+            with contextlib.suppress(Exception):
+                await last_response.aclose()
+            current_url = next_url
+        raise PermissionError(f"plugin {self.plugin_id!r} exceeded the redirect limit")
 
     async def get(self, url: str, **kwargs: Any) -> httpx.Response:
         return await self.request("GET", url, **kwargs)
@@ -513,15 +591,17 @@ class PluginRuntime:
         state = self._states.get(plugin_id)
         if state is None:
             raise KeyError(plugin_id)
-        was_running = state.status == "running"
-        if was_running:
-            if state.plugin is not None:
+        if state.status == "running" or (state.record.enabled and state.status == "error"):
+            if state.status == "running" and state.plugin is not None:
                 try:
                     await state.plugin.on_disable()
                 except Exception:
                     logger.exception("plugin on_disable failed", plugin=plugin_id)
             self._teardown(state)
-            await self._start_plugin(state)
+            if state.record.enabled and plugin_id in self._discovered:
+                state.plugin = self._discovered[plugin_id].obj
+            if state.record.enabled:
+                await self._start_plugin(state)
         return state
 
     async def update_config(self, plugin_id: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -549,36 +629,102 @@ class PluginRuntime:
         return {**defaults, **stored}
 
     async def reload(self) -> list[PluginState]:
-        """Re-scan plugin sources. Newly found plugins are added disabled and need enabling."""
+        """Re-scan plugin sources: add new plugins, refresh changed manifests and remove deleted drop-ins."""
 
         found = self.discover()
+        removed_ids = [pid for pid in list(self._states) if pid not in found]
+        for pid in removed_ids:
+            state = self._states.pop(pid)
+            if state.status == "running" and state.plugin is not None:
+                try:
+                    await state.plugin.on_disable()
+                except Exception:
+                    logger.exception("plugin on_disable failed", plugin=pid)
+            self._teardown(state)
+            self._discovered.pop(pid, None)
+        restarts: dict[str, Plugin | None] = {}
         async with self.ctx.sessionmaker() as session:
             existing = {rec.id: rec for rec in (await session.execute(select(PluginRecord))).scalars().all()}
-            for pid, discovered in found.items():
-                if pid in self._states:
-                    continue
+            for pid in removed_ids:
                 record = existing.get(pid)
+                if record is not None:
+                    await session.delete(record)
+                config = await session.get(PluginConfig, pid)
+                if config is not None:
+                    await session.delete(config)
+            for pid, discovered in found.items():
+                meta = discovered.manifest["plugin"]
+                version = str(meta.get("version", "0.0.0"))
+                perms = manifest_permissions(discovered.manifest)
+                record = existing.get(pid)
+                state = self._states.get(pid)
                 if record is None:
                     record = PluginRecord(
                         id=pid,
-                        version=str(discovered.manifest["plugin"].get("version", "0.0.0")),
+                        version=version,
                         enabled=False,
                         manifest=discovered.manifest,
-                        permissions=manifest_permissions(discovered.manifest),
+                        permissions=perms,
                         source=discovered.source,
                         path=discovered.path,
                         status="disabled",
                     )
                     session.add(record)
-                self._states[pid] = PluginState(
-                    record=record,
-                    manifest=discovered.manifest,
-                    plugin=discovered.obj,
-                    source=discovered.source,
-                    ui_dir=Path(discovered.path) if discovered.path else None,
-                    status="disabled",
+                    self._states[pid] = PluginState(
+                        record=record,
+                        manifest=discovered.manifest,
+                        plugin=discovered.obj,
+                        source=discovered.source,
+                        ui_dir=Path(discovered.path) if discovered.path else None,
+                        status="disabled",
+                    )
+                    continue
+                changed = (
+                    record.version != version
+                    or record.manifest != discovered.manifest
+                    or record.permissions != perms
+                    or record.source != discovered.source
+                    or record.path != discovered.path
                 )
+                record.version = version
+                record.manifest = discovered.manifest
+                record.permissions = perms
+                record.source = discovered.source
+                record.path = discovered.path
+                if state is None:
+                    self._states[pid] = PluginState(
+                        record=record,
+                        manifest=discovered.manifest,
+                        plugin=discovered.obj,
+                        source=discovered.source,
+                        ui_dir=Path(discovered.path) if discovered.path else None,
+                        status="disabled",
+                    )
+                    continue
+                was_running = state.status == "running"
+                previous_plugin = state.plugin
+                state.manifest = discovered.manifest
+                state.source = discovered.source
+                state.ui_dir = Path(discovered.path) if discovered.path else None
+                if discovered.error:
+                    state.error = discovered.error
+                if was_running and (changed or discovered.source == "data-dir"):
+                    restarts[pid] = previous_plugin
+                    state.plugin = discovered.obj
+                elif not was_running:
+                    state.plugin = discovered.obj
             await session.commit()
+        for pid, previous_plugin in restarts.items():
+            state = self._states.get(pid)
+            if state is None:
+                continue
+            if previous_plugin is not None:
+                try:
+                    await previous_plugin.on_disable()
+                except Exception:
+                    logger.exception("plugin on_disable failed", plugin=pid)
+            self._teardown(state)
+            await self._start_plugin(state)
         return list(self._states.values())
 
     # -- introspection ------------------------------------------------------------

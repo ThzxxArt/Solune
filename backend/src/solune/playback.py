@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from fastapi import Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from sqlalchemy import select
 from uuid_utils import uuid7
 
 from .models import MediaFile, PlaybackSession, utcnow
@@ -444,6 +445,31 @@ class TranscodeManager:
         self._session_meta: dict[str, dict[str, Any]] = {}
         self._watchers: dict[str, asyncio.Task[None]] = {}
 
+    async def recover(self) -> None:
+        """Stop leftover sessions from a previous process and clear their scratch directories."""
+
+        async with self.ctx.sessionmaker() as session:
+            rows = (
+                (await session.execute(select(PlaybackSession).where(PlaybackSession.status == "active")))
+                .scalars()
+                .all()
+            )
+            changed = False
+            for row in rows:
+                row.status = "stopped"
+                row.stopped_at = utcnow()
+                changed = True
+            if changed:
+                await session.commit()
+        root = self.settings.transcodes_dir.resolve()
+        if root.is_dir():
+            for child in list(root.iterdir()):
+                if child.is_dir():
+                    await asyncio.to_thread(shutil.rmtree, child, True)
+                else:
+                    with contextlib.suppress(OSError):
+                        child.unlink()
+
     def start(self) -> None:
         if self._semaphore is None:
             self._semaphore = asyncio.Semaphore(self._max_concurrent())
@@ -736,13 +762,19 @@ class TranscodeManager:
         if self.settings.transcodes_dir.resolve() in hls_dir.parents:
             await asyncio.to_thread(shutil.rmtree, hls_dir, True)
         if mark_db:
+            owner_user_id: str | None = None
             async with self.ctx.sessionmaker() as session_db:
                 row = await session_db.get(PlaybackSession, session_id)
-                if row is not None and row.status != "stopped":
-                    row.status = "stopped"
-                    row.stopped_at = utcnow()
-                    await session_db.commit()
-            self.ctx.events.publish("playback.stopped", {"sessionId": session_id})
+                if row is not None:
+                    owner_user_id = row.user_id
+                    if row.status != "stopped":
+                        row.status = "stopped"
+                        row.stopped_at = utcnow()
+                        await session_db.commit()
+            payload: dict[str, Any] = {"sessionId": session_id}
+            if owner_user_id:
+                payload["userId"] = owner_user_id
+            self.ctx.events.publish("playback.stopped", payload)
 
     @staticmethod
     def _tail_log(log_path: Path, limit: int = 400) -> str:

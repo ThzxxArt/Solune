@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -58,6 +59,8 @@ class AppContext:
     cast: CastService = None  # type: ignore[assignment]
     marketplace: MarketplaceService = None  # type: ignore[assignment]
     intro: IntroDetectionService = None  # type: ignore[assignment]
+    setup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    login_failures: dict[str, list[float]] = field(default_factory=dict)
 
     @classmethod
     def create(cls, settings: Settings) -> AppContext:

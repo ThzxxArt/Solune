@@ -81,6 +81,11 @@ async def party_socket(websocket: WebSocket, room_id: str) -> None:
     try:
         while True:
             raw = await websocket.receive_text()
+            if len(raw) > 32768:
+                await party.send_to(
+                    websocket, {"type": "error", "code": "message_too_large", "message": "消息过长"}
+                )
+                continue
             try:
                 message = json.loads(raw)
             except ValueError:

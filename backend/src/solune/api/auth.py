@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -29,6 +30,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 COOKIE_NAME = "solune_refresh"
+LOGIN_MAX_FAILURES = 5
+LOGIN_WINDOW_SECONDS = 300.0
+_DUMMY_HASH = hash_password("solune-invalid-login-password-placeholder")
 
 
 class SetupRequest(BaseModel):
@@ -114,44 +118,83 @@ async def auth_status(ctx: CtxDep, db: DbDep) -> dict[str, Any]:
 async def initial_setup(
     body: SetupRequest, request: Request, response: Response, ctx: CtxDep, db: DbDep
 ) -> dict[str, Any]:
-    user_count = int((await db.execute(select(func.count()).select_from(User))).scalar_one())
-    if user_count > 0:
-        raise api_error(409, "already_initialized", "系统已初始化，请直接登录")
-    username = body.username.strip()
-    if not _USERNAME_RE.match(username):
-        raise api_error(422, "invalid_username", "用户名需为 3–32 位字母、数字、下划线、点或短横线")
-    user = User(
-        username=username,
-        display_name=(body.displayName or username).strip()[:64] or username,
-        password_hash=hash_password(body.password),
-        role="admin",
-        preferences={},
-    )
-    db.add(user)
-    await db.flush()
-    db.add(
-        AuditLog(
-            actor_id=user.id,
-            action="auth.setup",
-            target=user.username,
-            ip=request.client.host if request.client else None,
+    async with ctx.setup_lock:
+        user_count = int((await db.execute(select(func.count()).select_from(User))).scalar_one())
+        if user_count > 0:
+            raise api_error(409, "already_initialized", "系统已初始化，请直接登录")
+        username = body.username.strip()
+        if not _USERNAME_RE.match(username):
+            raise api_error(422, "invalid_username", "用户名需为 3–32 位字母、数字、下划线、点或短横线")
+        user = User(
+            username=username,
+            display_name=(body.displayName or username).strip()[:64] or username,
+            password_hash=hash_password(body.password),
+            role="admin",
+            preferences={},
         )
-    )
-    await db.commit()
-    await db.refresh(user)
-    return await _issue_tokens(ctx, db, user, request, response, "setup")
+        db.add(user)
+        await db.flush()
+        db.add(
+            AuditLog(
+                actor_id=user.id,
+                action="auth.setup",
+                target=user.username,
+                ip=request.client.host if request.client else None,
+            )
+        )
+        await db.commit()
+        await db.refresh(user)
+        return await _issue_tokens(ctx, db, user, request, response, "setup")
+
+
+def _login_throttle_key(request: Request, username: str) -> str:
+    # Use the socket peer (not spoofable X-Forwarded-For) so a client cannot rotate headers to bypass throttling.
+    host = request.client.host if request.client else "-"
+    return f"{host}:{username.strip().lower()}"
+
+
+def _check_login_throttle(ctx: AppContext, key: str, now: float) -> None:
+    if len(ctx.login_failures) > 256:
+        for other in list(ctx.login_failures):
+            if other == key:
+                continue
+            fresh = [stamp for stamp in ctx.login_failures[other] if now - stamp < LOGIN_WINDOW_SECONDS]
+            if fresh:
+                ctx.login_failures[other] = fresh
+            else:
+                ctx.login_failures.pop(other, None)
+    recent = [stamp for stamp in ctx.login_failures.get(key, []) if now - stamp < LOGIN_WINDOW_SECONDS]
+    if recent:
+        ctx.login_failures[key] = recent
+    else:
+        ctx.login_failures.pop(key, None)
+    if len(recent) >= LOGIN_MAX_FAILURES:
+        raise api_error(429, "too_many_attempts", "登录尝试过于频繁，请稍后再试")
 
 
 @router.post("/login")
 async def login(
     body: LoginRequest, request: Request, response: Response, ctx: CtxDep, db: DbDep
 ) -> dict[str, Any]:
+    key = _login_throttle_key(request, body.username)
+    now = time.monotonic()
+    _check_login_throttle(ctx, key, now)
     user = (
         (await db.execute(select(User).where(func.lower(User.username) == body.username.strip().lower())))
         .scalars()
         .first()
     )
-    if user is None or not verify_password(user.password_hash, body.password):
+    if user is None:
+        # Equalize timing with an Argon2 verification so username probing is harder.
+        verify_password(_DUMMY_HASH, body.password)
+        valid = False
+    else:
+        valid = verify_password(user.password_hash, body.password)
+    if not valid:
+        attempts = ctx.login_failures.setdefault(key, [])
+        attempts.append(now)
+        if len(attempts) > LOGIN_MAX_FAILURES:
+            del attempts[:-LOGIN_MAX_FAILURES]
         db.add(
             AuditLog(
                 action="auth.login_failed",
@@ -163,6 +206,7 @@ async def login(
         raise api_error(401, "invalid_credentials", "用户名或密码不正确")
     if user.disabled:
         raise api_error(403, "account_disabled", "该账号已被禁用")
+    ctx.login_failures.pop(key, None)
     user.last_login_at = utcnow()
     db.add(
         AuditLog(

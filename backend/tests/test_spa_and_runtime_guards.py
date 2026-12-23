@@ -42,6 +42,8 @@ def test_spa_mounting_static_assets_health_and_security_headers(tmp_path: Path):
         health = tc.get("/healthz")
         assert health.status_code == 200 and health.json() == {"status": "ok", "version": "0.1.0"}
         assert health.headers["x-content-type-options"] == "nosniff"
+        assert health.headers["x-frame-options"] == "SAMEORIGIN"
+        assert "camera=()" in health.headers["permissions-policy"]
         assert health.headers["referrer-policy"] == "strict-origin-when-cross-origin"
         assert health.headers["x-request-id"]
         assert (
@@ -153,6 +155,9 @@ async def test_plugin_db_namespace_isolation_and_queries(bare_ctx):
         {"id": 1},
         {"id": 2},
     ]
+    # JOIN ... ON aliases are allowed as long as both tables are in the plugin namespace.
+    assert await db.fetch_all("SELECT n.title FROM {p}notes n JOIN {p}tags t ON t.name = n.title") == []
+    assert db._prepare("CREATE INDEX idx_notes_title ON {p}notes (title)")
 
     # cross-namespace table access is denied in every statement shape
     for sql in (
@@ -163,6 +168,13 @@ async def test_plugin_db_namespace_isolation_and_queries(bare_ctx):
         "DELETE FROM \"libraries\" WHERE id = 'x'",
         "CREATE TABLE IF NOT EXISTS other_table (id INTEGER)",
         "SELECT * FROM sqlite_master",
+        "SELECT * FROM [users]",
+        "SELECT * FROM `users`",
+        "SELECT * FROM /**/ users",
+        "SELECT 1 FROM {p}notes; DELETE FROM users",
+        "PRAGMA table_info(users)",
+        "ATTACH DATABASE ':memory:' AS evil",
+        "CREATE TRIGGER evil AFTER INSERT ON {p}notes BEGIN DELETE FROM users; END",
     ):
         with pytest.raises(PermissionError):
             await db.fetch_all(sql)
@@ -219,6 +231,25 @@ def test_guarded_http_allowlist_and_requests():
         await none.aclose()
 
     asyncio.run(run())
+
+    async def redirects() -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/start":
+                return httpx.Response(307, headers={"location": "https://evil.example/x"})
+            if request.url.path == "/loop":
+                return httpx.Response(302, headers={"location": "/loop"})
+            return httpx.Response(200, json={"path": request.url.path})
+
+        guarded = GuardedHttp("demo.plugin", ["allowed.example"])
+        await guarded.aclose()
+        guarded._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with pytest.raises(PermissionError):
+            await guarded.get("https://allowed.example/start")
+        with pytest.raises(PermissionError):
+            await guarded.get("https://allowed.example/loop")
+        await guarded.aclose()
+
+    asyncio.run(redirects())
 
 
 @pytest.mark.asyncio

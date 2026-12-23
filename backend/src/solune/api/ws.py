@@ -22,7 +22,7 @@ async def ws_events(websocket: WebSocket) -> None:
     if not user_id:
         await websocket.close(code=4401)
         return
-    await ctx.ws.connect(websocket)
+    await ctx.ws.connect(websocket, user_id)
     try:
         while True:
             message = await websocket.receive_text()

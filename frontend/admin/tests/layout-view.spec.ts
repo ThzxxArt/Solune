@@ -148,6 +148,20 @@ describe('LayoutView.vue', () => {
     expect(mockApi).toHaveBeenCalledTimes(3)
   })
 
+  it('clears the badge refresh timer on unmount', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' }
+    mockApi.mockResolvedValue({ stats: { reviewPending: 0 }, jobs: [] })
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+    mountedWrappers.splice(mountedWrappers.indexOf(wrapper), 1)
+    await vi.advanceTimersByTimeAsync(30000)
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(1)
+  })
+
   it('logs out from the popconfirm and navigates to login', async () => {
     const auth = useAuthStore()
     auth.user = { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' }

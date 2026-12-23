@@ -186,6 +186,8 @@ describe('CollectionsView', () => {
     await flushPromises()
     const badges = wrapper.findAll('.collection-card__badge')
     expect(badges.map((b) => b.text())).toEqual(['协作', '已分享'])
+    expect(wrapper.findAll('.collection-card')[0].find('.collection-card__delete').exists()).toBe(false)
+    expect(wrapper.findAll('.collection-card')[1].find('.collection-card__delete').exists()).toBe(true)
     expect(wrapper.findAll('.collection-card')[2].find('.collection-card__badge').exists()).toBe(false)
   })
 

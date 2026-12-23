@@ -6,18 +6,20 @@ import asyncio
 import contextlib
 import hmac
 import re
+import secrets
 from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
+from sqlalchemy import or_, select
 
 from ..access import item_accessible
 from ..images import VALID_SIZES
-from ..models import MediaFile, MediaItem, MediaStream, PlaybackSession
+from ..models import Library, MediaFile, MediaItem, MediaStream, PlaybackSession
 from ..playback import file_stream_response
 from ..storage import safe_join
 from ..subtitles import subtitle_to_ass_file, subtitle_to_vtt_file
-from .deps import CtxDep, CurrentUser, DbDep, api_error
+from .deps import CtxDep, CurrentUser, DbDep, OptionalUser, api_error
 
 router = APIRouter(prefix="/media", tags=["media"])
 
@@ -27,9 +29,30 @@ _IMMUTABLE = {"Cache-Control": "private, max-age=31536000, immutable"}
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
+async def _public_image_key(db: DbDep, key: str) -> bool:
+    """Whether a scraped image belongs to a publicly shareable item (public library, rating ≤ 6)."""
+
+    row = (
+        await db.execute(
+            select(MediaItem.id)
+            .outerjoin(Library, Library.id == MediaItem.library_id)
+            .where(
+                MediaItem.deleted_at.is_(None),
+                MediaItem.age_rating <= 6,
+                or_(MediaItem.library_id.is_(None), Library.visibility == "public"),
+                or_(MediaItem.poster == key, MediaItem.backdrop == key, MediaItem.logo == key),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return row is not None
+
+
 @router.get("/images/{key}")
-async def get_image(key: str, user: CurrentUser, ctx: CtxDep, size: str = "md") -> Response:
+async def get_image(key: str, user: OptionalUser, ctx: CtxDep, db: DbDep, size: str = "md") -> Response:
     if not _IMAGE_KEY_RE.fullmatch(key) or size not in VALID_SIZES:
+        raise api_error(404, "image_not_found", "图片不存在")
+    if user is None and not await _public_image_key(db, key):
         raise api_error(404, "image_not_found", "图片不存在")
     path = await asyncio.to_thread(ctx.images.ensure_variant, key, size)
     if path is None or not path.is_file():
@@ -39,7 +62,7 @@ async def get_image(key: str, user: CurrentUser, ctx: CtxDep, size: str = "md") 
 
 @router.get("/photos/{file_id}")
 async def get_photo(
-    file_id: str, request: Request, user: CurrentUser, ctx: CtxDep, db: DbDep, size: str = "md"
+    file_id: str, request: Request, user: OptionalUser, ctx: CtxDep, db: DbDep, size: str = "md"
 ) -> Response:
     if size not in VALID_SIZES:
         raise api_error(404, "image_not_found", "图片不存在")
@@ -47,7 +70,11 @@ async def get_photo(
     if file is None:
         raise api_error(404, "image_not_found", "图片不存在")
     item = await db.get(MediaItem, file.item_id)
-    if item is None or not (item.kind or "").endswith(".image") or not await item_accessible(db, item, user):
+    if (
+        item is None
+        or not (item.kind or "").endswith(".image")
+        or not await item_accessible(db, item, user, public_only=user is None)
+    ):
         raise api_error(404, "image_not_found", "图片不存在")
     source = await ctx.storages.path_for(db, file)
     if not source.is_file():
@@ -156,7 +183,14 @@ async def _extract_embedded_subtitle(
         return None
     text = out.decode("utf-8", errors="replace")
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(text, encoding="utf-8")
+    tmp = cache_path.with_name(f"{cache_path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(cache_path)
+    finally:
+        with contextlib.suppress(OSError):
+            if tmp.exists():
+                tmp.unlink()
     return text
 
 
@@ -175,9 +209,14 @@ async def get_subtitle(
         raise api_error(404, "not_found", "字幕不存在")
     want_ass = format.lower() in {"ass", "ssa", "raw"}
     if stream.is_external and stream.path:
-        path = Path(stream.path)
-        if not path.is_file():
-            path = Path(file.root_path).expanduser() / stream.path
+        raw_path = Path(stream.path)
+        if raw_path.is_absolute():
+            path = raw_path
+        else:
+            try:
+                path = safe_join(Path(file.root_path).expanduser(), stream.path)
+            except ValueError:
+                raise api_error(404, "subtitle_missing", "外挂字幕文件不存在") from None
         if not path.is_file():
             raise api_error(404, "subtitle_missing", "外挂字幕文件不存在")
         if want_ass:

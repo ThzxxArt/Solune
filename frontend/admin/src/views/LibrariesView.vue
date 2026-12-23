@@ -33,7 +33,7 @@ const saving = ref(false)
 const form = reactive<{
   name: string
   kind: string
-  paths: { rootPath: string; storageId?: string }[]
+  paths: { rootPath: string; storageId?: string; exclude?: string[] }[]
   visibility: string
   allowedUserIds: string[]
 }>({
@@ -123,7 +123,11 @@ function openEdit(lib: LibraryItem) {
   form.kind = lib.kind
   form.visibility = lib.visibility || 'public'
   form.allowedUserIds = [...(lib.allowedUserIds || [])]
-  form.paths = (lib.paths || []).map((p) => ({ rootPath: p.rootPath, storageId: p.storageId || 'local' }))
+  form.paths = (lib.paths || []).map((p) => ({
+    rootPath: p.rootPath,
+    storageId: p.storageId || 'local',
+    exclude: [...(p.exclude || [])],
+  }))
   if (!form.paths.length) form.paths = [{ rootPath: '', storageId: 'local' }]
   if (form.visibility === 'restricted') void loadUsers()
   modalOpen.value = true
@@ -139,10 +143,14 @@ function removePath(index: number) {
 async function save() {
   const name = form.name.trim()
   const paths = form.paths
-    .map((p) => ({
-      rootPath: p.rootPath.trim(),
-      ...(p.storageId && p.storageId !== 'local' ? { storageId: p.storageId } : {}),
-    }))
+    .map((p) => {
+      const entry: { rootPath: string; storageId?: string; exclude?: string[] } = {
+        rootPath: p.rootPath.trim(),
+      }
+      if (p.storageId && p.storageId !== 'local') entry.storageId = p.storageId
+      if (p.exclude && p.exclude.length) entry.exclude = [...p.exclude]
+      return entry
+    })
     .filter((p) => p.rootPath)
   if (!name) {
     message.warning(t('请填写媒体库名称'))

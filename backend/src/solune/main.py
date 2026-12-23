@@ -232,10 +232,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await ensure_fts(ctx.engine)
         await ensure_default_storage(ctx)
         ctx.events.start()
-        await ctx.jobs.start()
         ctx.hardware = await detect_hardware(settings)
         ctx.transcode.start()
+        await ctx.transcode.recover()
+        # Start plugins before the job workers so recovered scan jobs see a fully populated registry.
         await ctx.runtime.start_all(app)
+        await ctx.jobs.start()
         _mount_frontends(app, web_dist, admin_dist, settings.base_path)
         logger.info(
             "solune ready",
@@ -246,9 +248,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
-            await ctx.runtime.stop_all()
-            await ctx.transcode.stop()
             await ctx.jobs.stop()
+            await ctx.transcode.stop()
+            await ctx.runtime.stop_all()
             await ctx.events.stop()
             await ctx.engine.dispose()
 
@@ -282,6 +284,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response = await call_next(request)
         response.headers["X-Request-Id"] = request_id
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         path = request.url.path
         if path.startswith("/api/") and not path.startswith("/api/v1/media/"):

@@ -75,6 +75,14 @@ describe('router', () => {
     expect(router.currentRoute.value.name).toBe('login')
   })
 
+  it('redirects non-admin users away from admin-only routes to login', async () => {
+    auth.user = { id: 'u2', role: 'user' }
+    auth.isAdmin = false
+    await router.push('/system')
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(router.currentRoute.value.name).toBe('login')
+  })
+
   it('allows authenticated users to visit protected routes', async () => {
     auth.user = { id: 'u1', role: 'admin' }
     auth.isAdmin = true

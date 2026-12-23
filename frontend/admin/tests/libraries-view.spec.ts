@@ -447,4 +447,29 @@ describe('LibrariesView.vue', () => {
       allowedUserIds: ['u7', 'u8'],
     })
   })
+
+  it('preserves existing path exclude patterns when editing a library', async () => {
+    let patchBody: any
+    const withExclude = {
+      ...libraries[0],
+      paths: [{ id: 'p1', rootPath: '/media/movies', exclude: ['*.tmp', '.cache'] }],
+    }
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path === '/admin/libraries' && (!options.method || options.method === 'GET')) {
+        return { items: [withExclude], kinds }
+      }
+      if (options.method === 'PATCH') {
+        patchBody = options.body
+        return { library: withExclude }
+      }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await buttonWithText(wrapper.findAll('.lib-card')[0], '编辑').trigger('click')
+    await buttonWithText(wrapper, '保存修改').trigger('click')
+    await flushPromises()
+    expect(patchBody.paths).toEqual([{ rootPath: '/media/movies', exclude: ['*.tmp', '.cache'] }])
+  })
 })

@@ -272,11 +272,12 @@ describe('PluginsView.vue', () => {
 
   it('restarts plugins with success and error handling', async () => {
     let failRestart = false
+    let restartItem: any = {}
     mockApi.mockImplementation(async (path: string, options: any = {}) => {
       if (path === '/admin/plugins') return { items: plugins, extensions, kernelApi: '2.0' }
       if (path.endsWith('/restart') && options.method === 'POST') {
         if (failRestart) throw new Error('重启失败')
-        return {}
+        return { item: restartItem }
       }
       return {}
     })
@@ -287,6 +288,11 @@ describe('PluginsView.vue', () => {
     await flushPromises()
     expect(mockApi).toHaveBeenCalledWith('/admin/plugins/core.kind/restart', { method: 'POST' })
     expect(message.success).toHaveBeenCalledWith('已重启「媒体类型」')
+
+    restartItem = { status: 'error', error: '端口被占用' }
+    await buttonWithText(cardByName(wrapper, '媒体类型'), '重启').trigger('click')
+    await flushPromises()
+    expect(message.error).toHaveBeenCalledWith('插件重启失败：端口被占用')
 
     failRestart = true
     await buttonWithText(cardByName(wrapper, '媒体类型'), '重启').trigger('click')
