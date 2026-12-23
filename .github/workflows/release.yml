@@ -472,9 +472,11 @@ jobs:
           retention-days: 14
 
   ios-dist:
-    name: Mobile · iOS signed IPA
+    name: Mobile · iOS build / signed IPA when available
     runs-on: macos-15-intel
     needs: meta
+    outputs:
+      has_ipa: ${{ steps.detect.outputs.has_ipa }}
     env:
       IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
       IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
@@ -495,24 +497,33 @@ jobs:
       - name: Install CocoaPods dependencies
         working-directory: mobile/capacitor/ios/App
         run: pod install
-      - name: Build iOS simulator target (dry run)
-        if: needs.meta.outputs.is_release != 'true'
+      - name: Detect iOS signing availability
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          present=0
+          for name in IOS_CERTIFICATE_BASE64 IOS_CERTIFICATE_PASSWORD IOS_PROVISIONING_PROFILE_BASE64 IOS_TEAM_ID; do
+            if [ -n "${!name:-}" ]; then present=$((present+1)); fi
+          done
+          if [ "$present" -eq 4 ]; then
+            echo "has_ipa=true" >> "$GITHUB_OUTPUT"
+          elif [ "$present" -gt 0 ]; then
+            echo "::error::Incomplete iOS signing secrets: $present/4 configured (need IOS_CERTIFICATE_BASE64, IOS_CERTIFICATE_PASSWORD, IOS_PROVISIONING_PROFILE_BASE64, IOS_TEAM_ID)"
+            exit 1
+          else
+            echo "has_ipa=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Apple signing credentials configured; skipping signed IPA export and using simulator build validation instead."
+          fi
+      - name: Build iOS simulator target (no signed IPA)
+        if: steps.detect.outputs.has_ipa != 'true'
         working-directory: mobile/capacitor
         run: |
           xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO build
-      - name: Verify iOS signing secrets
-        if: needs.meta.outputs.is_release == 'true'
-        run: |
-          for name in IOS_CERTIFICATE_BASE64 IOS_CERTIFICATE_PASSWORD IOS_PROVISIONING_PROFILE_BASE64 IOS_TEAM_ID; do
-            if [ -z "${!name:-}" ]; then
-              echo "::error::$name secret is required for a signed iOS IPA build"
-              exit 1
-            fi
-          done
       - name: Import iOS signing assets
-        if: needs.meta.outputs.is_release == 'true'
+        if: steps.detect.outputs.has_ipa == 'true'
         run: |
           set -euo pipefail
           keychain="$RUNNER_TEMP/solune-build.keychain-db"
@@ -534,7 +545,7 @@ jobs:
           echo "IOS_PROFILE_UUID=$profile_uuid" >> "$GITHUB_ENV"
           echo "IOS_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
       - name: Archive and export signed IPA
-        if: needs.meta.outputs.is_release == 'true'
+        if: steps.detect.outputs.has_ipa == 'true'
         working-directory: mobile/capacitor
         run: |
           set -euo pipefail
@@ -578,7 +589,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/dist/ios"
           cp "$export_dir"/*.ipa "$GITHUB_WORKSPACE/dist/ios/Solune-${{ needs.meta.outputs.version }}-ios.ipa"
       - name: Upload iOS IPA
-        if: needs.meta.outputs.is_release == 'true'
+        if: steps.detect.outputs.has_ipa == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ios-ipa
@@ -647,17 +658,19 @@ jobs:
           name: android-release
           path: dist/android-release
       - name: Download iOS IPA
+        if: needs.ios-dist.outputs.has_ipa == 'true'
         uses: actions/download-artifact@v4
         with:
           name: ios-ipa
           path: dist/ios-ipa
       - name: Assemble assets and generate checksums
+        env:
+          REQUIRE_IOS: ${{ needs.ios-dist.outputs.has_ipa }}
         run: |
-          python3 scripts/assemble_release_assets.py \
-            --input dist \
-            --output release \
-            --version "${{ needs.meta.outputs.version }}" \
-            --require-ios
+          set -euo pipefail
+          args=(--input dist --output release --version "${{ needs.meta.outputs.version }}")
+          if [ "$REQUIRE_IOS" = "true" ]; then args+=(--require-ios); fi
+          python3 scripts/assemble_release_assets.py "${args[@]}"
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

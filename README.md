@@ -311,7 +311,8 @@ uv run python scripts/seed_demo.py --out demo-media
 GitHub Releases 提供桌面与移动安装包（正式版由 `release.yml` 构建）：
 
 - **桌面端（Tauri 2）**：Linux `.deb` / `.rpm` / `.AppImage`、Windows NSIS `.exe` / MSI `.msi`、macOS Universal `.dmg`
-- **移动端（Capacitor 6）**：Android 签名 APK / AAB、iOS 签名 IPA（需配置对应签名凭据）
+- **移动端（Capacitor 6）**：Android 签名 APK / AAB；iOS 仅配置 Apple 签名凭据时提供签名 IPA（无 Apple 账号时跳过 IPA，保留 CI 模拟器编译验证）
+- **桌面端签名**：配置 Apple / Windows 证书时自动签名与公证；未配置时 Windows / macOS 安装包为未签名构建（SmartScreen / Gatekeeper 会提示）
 - 原生壳是自托管服务端的 WebView 客户端，首次启动填写自己的服务器地址（支持 HTTPS 与局域网 HTTP）
 
 版本发布流程与所需 GitHub Secrets 见 [`docs/发布指南.md`](docs/发布指南.md)。企业内网或自建分发可执行 `scripts/verify_release.py --tag v0.1.0` 与 `.github/workflows/release.yml` 进行 dry-run。
@@ -593,7 +594,7 @@ cd e2e && npm run test:update
 - [ ] **实体遥控器硬件验证**：标准键盘 / HID 遥控器键值映射已实现并通过单测、E2E 与 `lib/tv` 测试，但尚未在实体电视 / 红外 / 蓝牙遥控器硬件上实测；品牌专有配对由操作系统或电视盒子完成
 - [ ] **真实环境复测**：PostgreSQL 端到端、VAAPI / QSV / NVENC 硬件编码实测、bubblewrap 在目标 Linux 主机的命名空间边界在当前开发环境缺少真实服务或硬件，已通过方言/参数/命令构造单测、CI runner bwrap 路径与自动回退覆盖，部署前建议在目标环境复测
 - [ ] 官方云盘 / SMB / TMDB / 豆瓣 / 在线字幕 / AI 等依赖第三方接口与部署者凭据的真实互联网服务：已通过本地假 HTTP 服务的真实插件运行时链路 + 协议级单测覆盖，部署前请用自有凭据复测；DLNA 投屏仅通过协议解析 / SOAP 构造单测与播放器面板 E2E 覆盖，未连接真实局域网设备
-- [ ] **原生安装包与真机验证**：发布工作流已配置 PyPI / GHCR / Linux `.deb/.rpm/.AppImage` / Windows NSIS+MSI / macOS Universal DMG / Android 签名 APK+AAB / iOS 签名 IPA 与校验和；本地已验证 Linux `.deb`/`.rpm`、Android debug 与临时 keystore 签名 release APK/AAB，CI 验证 iOS 模拟器编译。正式发布前仍需在 GitHub 配置 PyPI 发布凭据、Android keystore 与 Apple 签名凭据（见 `docs/发布指南.md`）；Windows / macOS 签名安装包与 iOS IPA 需在对应平台签名环境实测；Android / iOS 真机上的局域网连接、系统返回键、锁屏媒体键、后台音频与托盘行为仍需在实体设备上复测
+- [ ] **原生安装包与真机验证**：发布工作流已配置 PyPI / GHCR / Linux `.deb/.rpm/.AppImage` / Windows NSIS+MSI / macOS Universal DMG / Android 签名 APK+AAB 与 `SHA256SUMS.txt`，Android 正式 keystore 与 `PYPI_API_TOKEN` 已配置；当前没有 Apple 账号与 Windows 代码签名证书，因此 v0.1.0 不产出 iOS 签名 IPA（仅保留 iOS 模拟器编译），Windows / macOS 桌面安装包为未签名构建；配置对应签名凭据后发布流程会自动启用签名 IPA 与桌面签名。Android / iOS 真机上的局域网连接、系统返回键、锁屏媒体键、后台音频与托盘行为仍需在实体设备上复测
 
 > 路线图会根据反馈调整；欢迎在 Issues / Discussions 里投票与提需求。
 
