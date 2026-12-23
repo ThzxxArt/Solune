@@ -79,6 +79,11 @@ export async function seed(baseURL = process.env.E2E_BASE_URL || `http://127.0.0
     token,
     body: { config: { enabled: false } },
   })
+  // Seeded accounts should not see the first-login onboarding tour during unrelated assertions.
+  await call('PATCH', '/auth/me', {
+    token,
+    body: { preferences: { onboardingDone: true } },
+  })
 
   const existing = await call('GET', '/admin/libraries', { token })
   if (existing.items.length > 0) {
@@ -267,8 +272,16 @@ export async function seed(baseURL = process.env.E2E_BASE_URL || `http://127.0.0
 
   async function ensureGuestUser() {
     const users = await call('GET', '/admin/users', { token })
-    if (users.items.some((user) => user.username === GUEST.username)) return
-    await call('POST', '/admin/users', { token, body: GUEST })
+    if (!users.items.some((user) => user.username === GUEST.username)) {
+      await call('POST', '/admin/users', { token, body: GUEST })
+    }
+    const guestLogin = await call('POST', '/auth/login', {
+      body: { username: GUEST.username, password: GUEST.password, deviceName: 'seed' },
+    })
+    await call('PATCH', '/auth/me', {
+      token: guestLogin.accessToken,
+      body: { preferences: { onboardingDone: true } },
+    })
   }
 
   return { seeded: true }

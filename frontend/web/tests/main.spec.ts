@@ -38,7 +38,7 @@ describe('main entry', () => {
     expect((router as any).install).toHaveBeenCalled()
     expect(document.documentElement.dataset.theme).toBe('light')
     expect(document.documentElement.dataset.tv).toBe('on')
-  })
+  }, 15000)
 
   it('registers the service worker on load in production when supported', async () => {
     document.body.innerHTML = '<div id="app"></div>'

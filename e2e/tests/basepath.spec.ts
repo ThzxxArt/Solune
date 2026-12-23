@@ -139,6 +139,26 @@ test.describe('子路径部署（SOLUNE_BASE_PATH=/solune）', () => {
     await expect(page.locator('.admin-shell')).toBeVisible()
     await expect(page.locator('.page-head h1')).toHaveText('存储')
     await expect(page.locator('.storage-card').filter({ hasText: '本地存储' })).toHaveCount(1)
+    // Links from the admin SPA back to the user app must keep the sub-path prefix.
+    const sideUserLink = await page.locator('.admin-side__link').getAttribute('href')
+    expect(sideUserLink).toBe('/solune/')
+    const topUserLink = await page.locator('.admin-top__link').getAttribute('href')
+    expect(topUserLink).toBe('/solune/')
+    // Admin login page is reachable in a fresh browser context and its back link is prefixed.
+    const freshContext = await page.context().browser()!.newContext({
+      baseURL: BASE_ROOT,
+      viewport: { width: 1200, height: 800 },
+    })
+    const freshPage = await freshContext.newPage()
+    await freshPage.goto('/solune/admin/login')
+    await expect(freshPage.locator('.login-foot a')).toHaveAttribute('href', '/solune/')
+    await freshContext.close()
+
+    // Admin content table links to the user-side item page must keep the prefix.
+    await page.goto('/solune/admin/items')
+    const itemRow = page.locator('.n-data-table-tr').filter({ has: page.locator('a') }).first()
+    await expect(itemRow).toBeVisible()
+    await expect(itemRow.locator('a')).toHaveAttribute('href', /^\/solune\/item\//)
 
     expect(badResponses).toEqual([])
     const wrongOrigin = requests.filter((url) => {

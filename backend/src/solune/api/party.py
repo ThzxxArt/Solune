@@ -30,9 +30,12 @@ async def create_party(body: PartyCreate, ctx: CtxDep, db: DbDep, user: CurrentU
 
 
 @router.get("/party/{room_id}")
-async def get_party(room_id: str, ctx: CtxDep, user: CurrentUser) -> dict[str, Any]:
+async def get_party(room_id: str, ctx: CtxDep, db: DbDep, user: CurrentUser) -> dict[str, Any]:
     room = ctx.party.get(room_id)
     if room is None:
+        raise api_error(404, "room_not_found", "放映厅不存在或已结束")
+    item = await db.get(MediaItem, room.item_id)
+    if item is None or not await item_accessible(db, item, user):
         raise api_error(404, "room_not_found", "放映厅不存在或已结束")
     return {"room": ctx.party.snapshot(room)}
 
@@ -51,8 +54,18 @@ async def party_socket(websocket: WebSocket, room_id: str) -> None:
         return
     async with ctx.sessionmaker() as session:
         user = await session.get(User, user_id)
+        item = await session.get(MediaItem, room.item_id)
+        allowed = (
+            user is not None
+            and not user.disabled
+            and item is not None
+            and await item_accessible(session, item, user)
+        )
     if user is None or user.disabled:
         await websocket.close(code=4401)
+        return
+    if not allowed:
+        await websocket.close(code=4403)
         return
     display_name = user.display_name or user.username
 

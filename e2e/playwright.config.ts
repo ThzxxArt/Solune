@@ -1,8 +1,14 @@
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from '@playwright/test'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
+// Chromium cancels downloads when the download folder lives on some mounts (e.g. WSL /mnt/d),
+// so always stage browser downloads in the OS temp directory.
+const downloadsDir = process.env.E2E_DOWNLOADS_DIR || path.join(os.tmpdir(), 'solune-e2e-downloads')
+fs.mkdirSync(downloadsDir, { recursive: true })
 const port = process.env.E2E_PORT || '8123'
 const baseURL = process.env.E2E_BASE_URL || `http://127.0.0.1:${port}`
 const docsMode = process.env.E2E_DOCS === '1'
@@ -73,6 +79,7 @@ export default defineConfig({
     video: 'off',
     launchOptions: {
       args: ['--autoplay-policy=no-user-gesture-required', '--disable-dev-shm-usage', '--no-sandbox'],
+      downloadsPath: downloadsDir,
     },
   },
   webServer: docsMode ? sharedWebServer : [sharedWebServer, basePathWebServer],

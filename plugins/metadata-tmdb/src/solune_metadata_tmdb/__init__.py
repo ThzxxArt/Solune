@@ -96,6 +96,14 @@ class TmdbProvider:
         return str(self.ctx.config.get("language") or "zh-CN")
 
     @property
+    def base_url(self) -> str:
+        return str(self.ctx.config.get("base_url") or API_BASE).rstrip("/")
+
+    @property
+    def image_base_url(self) -> str:
+        return str(self.ctx.config.get("image_base_url") or IMAGE_BASE).rstrip("/")
+
+    @property
     def language_code(self) -> str:
         return self.language.split("-")[0].lower()
 
@@ -120,7 +128,7 @@ class TmdbProvider:
         auth_params, headers = self._auth()
         query = {**auth_params, **(params or {})}
         try:
-            response = await self.ctx.http.get(f"{API_BASE}{path}", params=query, headers=headers)
+            response = await self.ctx.http.get(f"{self.base_url}{path}", params=query, headers=headers)
         except Exception as exc:
             self.ctx.logger.warning("tmdb request failed", path=path, error=str(exc))
             return None
@@ -132,13 +140,12 @@ class TmdbProvider:
         except ValueError:
             return None
 
-    @staticmethod
-    def _image(path: str | None, size: str) -> str | None:
+    def _image(self, path: str | None, size: str) -> str | None:
         if not path:
             return None
         if path.startswith("http"):
             return path
-        return f"{IMAGE_BASE}/{size}{path}"
+        return f"{self.image_base_url}/{size}{path}"
 
     def _pick_logo(self, logos: list[dict[str, Any]]) -> str | None:
         best: tuple[int, float] | None = None

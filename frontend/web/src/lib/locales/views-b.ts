@@ -355,6 +355,47 @@ const dict: Record<string, string> = {
   '综艺': 'Variety Shows',
   '短剧': 'Short Dramas',
   '音乐': 'Music',
+  // Playback quality profiles (names originate from the backend / transcode.profile plugins)
+  '自动': 'Auto',
+  '1080p 高清': '1080p HD',
+  '720p 流畅': '720p Smooth',
+  '480p 省流': '480p Data Saver',
+  '转码画质': 'Transcode Quality',
+  '正在切换转码画质…': 'Switching transcode quality…',
+  '仅重封装或转码时生效；直链播放始终使用原始文件。':
+    'Applies to remux/transcode only; direct play always uses the original file.',
+  // Onboarding tour & collection metadata editing
+  '欢迎来到拾光': 'Welcome to Solune',
+  '按 ⌘K 或点击这里，随时搜索电影、剧集、音乐与演员。':
+    'Press ⌘K or click here to search movies, series, music and cast anytime.',
+  '七种媒体，一个家': 'Seven media kinds, one home',
+  '电影、剧集、综艺、短剧、短视频、音乐与图片，全部由插件声明与扩展。':
+    'Movies, series, variety, short dramas, shorts, music and photos are all declared and extended by plugins.',
+  '片单与设置': 'Collections & Settings',
+  '在这里整理我的片单、查看播放历史，并在设置里切换主题与界面语言。':
+    'Organize collections, review watch history, and switch themes or language in Settings.',
+  '个性化你的拾光': 'Make Solune yours',
+  '主题、语言、自动连播与 TV 焦点模式都会跟随账号同步到每一台设备。':
+    'Theme, language, autoplay and TV focus mode sync with your account across every device.',
+  '新手引导': 'Getting Started',
+  '跳过引导': 'Skip tour',
+  '上一步': 'Back',
+  '下一步': 'Next',
+  '完成引导': 'Finish',
+  '重新查看搜索、媒体分类、片单与个性化设置的分步介绍。':
+    'Replay the step-by-step introduction to search, media kinds, collections and personalization.',
+  '交互式功能导览': 'Interactive feature tour',
+  '首次登录时会自动展示；你也可以随时重新打开并再次体验。':
+    'Shown automatically on first login; you can reopen and replay it at any time.',
+  '重新查看新手引导': 'Replay getting started tour',
+  '已重新开启新手引导': 'Getting started tour reopened',
+  '编辑信息': 'Edit details',
+  '片单信息已更新': 'Collection details updated',
+  '片单名称不能为空': 'Collection name is required',
+  '保存中…': 'Saving…',
+  '下一项': 'Next item',
+  '即将播放下一项：{title}': 'Up next: {title}',
+  '下一项：{title}': 'Next item: {title}',
   // Example search suggestions
   '让子弹飞': 'Let the Bullets Fly',
   '漫长的季节': 'The Long Season',

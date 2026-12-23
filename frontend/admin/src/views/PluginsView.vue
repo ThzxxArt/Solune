@@ -40,6 +40,17 @@ const POINT_LABELS = computed<Record<string, string>>(() => ({
   'ui.slot': t('界面插槽'),
   'recommend.similar': t('推荐打分'),
   'metadata.merger': t('元数据合并'),
+  'notification.channel': t('通知渠道'),
+  'danmaku.provider': t('弹幕提供方'),
+  'subtitle.provider': t('字幕搜索'),
+  'subtitle.processor': t('字幕处理'),
+  'search.assistant': t('AI 搜索助手'),
+  'storage.backend': t('存储后端'),
+  'player.enhancement': t('播放器增强'),
+  'import.source': t('导入来源'),
+  'search.indexer': t('搜索索引'),
+  'auth.provider': t('认证提供方'),
+  'cast.target': t('投屏目标'),
 }))
 function pointLabel(point: string): string {
   return POINT_LABELS.value[point] || point
@@ -263,20 +274,37 @@ const extColumns = computed<DataTableColumns<any>>(() => [
           </p>
           <n-form v-if="!useRaw" label-placement="top">
             <n-form-item v-for="field in configFields" :key="field.key" :label="field.label">
-              <n-switch v-if="field.type === 'boolean'" v-model:value="configForm[field.key]" :aria-label="field.label" />
-              <n-input-number v-else-if="field.type === 'number'" v-model:value="configForm[field.key]" style="width: 100%" />
+              <n-switch
+                v-if="field.type === 'boolean'"
+                v-model:value="configForm[field.key]"
+                :aria-label="field.label"
+              />
+              <n-input-number
+                v-else-if="field.type === 'number'"
+                v-model:value="configForm[field.key]"
+                :show-button="false"
+                :input-props="{ 'aria-label': field.label }"
+                style="width: 100%"
+              />
               <n-input
                 v-else
                 v-model:value="configForm[field.key]"
                 :type="field.type === 'password' ? 'password' : 'text'"
                 :show-password-on="field.type === 'password' ? 'click' : undefined"
+                :input-props="{ 'aria-label': field.label }"
                 :placeholder="field.placeholder"
               />
             </n-form-item>
           </n-form>
           <template v-else>
             <p class="muted" style="font-size: 12.5px; margin-bottom: 8px">{{ t('该插件没有声明配置 Schema，可直接编辑 JSON 配置：') }}</p>
-            <n-input v-model:value="configRaw" type="textarea" :autosize="{ minRows: 8, maxRows: 18 }" class="mono" />
+            <n-input
+              v-model:value="configRaw"
+              type="textarea"
+              :autosize="{ minRows: 8, maxRows: 18 }"
+              :input-props="{ 'aria-label': t('JSON 配置') }"
+              class="mono"
+            />
           </template>
           <div v-if="configPlugin.homepage" style="margin-top: 16px; font-size: 12.5px">
             <span class="muted">{{ t('主页：') }}</span><a :href="configPlugin.homepage" target="_blank" rel="noreferrer" style="color: var(--sol-gold-soft)">{{ configPlugin.homepage }}</a>

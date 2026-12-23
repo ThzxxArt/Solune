@@ -133,6 +133,41 @@ describe('useAuthStore', () => {
     expect(auth.user).toEqual(updated)
   })
 
+  it('applies account theme, language and TV preferences on a fresh device', async () => {
+    localStorage.clear()
+    tokenStore.set('tok')
+    mockedApi.mockResolvedValueOnce({
+      user: {
+        ...admin,
+        preferences: { theme: 'dark', language: 'en', tvMode: true },
+      },
+    })
+    const auth = useAuthStore(pinia)
+    await auth.bootstrap()
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(document.documentElement.lang).toBe('en')
+    expect(document.documentElement.dataset.tv).toBe('on')
+    expect(localStorage.getItem('solune.locale')).toBe('en')
+    // Restore defaults for other test files.
+    const { setLocale } = await import('@/lib/i18n')
+    const { setTvMode } = await import('@/lib/tv')
+    setLocale('zh-CN')
+    setTvMode(false)
+  })
+
+  it('does not override an explicit local language or TV choice', async () => {
+    localStorage.setItem('solune.locale', 'zh-CN')
+    localStorage.setItem('solune.tv', '0')
+    tokenStore.set('tok')
+    mockedApi.mockResolvedValueOnce({
+      user: { ...admin, preferences: { language: 'en', tvMode: true } },
+    })
+    const auth = useAuthStore(pinia)
+    await auth.bootstrap()
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(document.documentElement.dataset.tv).toBeUndefined()
+  })
+
   it('logs out even when the server request fails', async () => {
     mockedApi.mockResolvedValueOnce({ user: admin, accessToken: 't' })
     const auth = useAuthStore(pinia)

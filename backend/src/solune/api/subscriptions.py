@@ -53,6 +53,9 @@ async def list_subscriptions(user: CurrentUser, db: DbDep) -> dict[str, Any]:
 
 @router.get("/{series_id}")
 async def subscription_status(series_id: str, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    item = await db.get(MediaItem, series_id)
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
+        raise api_error(404, "not_found", "条目不存在")
     row = (
         (
             await db.execute(

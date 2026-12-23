@@ -48,6 +48,17 @@ export function toggleLocale() {
   setLocale(locale.value === 'en' ? 'zh-CN' : 'en')
 }
 
+/** Apply the account-level language preference on a fresh device (never overrides an explicit local choice). */
+export function applyLocalePreference(value?: unknown): void {
+  if (value !== 'en' && value !== 'zh-CN') return
+  try {
+    if (localStorage.getItem(STORAGE_KEY)) return
+  } catch {
+    return
+  }
+  setLocale(value)
+}
+
 /** Translate a Chinese source string. Falls back to the source when no English entry exists. */
 export function t(text: string, params?: Record<string, string | number>): string {
   let out = text

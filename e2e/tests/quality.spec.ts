@@ -134,6 +134,14 @@ function webRoutes(f: Fixtures): string[] {
 
 async function runZhAudit(page: Page, f: Fixtures, issues: string[]): Promise<void> {
   await loginWeb(page)
+  // Search palette is a dialog layer not present in the static route pass.
+  await page.locator('.search-trigger').click()
+  await expect(page.locator('.palette')).toBeVisible()
+  for (const item of await accessibilityIssues(page)) issues.push(`${item} on search palette`)
+  const paletteOverflow = await horizontalOverflow(page)
+  if (paletteOverflow > 2) issues.push(`horizontal overflow ${paletteOverflow}px on search palette`)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.palette')).toBeHidden()
   for (const route of webRoutes(f)) await checkRoute(page, route, issues)
   await page.goto(`/play/${f.episode.id}`)
   await expect(page.locator('.art-video, .player-state').first()).toBeVisible({ timeout: 30_000 })
@@ -258,6 +266,89 @@ test.describe('全页面质量巡检', () => {
       expect((await page.locator('body').innerText()).trim().length, `content on ${route}`).toBeGreaterThan(20)
       expect(await horizontalOverflow(page), `tablet overflow on ${route}`).toBeLessThanOrEqual(2)
     }
+  })
+
+  test('管理后台弹窗与抽屉：无运行时错误、溢出与可访问性问题', async ({ page }) => {
+    test.setTimeout(120_000)
+    await freezeClock(page)
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`))
+    const issues: string[] = []
+    const auditLayer = async (label: string) => {
+      for (const item of await accessibilityIssues(page)) issues.push(`${item} on ${label}`)
+      const overflow = await horizontalOverflow(page)
+      if (overflow > 2) issues.push(`horizontal overflow ${overflow}px on ${label}`)
+    }
+
+    await loginAdmin(page)
+    await page.goto('/admin/libraries')
+    await expect(page.locator('.lib-card').first()).toBeVisible()
+    await page.getByRole('button', { name: '新建媒体库' }).click()
+    await expect(page.locator('.n-modal')).toBeVisible()
+    await auditLayer('admin/libraries modal')
+    await page.locator('.n-modal').getByRole('button', { name: '取消' }).click()
+
+    await page.goto('/admin/storages')
+    await expect(page.locator('.storage-card').first()).toBeVisible()
+    await page.getByRole('button', { name: '新增存储' }).click()
+    await expect(page.locator('.n-modal')).toBeVisible()
+    await auditLayer('admin/storages modal')
+    await page.locator('.n-modal').getByRole('button', { name: '取消' }).click()
+
+    await page.goto('/admin/items')
+    const editRow = page
+      .locator('.n-data-table-tr')
+      .filter({ has: page.getByRole('button', { name: '编辑' }) })
+      .first()
+    await expect(editRow).toBeVisible()
+    await editRow.getByRole('button', { name: '编辑' }).click()
+    await expect(page.locator('.n-modal')).toBeVisible()
+    await auditLayer('admin/items edit modal')
+    await page.locator('.n-modal').getByRole('button', { name: '取消' }).click()
+
+    await page.goto('/admin/users')
+    await expect(page.locator('.n-data-table-tr').first()).toBeVisible()
+    await page.getByRole('button', { name: '新建用户' }).click()
+    await expect(page.locator('.n-modal')).toBeVisible()
+    await auditLayer('admin/users modal')
+    await page.locator('.n-modal').getByRole('button', { name: '取消' }).click()
+
+    await page.goto('/admin/plugins')
+    const tmdb = page.locator('.plugin-card').filter({ hasText: 'TMDB' }).first()
+    await expect(tmdb).toBeVisible()
+    await tmdb.getByRole('button', { name: '配置' }).click()
+    await expect(page.locator('.n-drawer')).toBeVisible()
+    await auditLayer('admin/plugin config drawer')
+    await page.locator('.n-drawer').getByRole('button', { name: '取消' }).click()
+    await expect(page.locator('.n-drawer')).toBeHidden()
+
+    expect(issues).toEqual([])
+    expect(errors).toEqual([])
+  })
+
+  test('移动端播放器：控制按钮可访问、无横向溢出与运行时错误', async ({ page, request }) => {
+    test.setTimeout(90_000)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await freezeClock(page)
+    const session = await apiLogin(request)
+    const { episode } = await firstEpisode(request, session.accessToken, '漫长的季节', 1)
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`))
+    await loginWeb(page)
+    await page.goto(`/play/${episode.id}`)
+    await expect(page.locator('.art-video, .player-state').first()).toBeVisible({ timeout: 30_000 })
+    await page.mouse.move(195, 400)
+    for (const item of await accessibilityIssues(page)) {
+      expect(item, 'mobile player accessibility').toBe('')
+    }
+    expect(await horizontalOverflow(page), 'mobile player overflow').toBeLessThanOrEqual(2)
+    // Menus opened on the small viewport keep accessible controls too.
+    await page.getByRole('button', { name: '弹幕', exact: true }).click()
+    await expect(page.locator('.danmaku-menu')).toBeVisible()
+    for (const item of await accessibilityIssues(page)) {
+      expect(item, 'mobile player menu accessibility').toBe('')
+    }
+    expect(errors).toEqual([])
   })
 
   test('移动端 390×844：全部页面无横向溢出、内容完整', async ({ page, request }) => {

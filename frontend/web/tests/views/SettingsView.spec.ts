@@ -339,6 +339,41 @@ describe('SettingsView', () => {
     expect(toastSpy).toHaveBeenCalledWith('创建密钥失败', 'error')
   })
 
+  it('restarts the onboarding tour from Settings', async () => {
+    const { wrapper, auth } = await mountView()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const updateSpy = vi.spyOn(auth, 'updateProfile').mockResolvedValue({ ...admin })
+    const onRestart = vi.fn()
+    window.addEventListener('solune:onboarding', onRestart)
+    const onboardingCard = wrapper.findAll('.set-card').at(-1)!
+    const button = onboardingCard.get('.set-row button')
+    await button.trigger('click')
+    await flushPromises()
+    expect(updateSpy).toHaveBeenCalledWith({
+      preferences: { ...(admin.preferences || {}), onboardingDone: false },
+    })
+    expect(onRestart).toHaveBeenCalledTimes(1)
+    expect(toastSpy).toHaveBeenCalledWith('已重新开启新手引导', 'success', 1800)
+    window.removeEventListener('solune:onboarding', onRestart)
+
+    updateSpy.mockRejectedValueOnce(new Error('保存失败'))
+    await button.trigger('click')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('保存失败', 'error')
+  })
+
+  it('rolls the interface language back when saving the preference fails', async () => {
+    const { wrapper, auth } = await mountView()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    vi.spyOn(auth, 'updateProfile').mockRejectedValueOnce(new Error('保存失败'))
+    await wrapper.find('.lang-option:not(.active)').trigger('click')
+    await flushPromises()
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(toastSpy).toHaveBeenCalledWith('保存失败', 'error')
+  })
+
   it('hides created key block after reload and handles empty key list', async () => {
     const { wrapper } = await mountView(
       defaultApi({

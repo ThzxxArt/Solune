@@ -18,7 +18,8 @@ import {
   Users,
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
-import { locale, t, toggleLocale } from '@/lib/i18n'
+import { locale, setLocale, t } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 import { useAuthStore } from '@/stores/auth'
 import logoMark from '@/assets/logo-mark.svg'
 
@@ -69,6 +70,16 @@ async function logout() {
   await router.push('/login')
 }
 
+async function switchLocale() {
+  const next = locale.value === 'en' ? 'zh-CN' : 'en'
+  setLocale(next)
+  try {
+    await auth.updateProfile({ preferences: { ...(auth.user?.preferences || {}), language: next } })
+  } catch {
+    /* keep the local language even if the server preference cannot be saved */
+  }
+}
+
 function badgeFor(kind?: string): number {
   if (kind === 'review') return reviewCount.value
   if (kind === 'jobs') return activeJobs.value
@@ -102,7 +113,7 @@ function badgeFor(kind?: string): number {
       </nav>
 
       <div class="admin-side__foot">
-        <a href="/" target="_blank" class="admin-side__link"><ExternalLink :size="15" /> {{ t('打开用户侧') }}</a>
+        <a :href="withBase('/')" target="_blank" class="admin-side__link"><ExternalLink :size="15" /> {{ t('打开用户侧') }}</a>
         <div class="admin-user">
           <span class="admin-avatar">{{ initial }}</span>
           <div class="admin-user__meta">
@@ -132,9 +143,9 @@ function badgeFor(kind?: string): number {
           <span class="admin-top__sub">{{ subtitle }}</span>
         </div>
         <div class="admin-top__actions">
-          <a href="/" class="admin-top__link">{{ t('用户侧') }} <ExternalLink :size="13" /></a>
+          <a :href="withBase('/')" class="admin-top__link">{{ t('用户侧') }} <ExternalLink :size="13" /></a>
           <n-button size="small" secondary @click="refreshBadges">{{ t('刷新状态') }}</n-button>
-          <n-button size="small" secondary @click="toggleLocale">{{ locale === 'en' ? '中文' : 'EN' }}</n-button>
+          <n-button size="small" secondary @click="switchLocale">{{ locale === 'en' ? '中文' : 'EN' }}</n-button>
         </div>
       </header>
       <main class="admin-content">

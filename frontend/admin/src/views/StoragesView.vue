@@ -335,41 +335,61 @@ async function remove(item: StorageItem) {
     <n-modal v-model:show="modalOpen" preset="card" :title="modalTitle" style="width: min(620px, 94vw)" :bordered="false">
       <n-form label-placement="top">
         <n-form-item :label="t('显示名称')">
-          <n-input v-model:value="form.name" :placeholder="t('例如：家庭 NAS、阿里云盘电影')" maxlength="120" />
+          <n-input
+            v-model:value="form.name"
+            :placeholder="t('例如：家庭 NAS、阿里云盘电影')"
+            :input-props="{ 'aria-label': t('显示名称') }"
+            maxlength="120"
+          />
         </n-form-item>
         <n-form-item :label="t('存储插件')">
           <n-select
             :value="form.pluginId"
             :options="editingId ? editPluginOptions : pluginOptions"
             :disabled="!!editingId"
+            :input-props="{ 'aria-label': t('存储插件') }"
             @update:value="onPluginChange"
           />
         </n-form-item>
         <template v-if="!isLocal && !useRawJson">
           <n-form-item v-for="field in fieldDefs" :key="field.key" :label="field.label">
-            <n-switch v-if="field.type === 'boolean'" v-model:value="form.config[field.key]" />
+            <n-switch
+              v-if="field.type === 'boolean'"
+              v-model:value="form.config[field.key]"
+              :aria-label="field.label"
+            />
             <n-input-number
               v-else-if="field.type === 'number'"
               v-model:value="form.config[field.key]"
               style="width: 100%"
+              :show-button="false"
+              :input-props="{ 'aria-label': field.label }"
               :placeholder="field.placeholder"
             />
             <n-select
               v-else-if="field.type === 'select'"
               v-model:value="form.config[field.key]"
               :options="field.options || []"
+              :input-props="{ 'aria-label': field.label }"
             />
             <n-input
               v-else
               v-model:value="form.config[field.key]"
               :type="field.type === 'password' ? 'password' : 'text'"
               show-password-on="click"
+              :input-props="{ 'aria-label': field.label }"
               :placeholder="field.placeholder"
             />
           </n-form-item>
         </template>
         <n-form-item v-else-if="!isLocal" :label="t('配置（JSON）')">
-          <n-input v-model:value="form.rawConfig" type="textarea" :autosize="{ minRows: 4, maxRows: 10 }" placeholder="{}" />
+          <n-input
+            v-model:value="form.rawConfig"
+            type="textarea"
+            :autosize="{ minRows: 4, maxRows: 10 }"
+            :input-props="{ 'aria-label': t('配置（JSON）') }"
+            placeholder="{}"
+          />
         </n-form-item>
         <p class="muted" style="font-size: 12.5px; margin-bottom: 4px">
           {{ t('创建后可在「媒体库」的目录路径中通过存储下拉框选择这个存储。远程路径填写相对于存储根目录的路径，例如') }} <code>/Movies</code> {{ t('或') }} <code>{{ t('电视剧') }}</code>{{ t('。') }}

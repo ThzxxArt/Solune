@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     db_url: str | None = None
     host: str = "0.0.0.0"
     port: int = 8000
+    server: str = "uvicorn"
     web_dist: Path | None = None
     admin_dist: Path | None = None
     base_path: str = ""

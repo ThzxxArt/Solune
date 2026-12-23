@@ -109,7 +109,57 @@ describe('CollectionDetailView', () => {
     const { wrapper, push } = await mountView()
     await flushPromises()
     await wrapper.find('.collection-hero__actions .btn-primary').trigger('click')
-    expect(push).toHaveBeenCalledWith('/play/mu1')
+    expect(push).toHaveBeenCalledWith('/play/mu1?collection=c1')
+  })
+
+  it('edits collection name and description with validation and error handling', async () => {
+    let patched: any = null
+    const { wrapper } = await mountView(async (path, options) => {
+      if (path === '/me/collections/c1' && !options?.method) return { collection: makeCollection() }
+      if (path === '/me/collections/c1' && options?.method === 'PATCH') {
+        patched = options.body
+        return {
+          collection: makeCollection({
+            name: options.body.name,
+            description: options.body.description,
+          }),
+        }
+      }
+      return {}
+    })
+    await flushPromises()
+    await wrapper.get('.collection-hero__actions .btn-ghost').trigger('click')
+    const form = wrapper.get('.meta-edit__form')
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    await form.get('input').setValue('  ')
+    await form.trigger('submit')
+    expect(toastSpy).toHaveBeenCalledWith('片单名称不能为空', 'info')
+
+    const inputs = form.findAll('input')
+    await inputs[0].setValue('  新片单名  ')
+    await inputs[1].setValue('  新描述  ')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(patched).toEqual({ name: '新片单名', description: '新描述' })
+    expect(wrapper.find('.collection-hero h1').text()).toBe('新片单名')
+    expect(wrapper.find('.collection-hero__desc').text()).toBe('新描述')
+    expect(toastSpy).toHaveBeenCalledWith('片单信息已更新', 'success')
+    expect(wrapper.find('.meta-edit').exists()).toBe(false)
+
+    // Cancel closes the inline editor.
+    await wrapper.get('.collection-hero__actions .btn-ghost').trigger('click')
+    expect(wrapper.find('.meta-edit').exists()).toBe(true)
+    await wrapper.findAll('.meta-edit__actions .btn')[1].trigger('click')
+    expect(wrapper.find('.meta-edit').exists()).toBe(false)
+
+    // Save failure surfaces the error and keeps the editor open.
+    await wrapper.get('.collection-hero__actions .btn-ghost').trigger('click')
+    mockedApi.mockRejectedValueOnce(new Error('更新失败'))
+    await wrapper.get('.meta-edit__form').trigger('submit')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('更新失败', 'error')
+    expect(wrapper.find('.meta-edit').exists()).toBe(true)
   })
 
   it('has no play button when all items are photos', async () => {
@@ -447,7 +497,7 @@ describe('CollectionDetailView', () => {
     expect(anchors[0].getAttribute('download')).toBe('我的片单.solune.json')
     expect(clickSpy).toHaveBeenCalledTimes(1)
     expect(document.body.contains(anchors[0])).toBe(false)
-    expect(revokeUrl).toHaveBeenCalledWith('blob:export-url')
+    expect(revokeUrl).not.toHaveBeenCalled()
     expect(toastSpy).toHaveBeenCalledWith('片单已导出为 JSON', 'success', 2000)
     expect(exportBtn().text()).toContain('导出 JSON')
     expect((exportBtn().element as HTMLButtonElement).disabled).toBe(false)

@@ -12,6 +12,7 @@ homepage = "https://bgm.tv"
 
 [permissions]
 "net.outbound" = ["api.bgm.tv"]
+"net.outbound_config" = ["base_url"]
 
 [[capabilities]]
 point = "metadata.provider"

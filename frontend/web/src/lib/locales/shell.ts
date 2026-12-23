@@ -80,6 +80,7 @@ const dict: Record<string, string> = {
 
   // Search palette
   '全局搜索': 'Global search',
+  '全局搜索关键词': 'Global search keyword',
   '搜索电影、剧集、综艺、音乐… 试试拼音首字母': 'Search movies, series, variety, music… try pinyin initials',
   '试试搜索': 'Try searching',
   '拼音首字母': 'Pinyin initials',

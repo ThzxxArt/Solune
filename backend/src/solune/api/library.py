@@ -77,32 +77,32 @@ async def get_library_or_404(db: AsyncSession, library_id: str) -> Library:
     return library
 
 
-async def library_payload(ctx: CtxDep, db: AsyncSession, library: Library) -> dict[str, Any]:
+async def library_payload(
+    ctx: CtxDep, db: AsyncSession, library: Library, user: Any | None = None
+) -> dict[str, Any]:
     spec = kind_for_library(ctx.registry, library.kind)
+    age_filter = age_condition(user) if user is not None else None
+    count_conditions = [
+        MediaItem.library_id == library.id,
+        MediaItem.kind == library.kind,
+        MediaItem.deleted_at.is_(None),
+    ]
+    if age_filter is not None:
+        count_conditions.append(age_filter)
     count = int(
-        (
-            await db.execute(
-                select(func.count())
-                .select_from(MediaItem)
-                .where(
-                    MediaItem.library_id == library.id,
-                    MediaItem.kind == library.kind,
-                    MediaItem.deleted_at.is_(None),
-                )
-            )
-        ).scalar_one()
+        (await db.execute(select(func.count()).select_from(MediaItem).where(*count_conditions))).scalar_one()
     )
+    cover_conditions = [
+        MediaItem.library_id == library.id,
+        MediaItem.kind == library.kind,
+        MediaItem.poster.is_not(None),
+        MediaItem.deleted_at.is_(None),
+    ]
+    if age_filter is not None:
+        cover_conditions.append(age_filter)
     cover = (
         await db.execute(
-            select(MediaItem.poster)
-            .where(
-                MediaItem.library_id == library.id,
-                MediaItem.kind == library.kind,
-                MediaItem.poster.is_not(None),
-                MediaItem.deleted_at.is_(None),
-            )
-            .order_by(MediaItem.created_at.desc())
-            .limit(1)
+            select(MediaItem.poster).where(*cover_conditions).order_by(MediaItem.created_at.desc()).limit(1)
         )
     ).scalar_one_or_none()
     return library_public(library, spec.to_dict() if spec else None, count, cover)
@@ -146,7 +146,7 @@ async def list_libraries(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str,
     )
     libraries = [lib for lib in libraries if can_access_library(lib, user)]
     return {
-        "items": [await library_payload(ctx, db, lib) for lib in libraries],
+        "items": [await library_payload(ctx, db, lib, user) for lib in libraries],
         "kinds": [spec.to_dict() for spec in nav_kinds(ctx.registry)],
     }
 
@@ -156,7 +156,7 @@ async def get_library(library_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep
     library = await get_library_or_404(db, library_id)
     if not can_access_library(library, user):
         raise api_error(404, "library_not_found", "媒体库不存在")
-    payload = await library_payload(ctx, db, library)
+    payload = await library_payload(ctx, db, library, user)
     age_filter = age_condition(user)
     conditions = [
         MediaItem.library_id == library.id,
@@ -249,7 +249,7 @@ async def list_library_items(
         "total": total,
         "page": page,
         "pageSize": page_size,
-        "library": await library_payload(ctx, db, library),
+        "library": await library_payload(ctx, db, library, user),
     }
 
 
@@ -354,18 +354,15 @@ async def build_item_detail(ctx: CtxDep, db: AsyncSession, item: MediaItem, user
         for child in children:
             brief = item_brief(child, states.get(child.id))
             if is_series_root and season_kind_name and child.kind == season_kind_name and ep_kind:
+                episode_conditions = [
+                    MediaItem.parent_id == child.id,
+                    MediaItem.kind == ep_kind,
+                    MediaItem.deleted_at.is_(None),
+                ]
+                if age_filter is not None:
+                    episode_conditions.append(age_filter)
                 episode_ids = (
-                    (
-                        await db.execute(
-                            select(MediaItem.id).where(
-                                MediaItem.parent_id == child.id,
-                                MediaItem.kind == ep_kind,
-                                MediaItem.deleted_at.is_(None),
-                            )
-                        )
-                    )
-                    .scalars()
-                    .all()
+                    (await db.execute(select(MediaItem.id).where(*episode_conditions))).scalars().all()
                 )
                 brief["extra"] = {
                     **brief.get("extra", {}),
@@ -574,7 +571,7 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
         (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
     )
     libraries = [lib for lib in libraries if can_access_library(lib, user)]
-    lib_payloads = [await library_payload(ctx, db, lib) for lib in libraries]
+    lib_payloads = [await library_payload(ctx, db, lib, user) for lib in libraries]
     top_kinds = [lib.kind for lib in libraries]
     visible_ids = {lib.id for lib in libraries}
     age_filter = age_condition(user)

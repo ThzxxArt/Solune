@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api, refreshSession, tokenStore } from '@/lib/api'
+import { applyLocalePreference } from '@/lib/i18n'
 
 export interface AdminUser {
   id: string
@@ -18,6 +19,7 @@ export const useAuthStore = defineStore('auth', () => {
   function apply(payload: { accessToken: string; user: AdminUser }) {
     tokenStore.set(payload.accessToken)
     user.value = payload.user
+    applyLocalePreference(payload.user?.preferences?.language)
   }
 
   async function bootstrap() {
@@ -35,6 +37,7 @@ export const useAuthStore = defineStore('auth', () => {
         const data = await refreshSession()
         if (data?.user) user.value = data.user
       }
+      applyLocalePreference(user.value?.preferences?.language)
     } finally {
       ready.value = true
     }
@@ -62,5 +65,11 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
   }
 
-  return { user, ready, isAdmin, bootstrap, login, setup, logout }
+  async function updateProfile(payload: { preferences?: Record<string, any> }) {
+    const data = await api('/auth/me', { method: 'PATCH', body: payload })
+    user.value = data.user
+    return data.user as AdminUser
+  }
+
+  return { user, ready, isAdmin, bootstrap, login, setup, updateProfile, logout }
 })

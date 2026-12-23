@@ -1,6 +1,17 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { NButton, NForm, NFormItem, NInput, NInputNumber, NModal, NPopconfirm, NTag } from 'naive-ui'
+import { computed, onMounted, reactive, ref } from 'vue'
+import {
+  NButton,
+  NCheckbox,
+  NCheckboxGroup,
+  NForm,
+  NFormItem,
+  NInput,
+  NInputNumber,
+  NModal,
+  NPopconfirm,
+  NTag,
+} from 'naive-ui'
 import { CheckCircle2, EyeOff, RefreshCw, SearchCheck, SquarePen } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
 import { t } from '@/lib/i18n'
@@ -31,7 +42,27 @@ const busy = ref('')
 
 const editOpen = ref(false)
 const editId = ref('')
-const editForm = reactive({ title: '', originalTitle: '', year: null as number | null, overview: '', genres: '', locked: '' })
+const editForm = reactive({
+  title: '',
+  originalTitle: '',
+  year: null as number | null,
+  overview: '',
+  genres: '',
+  tags: '',
+  ageRating: 0,
+  locked: [] as string[],
+})
+const LOCK_OPTIONS = computed(() => [
+  { label: t('标题'), value: 'title' },
+  { label: t('原始标题'), value: 'original_title' },
+  { label: t('年份'), value: 'year' },
+  { label: t('简介'), value: 'overview' },
+  { label: t('类型'), value: 'genres' },
+  { label: t('标签'), value: 'tags' },
+  { label: t('海报'), value: 'poster' },
+  { label: t('背景图'), value: 'backdrop' },
+  { label: t('评分'), value: 'ratings' },
+])
 const saving = ref(false)
 
 async function load() {
@@ -98,7 +129,9 @@ function openEdit(item: any) {
   editForm.year = item.year || null
   editForm.overview = item.overview || ''
   editForm.genres = (item.genres || []).join(t('，'))
-  editForm.locked = ''
+  editForm.tags = (item.tags || []).join(t('，'))
+  editForm.ageRating = Number(item.ageRating || 0)
+  editForm.locked = Array.isArray(item.locked) ? [...item.locked] : []
   editOpen.value = true
 }
 
@@ -117,6 +150,9 @@ async function saveEdit() {
         year: editForm.year || null,
         overview: editForm.overview,
         genres: editForm.genres.split(/[,，]/).map((g) => g.trim()).filter(Boolean),
+        tags: editForm.tags.split(/[,，]/).map((g) => g.trim()).filter(Boolean),
+        ageRating: Number(editForm.ageRating || 0),
+        locked: editForm.locked,
       },
     })
     message.success(t('条目信息已更新'))
@@ -214,13 +250,67 @@ function scoreTag(score: number): 'success' | 'warning' | 'error' {
 
     <n-modal v-model:show="editOpen" preset="card" :title="t('手动编辑条目')" style="width: min(560px, 94vw)" :bordered="false">
       <n-form label-placement="top">
-        <n-form-item :label="t('标题')"><n-input v-model:value="editForm.title" maxlength="512" /></n-form-item>
+        <n-form-item :label="t('标题')">
+          <n-input v-model:value="editForm.title" :input-props="{ 'aria-label': t('标题') }" maxlength="512" />
+        </n-form-item>
         <div style="display: grid; grid-template-columns: 1fr 120px; gap: 12px">
-          <n-form-item :label="t('原始标题')"><n-input v-model:value="editForm.originalTitle" maxlength="512" /></n-form-item>
-          <n-form-item :label="t('年份')"><n-input-number v-model:value="editForm.year" :min="1800" :max="2200" style="width: 100%" /></n-form-item>
+          <n-form-item :label="t('原始标题')">
+            <n-input
+              v-model:value="editForm.originalTitle"
+              :input-props="{ 'aria-label': t('原始标题') }"
+              maxlength="512"
+            />
+          </n-form-item>
+          <n-form-item :label="t('年份')">
+            <n-input-number
+              v-model:value="editForm.year"
+              :min="1800"
+              :max="2200"
+              :show-button="false"
+              :input-props="{ 'aria-label': t('年份') }"
+              style="width: 100%"
+            />
+          </n-form-item>
         </div>
-        <n-form-item :label="t('简介')"><n-input v-model:value="editForm.overview" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }" /></n-form-item>
-        <n-form-item :label="t('类型（用逗号分隔）')"><n-input v-model:value="editForm.genres" :placeholder="t('剧情，喜剧，动作')" /></n-form-item>
+        <n-form-item :label="t('简介')">
+          <n-input
+            v-model:value="editForm.overview"
+            type="textarea"
+            :autosize="{ minRows: 3, maxRows: 6 }"
+            :input-props="{ 'aria-label': t('简介') }"
+          />
+        </n-form-item>
+        <n-form-item :label="t('类型（用逗号分隔）')">
+          <n-input
+            v-model:value="editForm.genres"
+            :placeholder="t('剧情，喜剧，动作')"
+            :input-props="{ 'aria-label': t('类型（用逗号分隔）') }"
+          />
+        </n-form-item>
+        <n-form-item :label="t('标签（逗号分隔）')">
+          <n-input
+            v-model:value="editForm.tags"
+            :placeholder="t('治愈，公路，经典')"
+            :input-props="{ 'aria-label': t('标签（逗号分隔）') }"
+          />
+        </n-form-item>
+        <n-form-item :label="t('年龄分级（0 = 未分级，6 / 12 / 16 / 18 用于家长控制）')">
+          <n-input-number
+            v-model:value="editForm.ageRating"
+            :min="0"
+            :max="21"
+            :show-button="false"
+            :input-props="{ 'aria-label': t('年龄分级') }"
+            style="width: 160px"
+          />
+        </n-form-item>
+        <n-form-item :label="t('字段锁（勾选后，自动刮削不会覆盖这些字段）')">
+          <n-checkbox-group v-model:value="editForm.locked">
+            <div style="display: flex; flex-wrap: wrap; gap: 6px 16px">
+              <n-checkbox v-for="option in LOCK_OPTIONS" :key="option.value" :value="option.value" :label="option.label" />
+            </div>
+          </n-checkbox-group>
+        </n-form-item>
       </n-form>
       <template #footer>
         <div style="display: flex; justify-content: flex-end; gap: 8px">

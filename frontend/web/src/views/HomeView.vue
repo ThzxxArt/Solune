@@ -151,7 +151,7 @@ function libraryKindFor(item: Item): string {
           />
         </Row>
 
-        <section class="kinds-section">
+        <section class="kinds-section" data-tour="kinds">
           <div class="section-head">
             <div>
               <h2 class="section-title"><span class="accent-bar"></span>{{ t('探索分类') }}</h2>

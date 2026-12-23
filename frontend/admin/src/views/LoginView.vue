@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { NAlert, NButton, NForm, NFormItem, NInput, NSpin } from 'naive-ui'
 import { api, errorText } from '@/lib/api'
 import { t } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 import { useAuthStore } from '@/stores/auth'
 import logoMark from '@/assets/logo-mark.svg'
 
@@ -100,7 +101,7 @@ async function submit() {
           </n-button>
         </n-form>
         <p class="login-foot">
-          <a href="/">{{ t('← 返回用户侧') }}</a>
+          <a :href="withBase('/')">{{ t('← 返回用户侧') }}</a>
           <span>v0.1.0 · MIT</span>
         </p>
       </template>

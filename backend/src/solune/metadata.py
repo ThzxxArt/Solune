@@ -285,6 +285,9 @@ class MetadataService:
         if impl is None:
             logger.warning("no implementation for provider", provider=candidate.provider)
             return "error"
+        # Release any pending kernel write transaction before invoking plugin code: plugins may
+        # write to their namespaced KV cache using a separate session (SQLite single-writer).
+        await session.commit()
         try:
             result = await impl.fetch(candidate)
         except Exception:

@@ -12,7 +12,10 @@ media, then exercises the real HTTP server end-to-end. It exits non-zero on any 
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
+import hashlib
+import io
 import json
 import os
 import re
@@ -24,11 +27,14 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import zipfile
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import httpx
 from PIL import Image
@@ -76,11 +82,15 @@ class SoluneServer:
         port: int,
         base_path: str = "",
         with_frontends: bool = True,
+        extra_env: dict[str, str] | None = None,
+        server_impl: str = "uvicorn",
     ) -> None:
         self.data_dir = data_dir
         self.port = port
         self.base_path = base_path
         self.with_frontends = with_frontends
+        self.extra_env = dict(extra_env or {})
+        self.server_impl = server_impl
         self.root = f"http://127.0.0.1:{port}"
         self.base_url = f"{self.root}{base_path}"
         self.log_path = data_dir.parent / f"server-{port}.log"
@@ -98,6 +108,8 @@ class SoluneServer:
             "--data-dir",
             str(self.data_dir),
         ]
+        if self.server_impl != "uvicorn":
+            cmd += ["--server", self.server_impl]
         if self.with_frontends:
             web_dist = REPO / "frontend" / "web" / "dist"
             admin_dist = REPO / "frontend" / "admin" / "dist"
@@ -112,6 +124,7 @@ class SoluneServer:
             "SOLUNE_TRANSCODE_IDLE_SECONDS": "20",
             "SOLUNE_MARKET_URLS": "[]",
             "SOLUNE_MARKET_MIRRORS": "[]",
+            **self.extra_env,
         }
         log = self.log_path.open("wb")
         self._log = log
@@ -385,6 +398,544 @@ def generate_media(root: Path) -> dict[str, Path]:
     return {"movies": movies, "series": series, "music": music, "photos": photos}
 
 
+class FakeServices:
+    """Local HTTP server implementing WebDAV + third-party plugin endpoints for live tests."""
+
+    def __init__(self, media: dict[str, Path]) -> None:
+        self.port = free_port()
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.files: dict[str, bytes] = {}
+        self.hooks: list[dict[str, Any]] = []
+        self.lock = threading.Lock()
+        movie_dir = media["movies"] / "系统测试电影 (2024)"
+        movie_file = next(movie_dir.glob("*.mp4"))
+        movie_bytes = movie_file.read_bytes()
+        poster_bytes = (movie_dir / "poster.jpg").read_bytes()
+        photo_bytes = (media["photos"] / "系统测试相册" / "01.jpg").read_bytes()
+        self.image_bytes = poster_bytes
+        self.avatar_bytes = photo_bytes
+        remote_root = "/dav/Movies/远程测试电影 (2024)"
+        self.files[f"{remote_root}/远程测试电影.2024.mp4"] = movie_bytes
+        self.files[f"{remote_root}/movie.nfo"] = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n<movie>'
+            "<title>远程 NFO 电影</title><year>2024</year><rating>7.9</rating>"
+            "<plot>来自 WebDAV 远程存储的电影。</plot><genre>科幻</genre>"
+            "</movie>\n"
+        ).encode()
+        self.files[f"{remote_root}/poster.jpg"] = poster_bytes
+        self.files["/files/test.zh.srt"] = ("1\n00:00:00,100 --> 00:00:01,300\n在线下载字幕\n").encode()
+        self.server = ThreadingHTTPServer(("127.0.0.1", self.port), self._make_handler())
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def proxy_url(self) -> str:
+        return self.base_url
+
+    def close(self) -> None:
+        with contextlib.suppress(Exception):
+            self.server.shutdown()
+        with contextlib.suppress(Exception):
+            self.server.server_close()
+        with contextlib.suppress(Exception):
+            self.thread.join(timeout=3)
+
+    def _make_handler(self):
+        service = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args: Any) -> None:
+                pass
+
+            def _read_body(self) -> bytes:
+                length = int(self.headers.get("Content-Length") or 0)
+                return self.rfile.read(length) if length > 0 else b""
+
+            def _send(
+                self,
+                status: int,
+                body: bytes,
+                content_type: str = "application/json; charset=utf-8",
+                extra_headers: dict[str, str] | None = None,
+            ) -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                for key, value in (extra_headers or {}).items():
+                    self.send_header(key, value)
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+
+            def _json(self, payload: Any, status: int = 200) -> None:
+                self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+            def do_GET(self) -> None:
+                service._dispatch(self, "GET", b"")
+
+            def do_POST(self) -> None:
+                service._dispatch(self, "POST", self._read_body())
+
+            def do_PROPFIND(self) -> None:
+                service._dispatch(self, "PROPFIND", self._read_body())
+
+        return Handler
+
+    def _xml_response(self, entries: list[str]) -> bytes:
+        xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<d:multistatus xmlns:d="DAV:">' + "".join(entries) + "</d:multistatus>"
+        )
+        return xml.encode("utf-8")
+
+    def _webdav_propfind(self, path: str, depth: str) -> tuple[int, bytes]:
+        decoded = unquote(path)
+        is_file = decoded in self.files
+        rel = decoded[len("/dav") :].strip("/")
+        prefix = f"/dav/{rel}/" if rel else "/dav/"
+        children = [key for key in self.files if key.startswith(prefix)]
+        is_dir = bool(prefix) and (not rel or any(key.startswith(prefix) for key in self.files))
+        if not is_file and not is_dir:
+            return 404, b""
+        modified = "Wed, 21 Oct 2025 07:28:00 GMT"
+        entries: list[str] = []
+        if is_file:
+            entries.append(
+                "<d:response><d:href>"
+                + quote(decoded)
+                + "</d:href><d:propstat><d:prop><d:resourcetype/>"
+                + f"<d:getcontentlength>{len(self.files[decoded])}</d:getcontentlength>"
+                + f"<d:getlastmodified>{modified}</d:getlastmodified>"
+                + "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            )
+            return 207, self._xml_response(entries)
+        dir_href = quote(prefix)
+        entries.append(
+            "<d:response><d:href>"
+            + dir_href
+            + "</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>"
+            + f"<d:getlastmodified>{modified}</d:getlastmodified>"
+            + "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        )
+        if depth != "0":
+            seen_dirs: set[str] = set()
+            for key in children:
+                remainder = key[len(prefix) :]
+                if "/" in remainder:
+                    name = remainder.split("/", 1)[0]
+                    if name in seen_dirs:
+                        continue
+                    seen_dirs.add(name)
+                    entries.append(
+                        "<d:response><d:href>"
+                        + quote(prefix + name + "/")
+                        + "</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>"
+                        + f"<d:getlastmodified>{modified}</d:getlastmodified>"
+                        + "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                    )
+                else:
+                    entries.append(
+                        "<d:response><d:href>"
+                        + quote(key)
+                        + "</d:href><d:propstat><d:prop><d:resourcetype/>"
+                        + f"<d:getcontentlength>{len(self.files[key])}</d:getcontentlength>"
+                        + f"<d:getlastmodified>{modified}</d:getlastmodified>"
+                        + "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                    )
+        return 207, self._xml_response(entries)
+
+    def _dispatch(self, handler: Any, method: str, body: bytes) -> None:
+        parsed = urlparse(handler.path)
+        path = unquote(parsed.path)
+        query = parse_qs(parsed.query)
+        if method == "GET" and path in self.files and not path.endswith(".json"):
+            data = self.files[path]
+            ctype = "image/jpeg" if path.lower().endswith((".jpg", ".jpeg")) else "application/octet-stream"
+            if path.endswith((".srt", ".vtt", ".txt")):
+                ctype = "text/plain; charset=utf-8"
+            handler._send(200, data, ctype)
+            return
+        if path.startswith("/dav"):
+            if method == "PROPFIND":
+                depth = handler.headers.get("Depth") or "0"
+                status, payload = self._webdav_propfind(path, depth)
+                handler._send(status, payload, "application/xml; charset=utf-8")
+                return
+            if method == "GET":
+                data = self.files.get(path)
+                if data is None:
+                    handler._send(404, b"not found", "text/plain")
+                    return
+                ctype = (
+                    "image/jpeg" if path.lower().endswith((".jpg", ".jpeg")) else "application/octet-stream"
+                )
+                handler._send(200, data, ctype)
+                return
+        if path == "/hook" and method == "POST":
+            try:
+                payload = json.loads(body.decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            with self.lock:
+                self.hooks.append(payload)
+            handler._json({"ok": True})
+            return
+        if path.startswith("/images/") or path.startswith("/tmdb-images/"):
+            if "avatar" in path:
+                handler._send(200, self.avatar_bytes, "image/jpeg")
+            else:
+                handler._send(200, self.image_bytes, "image/jpeg")
+            return
+        if path.startswith("/market/") and method == "GET":
+            data = self.files.get(path)
+            if data is None:
+                handler._send(404, b"not found", "text/plain")
+                return
+            ctype = "application/json" if path.endswith(".json") else "application/zip"
+            handler._send(200, data, ctype)
+            return
+        if path == "/bangumi/v0/search/subjects" and method == "POST":
+            try:
+                keyword = str(json.loads(body.decode("utf-8") or "{}").get("keyword") or "")
+            except ValueError:
+                keyword = ""
+            rows: list[dict[str, Any]] = []
+            if "待确认匹配" in keyword:
+                rows = [
+                    {
+                        "id": 502,
+                        "name": "Unrelated Candidate A",
+                        "name_cn": "完全不相关的候选甲",
+                        "date": "1900-01-01",
+                        "summary": "低置信度候选",
+                        "images": {},
+                    }
+                ]
+            elif "待确认忽略" in keyword:
+                rows = [
+                    {
+                        "id": 503,
+                        "name": "Unrelated Candidate B",
+                        "name_cn": "完全不相关的候选乙",
+                        "date": "1900-01-01",
+                        "summary": "低置信度候选",
+                        "images": {},
+                    }
+                ]
+            elif "插件测试电影" in keyword:
+                rows = [
+                    {
+                        "id": 501,
+                        "name": "Plugin Test Movie",
+                        "name_cn": "插件测试电影",
+                        "date": "2024-05-01",
+                        "summary": "Bangumi 候选",
+                        "images": {"large": f"{self.base_url}/images/bangumi.jpg"},
+                    }
+                ]
+            handler._json({"data": rows})
+            return
+        if path.startswith("/bangumi/v0/subjects/") and method == "GET":
+            subject_id = path.rsplit("/", 1)[-1]
+            names = {
+                "501": ("Bangumi 更新电影", "Plugin Test Movie", "2024-05-01", "Bangumi 插件测试简介", 8.7),
+                "502": ("匹配成功电影", "Matched Movie", "2024-07-01", "通过待确认队列匹配。", 7.5),
+                "503": ("忽略候选也不应应用", "Ignored Movie", "2024-08-01", "不应被应用。", 6.0),
+            }
+            if subject_id not in names:
+                handler._send(404, b"")
+                return
+            title_cn, title_orig, date, summary, score = names[subject_id]
+            handler._json(
+                {
+                    "id": int(subject_id),
+                    "name": title_orig,
+                    "name_cn": title_cn,
+                    "date": date,
+                    "summary": summary,
+                    "rating": {"score": score},
+                    "tags": [{"name": "科幻"}, {"name": "测试"}],
+                    "images": {"large": f"{self.base_url}/images/bangumi-{subject_id}.jpg"},
+                }
+            )
+            return
+        if path == "/bangumi/v0/episodes" and method == "GET":
+            handler._json({"data": []})
+            return
+        if path == "/ai/v1/chat/completions" and method == "POST":
+            try:
+                messages = json.loads(body.decode("utf-8") or "{}").get("messages") or []
+            except ValueError:
+                messages = []
+            system = str(messages[0].get("content") if messages else "")
+            if "搜索助手" in system:
+                content = json.dumps(
+                    {
+                        "keywords": ["插件测试电影"],
+                        "kinds": ["movie"],
+                        "genres": [],
+                        "yearFrom": 2020,
+                        "yearTo": None,
+                        "explanation": "AI 理解：找到插件测试电影",
+                    },
+                    ensure_ascii=False,
+                )
+            elif "字幕翻译" in system:
+                content = "WEBVTT\n\n00:00:00.100 --> 00:00:01.300\nAI translated subtitle\n"
+            else:
+                content = "{}"
+            handler._json({"choices": [{"message": {"content": content}}]})
+            return
+        if path == "/dandanplay/api/v2/search/episodes" and method == "GET":
+            handler._json({"animes": [{"episodes": [{"episodeId": 777, "episodeTitle": "第1集"}]}]})
+            return
+        if path.startswith("/dandanplay/api/v2/comment/") and method == "GET":
+            handler._json(
+                {
+                    "comments": [
+                        {"t": 0.1, "c": 16777215, "m": 1, "content": "弹幕一"},
+                        {"t": 0.1, "c": 16777215, "m": 1, "content": "弹幕一"},
+                        {"t": 1.2, "c": 16711680, "m": 1, "content": "弹幕二"},
+                    ]
+                }
+            )
+            return
+        if path == "/opensubtitles/api/v1/subtitles" and method == "GET":
+            handler._json(
+                {
+                    "data": [
+                        {
+                            "attributes": {
+                                "language": "zh-cn",
+                                "release": "系统测试剧集.S01E01",
+                                "download_count": 42,
+                                "feature_details": {"title": "系统测试剧集"},
+                                "files": [
+                                    {
+                                        "file_id": 9001,
+                                        "file_name": "test.zh.srt",
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                }
+            )
+            return
+        if path == "/opensubtitles/api/v1/download" and method == "POST":
+            handler._json(
+                {
+                    "link": f"{self.base_url}/files/test.zh.srt",
+                    "file_name": "test.zh.srt",
+                }
+            )
+            return
+        if path == "/tmdb/3/search/movie" and method == "GET":
+            q = str((query.get("query") or [""])[0])
+            if "TMDB" not in q:
+                handler._json({"results": []})
+                return
+            handler._json(
+                {
+                    "results": [
+                        {
+                            "id": 601,
+                            "title": "TMDB 插件电影",
+                            "original_title": "TMDB Plugin Movie",
+                            "release_date": "2024-06-01",
+                            "overview": "TMDB 简介",
+                            "poster_path": "/poster.jpg",
+                            "backdrop_path": "/backdrop.jpg",
+                            "popularity": 80,
+                        }
+                    ]
+                }
+            )
+            return
+        if path == "/tmdb/3/search/tv" and method == "GET":
+            handler._json({"results": []})
+            return
+        if path == "/tmdb/3/movie/601" and method == "GET":
+            handler._json(
+                {
+                    "id": 601,
+                    "title": "TMDB 插件电影",
+                    "original_title": "TMDB Plugin Movie",
+                    "release_date": "2024-06-01",
+                    "overview": "TMDB 完整简介",
+                    "poster_path": "/poster.jpg",
+                    "backdrop_path": "/backdrop.jpg",
+                    "genres": [{"name": "科幻"}, {"name": "冒险"}],
+                    "production_countries": [{"name": "中国大陆"}],
+                    "credits": {
+                        "cast": [
+                            {
+                                "name": "TMDB 演员",
+                                "character": "主角",
+                                "profile_path": "/avatar.jpg",
+                            }
+                        ],
+                        "crew": [{"name": "TMDB 导演", "job": "Director"}],
+                    },
+                    "external_ids": {"imdb_id": "tt601"},
+                    "images": {
+                        "logos": [
+                            {
+                                "file_path": "/logo.png",
+                                "iso_639_1": "zh",
+                                "vote_average": 9.0,
+                            }
+                        ]
+                    },
+                    "keywords": {"keywords": [{"name": "太空"}]},
+                    "networks": [],
+                    "production_companies": [{"name": "测试影业"}],
+                    "spoken_languages": [{"english_name": "Mandarin"}],
+                    "tagline": "测试标语",
+                    "homepage": "https://example.invalid/tmdb",
+                    "status": "Released",
+                    "budget": 1000,
+                    "revenue": 2000,
+                    "runtime": 100,
+                    "vote_average": 8.4,
+                    "content_ratings": {"results": [{"iso_3166_1": "US", "rating": "R"}]},
+                    "seasons": [],
+                }
+            )
+            return
+        if path == "/douban/j/subject_suggest" and method == "GET":
+            q = str((query.get("q") or [""])[0])
+            rows = []
+            if "豆瓣插件电影" in q:
+                rows = [
+                    {
+                        "id": "701",
+                        "title": "豆瓣插件电影",
+                        "sub_title": "Douban Plugin Movie",
+                        "year": "2024",
+                        "img": f"{self.base_url}/images/douban.jpg",
+                        "type": "movie",
+                    }
+                ]
+            handler._json(rows)
+            return
+        if path.startswith("/douban/subject/") and method == "GET":
+            if path.rstrip("/").endswith("/701"):
+                html = (
+                    "<html><head>"
+                    f'<meta property="og:image" content="{self.base_url}/images/douban.jpg" />'
+                    "</head><body>"
+                    '<span property="v:itemreviewed"> 豆瓣插件电影 </span>'
+                    '<span class="year">(2024)</span>'
+                    '<strong property="v:average"> 8.8 </strong>'
+                    '<span property="v:summary"> 豆瓣插件测试简介。 </span>'
+                    '<span property="v:genre">剧情</span>'
+                    '<span class="pl">制片国家/地区:</span> 中国大陆<br/>'
+                    '<span property="v:initialReleaseDate" content="2024-03-01">2024-03-01</span>'
+                    '<span property="v:runtime" content="110">110分钟</span>'
+                    '<a rel="v:directedBy">豆瓣导演</a>'
+                    '<a rel="v:starring">豆瓣演员</a>'
+                    '<span class="pl">IMDb:</span> tt701<br/>'
+                    "</body></html>"
+                )
+                handler._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+                return
+            handler._send(404, b"")
+            return
+        handler._send(404, b"not found", "text/plain")
+
+    def configure_market(self) -> str:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        private_key = Ed25519PrivateKey.generate()
+        public_b64 = base64.b64encode(
+            private_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        ).decode("ascii")
+        entries: list[dict[str, Any]] = []
+        for version, comment in (("1.0.0", "进程插件弹幕"), ("2.0.0", "进程插件弹幕 v2")):
+            manifest = "\n".join(
+                [
+                    "[plugin]",
+                    'id = "acme.process-danmaku"',
+                    'name = "进程弹幕插件"',
+                    f'version = "{version}"',
+                    'solune_api = ">=1.0,<2.0"',
+                    'type = ["code"]',
+                    'runtime = "process"',
+                    'description = "测试用进程外弹幕插件"',
+                    "",
+                    "[process]",
+                    f'command = [{json.dumps(sys.executable)}, "worker.py"]',
+                    'sandbox = "auto"',
+                    "memory_mb = 256",
+                    "max_processes = 16",
+                    "max_files = 128",
+                    "",
+                    "[[capabilities]]",
+                    'point = "danmaku.provider"',
+                    'name = "process-danmaku"',
+                    "priority = 90",
+                    "",
+                ]
+            )
+            worker = (
+                "import json, sys\n"
+                f"VERSION = {json.dumps(version)}\n"
+                f"COMMENT = {json.dumps(comment, ensure_ascii=False)}\n"
+                "for line in sys.stdin:\n"
+                "    line = line.strip()\n"
+                "    if not line:\n"
+                "        continue\n"
+                "    try:\n"
+                "        request = json.loads(line)\n"
+                "    except Exception:\n"
+                "        continue\n"
+                "    method = request.get('method')\n"
+                "    if method == 'ping':\n"
+                "        result = {'ok': True, 'version': VERSION}\n"
+                "    elif method == 'fetch_comments':\n"
+                "        result = [{'time': 0.5, 'mode': 1, 'color': 16711680, 'text': COMMENT}]\n"
+                "    elif method == 'on_event':\n"
+                "        result = True\n"
+                "    elif method == 'search_subtitles':\n"
+                "        result = []\n"
+                "    else:\n"
+                "        result = None\n"
+                "    print(json.dumps({'id': request.get('id'), 'result': result}, ensure_ascii=False), flush=True)\n"
+            )
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("solune-plugin.toml", manifest)
+                archive.writestr("worker.py", worker)
+            data = buffer.getvalue()
+            sha = hashlib.sha256(data).hexdigest()
+            filename = f"acme-process-danmaku-{version}.zip"
+            self.files[f"/market/packages/{filename}"] = data
+            entry: dict[str, Any] = {
+                "id": "acme.process-danmaku",
+                "version": version,
+                "name": "进程弹幕插件",
+                "description": "测试用进程外弹幕插件",
+                "type": ["code"],
+                "authors": ["System Test"],
+                "license": "MIT",
+                "download_url": f"{self.base_url}/market/packages/{filename}",
+                "filename": filename,
+                "sha256": sha,
+            }
+            message = f"{entry['id']}:{entry['version']}:{sha}".encode()
+            entry["signature"] = base64.b64encode(private_key.sign(message)).decode("ascii")
+            entries.append(entry)
+        index = {"name": "系统测试插件市场", "version": 1, "plugins": entries}
+        self.files["/market/index.json"] = json.dumps(index, ensure_ascii=False).encode("utf-8")
+        return public_b64
+
+
 def wait_job(api: Api, job_id: str, timeout: float = 60.0) -> dict[str, Any]:
     deadline = time.time() + timeout
     last: dict[str, Any] = {}
@@ -420,6 +971,101 @@ def find_top_item(api: Api, library_id: str, title: str) -> dict[str, Any]:
     raise SystemTestFailure(f"no items in library {library_id} while looking for {title!r}")
 
 
+def plugin_config(api: Api, plugin_id: str, config: dict[str, Any]) -> None:
+    api.put(f"/api/v1/admin/plugins/{plugin_id}/config", json={"config": config})
+
+
+def wait_until(predicate: Any, *, timeout: float = 10.0, interval: float = 0.1, description: str = "") -> Any:
+    deadline = time.time() + timeout
+    last: Any = None
+    while time.time() < deadline:
+        last = predicate()
+        if last:
+            return last
+        time.sleep(interval)
+    raise SystemTestFailure(f"timed out waiting for {description or 'condition'}: {last!r}")
+
+
+def scan_new_library(
+    api: Api, name: str, kind: str, paths: list[dict[str, Any]], *, expect_failed: int = 0
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    created = api.post(
+        "/api/v1/admin/libraries",
+        json={"name": name, "kind": kind, "paths": paths},
+    ).json()["library"]
+    result = scan_library(api, created["id"])
+    if result["failed"] != expect_failed:
+        raise SystemTestFailure(f"library scan {name} failed: {result}")
+    items = api.get(f"/api/v1/libraries/{created['id']}/items", params={"page_size": 100}).json()["items"]
+    return created, items
+
+
+def recv_party_message(socket: Any, wanted: str, timeout: float = 6.0) -> dict[str, Any]:
+    return recv_party_until(socket, wanted, lambda _message: True, timeout=timeout)
+
+
+def recv_party_until(socket: Any, wanted: str, predicate: Any, timeout: float = 6.0) -> dict[str, Any]:
+    deadline = time.time() + timeout
+    seen: list[str] = []
+    while time.time() < deadline:
+        try:
+            raw = socket.recv(timeout=max(0.1, deadline - time.time()))
+        except TimeoutError:
+            continue
+        message = json.loads(raw)
+        seen.append(str(message.get("type")))
+        if message.get("type") == wanted and predicate(message):
+            return message
+    raise SystemTestFailure(f"no matching {wanted!r} party message; saw {seen}")
+
+
+def run_party_websocket_test(api: Api, room_id: str, host_id: str, guest_name: str) -> None:
+    from websockets.sync.client import connect
+
+    ws_base = api.base_url.replace("http://", "ws://", 1)
+    host_ticket = api.post("/api/v1/ws/ticket").json()["ticket"]
+    guest_ticket = api.post("/api/v1/ws/ticket", user="guest").json()["ticket"]
+    with (
+        connect(
+            f"{ws_base}/api/v1/party/{room_id}/ws?ticket={quote(host_ticket)}", open_timeout=5, proxy=None
+        ) as host_ws,
+        connect(
+            f"{ws_base}/api/v1/party/{room_id}/ws?ticket={quote(guest_ticket)}", open_timeout=5, proxy=None
+        ) as guest_ws,
+    ):
+        host_state = recv_party_message(host_ws, "state")
+        assert host_state["roomId"] == room_id and host_state["hostId"] == host_id
+        guest_state = recv_party_message(guest_ws, "state")
+        assert guest_state["roomId"] == room_id and len(guest_state["members"]) >= 2
+        members_msg = recv_party_until(
+            host_ws, "members", lambda message: len(message.get("members") or []) >= 2
+        )
+        assert len(members_msg["members"]) >= 2
+        # Guest controls are rejected with a structured error.
+        guest_ws.send(json.dumps({"type": "control", "action": "play", "positionMs": 100}))
+        error = recv_party_message(guest_ws, "error")
+        assert error["code"] == "not_host"
+        # Host playback control broadcasts sync to everyone.
+        host_ws.send(json.dumps({"type": "control", "action": "play", "positionMs": 1234}))
+        host_sync = recv_party_message(host_ws, "sync")
+        guest_sync = recv_party_message(guest_ws, "sync")
+        assert host_sync["paused"] is False and guest_sync["paused"] is False
+        assert abs(int(guest_sync["positionMs"]) - 1234) < 3000
+        assert guest_sync["hostId"] == host_id
+        # Chat is broadcast to all members and persisted in the snapshot.
+        guest_ws.send(json.dumps({"type": "chat", "text": "  大家好  一起看  "}))
+        chat_host = recv_party_message(host_ws, "chat")
+        chat_guest = recv_party_message(guest_ws, "chat")
+        assert chat_host["text"] == "大家好 一起看" and chat_host["name"] == guest_name
+        assert chat_guest["text"] == "大家好 一起看"
+        # Ping/pong keeps long-lived rooms alive.
+        guest_ws.send(json.dumps({"type": "ping"}))
+        assert recv_party_message(guest_ws, "pong")["type"] == "pong"
+        snapshot = api.get(f"/api/v1/party/{room_id}", user="guest").json()["room"]
+        assert any(entry["text"] == "大家好 一起看" for entry in snapshot["chats"])
+        assert len(snapshot["members"]) >= 2
+
+
 # --------------------------------------------------------------------------- #
 # Main system test flow
 # --------------------------------------------------------------------------- #
@@ -429,8 +1075,19 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
     workdir = Path(tempfile.mkdtemp(prefix="solune-system-"))
     data_dir = workdir / "data"
     media = generate_media(workdir / "media")
+    fake = FakeServices(media)
+    market_public_key = fake.configure_market()
     port = free_port()
-    server = SoluneServer(data_dir=data_dir, port=port, with_frontends=keep_frontends)
+    server = SoluneServer(
+        data_dir=data_dir,
+        port=port,
+        with_frontends=keep_frontends,
+        extra_env={
+            "SOLUNE_MARKET_URLS": json.dumps([f"{fake.base_url}/market/index.json"]),
+            "SOLUNE_MARKET_MIRRORS": "[]",
+            "SOLUNE_MARKET_PUBLIC_KEY": market_public_key,
+        },
+    )
     api: Api | None = None
     restored: SoluneServer | None = None
     try:
@@ -460,6 +1117,8 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
         )
         admin_payload = setup.json()
         api.tokens["admin"] = admin_payload["accessToken"]
+        # Keep the run deterministic/offline: the experimental Douban provider must not hit the network.
+        plugin_config(api, "metadata.douban", {"enabled": False})
         api.get("/api/v1/auth/me")
         api.patch("/api/v1/auth/me", json={"preferences": {"theme": "dark"}})
 
@@ -655,22 +1314,30 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
         api.get("/api/v1/me/history")
         api.get("/api/v1/search", params={"q": "系统测试", "limit": 20})
         api.get("/api/v1/search/suggest", params={"q": "系统"})
-        assistant = api.post("/api/v1/search/assistant", json={"q": "2020 年之后的科幻电影"})
-        assert assistant.json()["query"]
+        assistant = api.post("/api/v1/search/assistant", json={"q": "2020 年之后的科幻电影"}).json()
+        assert assistant["query"] and assistant["interpretation"]["provider"] == "local"
 
         # ---- skip marks + auto detection + danmaku ---------------------------------------------
         api.get(f"/api/v1/items/{episode['id']}/skip-marks")
-        api.put(
+        saved_mark = api.put(
             f"/api/v1/items/{episode['id']}/skip-marks/intro",
             json={"startMs": 100, "endMs": 900},
-        )
+        ).json()
+        assert saved_mark["intro"] == {"startMs": 100, "endMs": 900}
+        # Episodes inherit marks stored on the series target.
+        sibling_marks = api.get(f"/api/v1/items/{episodes[1]['id']}/skip-marks").json()
+        assert sibling_marks["targetId"] == saved_mark["targetId"]
+        assert sibling_marks["intro"] == {"startMs": 100, "endMs": 900}
         api.delete(f"/api/v1/items/{episode['id']}/skip-marks/intro")
         auto_marks = api.post(f"/api/v1/items/{episode['id']}/skip-marks/auto")
-        assert "detection" in auto_marks.json()
-        api.get(f"/api/v1/items/{episode['id']}/danmaku", params={"refresh": "false"})
+        detection = auto_marks.json()["detection"]
+        assert {"intro", "outro", "episodes", "notes"} <= set(detection)
+        danmaku_empty = api.get(f"/api/v1/items/{episode['id']}/danmaku", params={"refresh": "false"})
+        assert danmaku_empty.json()["count"] == 0
 
         # ---- playback: direct, remux HLS, progress, subtitles, media ---------------------------
-        api.get("/api/v1/playback/profiles")
+        profiles = api.get("/api/v1/playback/profiles").json()["items"]
+        assert {"auto", "1080p", "720p", "480p"} <= {entry["id"] for entry in profiles}
         caps = {
             "containers": ["mp4", "webm"],
             "videoCodecs": ["h264", "vp9"],
@@ -733,7 +1400,31 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
         init_path = hls_url.rsplit("/", 1)[0] + "/init.mp4"
         init = api.get(init_path, user=None)
         assert init.status_code == 200 and len(init.content) > 0
+        segment_names = [name for name in re.findall(r"[^\s#]+\.m4s", playlist.text)]
+        if segment_names:
+            segment = api.get(hls_url.rsplit("/", 1)[0] + "/" + segment_names[0], user=None)
+            assert segment.status_code == 200 and len(segment.content) > 0
+        # Active transcode sessions surface in admin overview/system stats.
+        system_live = api.get("/api/v1/admin/system").json()
+        assert system_live["transcode"]["maxConcurrent"] >= 1
+        overview_live = api.get("/api/v1/admin/overview").json()
+        assert "activeSessions" in overview_live
         api.post(f"/api/v1/playback/sessions/{session_id}/stop")
+        api.get(hls_url, user=None, expect=404)
+        # Explicit quality preference selects the requested transcode profile.
+        profiled = api.post(
+            "/api/v1/playback/decide",
+            json={
+                "itemId": remux_movie["id"],
+                "capabilities": {**remux_caps, "videoCodecs": ["vp9"]},
+                "preferences": {"quality": "480p"},
+            },
+        ).json()
+        assert profiled["mode"] == "transcode"
+        assert profiled["profile"] and profiled["profile"]["id"] == "480p"
+        assert profiled["profile"]["maxrateKbps"] == 1400
+        if profiled.get("playbackId"):
+            api.post(f"/api/v1/playback/sessions/{profiled['playbackId']}/stop")
         api.post(
             "/api/v1/playback/progress",
             json={
@@ -802,7 +1493,34 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
             json={"username": GUEST["username"]},
         )
         api.get(f"/api/v1/me/collections/{collection['id']}/collaborators")
+        editor_view = api.get(f"/api/v1/me/collections/{collection['id']}", user="guest").json()["collection"]
+        assert editor_view["role"] == "editor"
+        editor_patch = api.patch(
+            f"/api/v1/me/collections/{collection['id']}",
+            user="guest",
+            json={"name": "协作者改名片单", "description": "协作者可以编辑描述"},
+        ).json()["collection"]
+        assert editor_patch["name"] == "协作者改名片单" and editor_patch["role"] == "editor"
+        editor_removed = api.delete(
+            f"/api/v1/me/collections/{collection['id']}/items/{movie['id']}", user="guest"
+        ).json()["collection"]
+        assert all(entry["id"] != movie["id"] for entry in editor_removed["items"])
+        restored_collection = api.post(
+            f"/api/v1/me/collections/{collection['id']}/items",
+            user="guest",
+            json={"itemId": movie["id"]},
+        ).json()["collection"]
+        assert any(entry["id"] == movie["id"] for entry in restored_collection["items"])
+        api.post(f"/api/v1/me/collections/{collection['id']}/share", user="guest", expect=403)
+        api.delete(f"/api/v1/me/collections/{collection['id']}", user="guest", expect=403)
+        api.post(
+            f"/api/v1/me/collections/{collection['id']}/collaborators",
+            user="guest",
+            json={"username": ADMIN["username"]},
+            expect=403,
+        )
         api.delete(f"/api/v1/me/collections/{collection['id']}/collaborators/{guest_id}")
+        api.get(f"/api/v1/me/collections/{collection['id']}", user="guest", expect=404)
 
         # ---- subscriptions ---------------------------------------------------------------------
         api.post("/api/v1/me/subscriptions", json={"seriesId": series_top["id"]})
@@ -813,7 +1531,7 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
         # ---- party + WS ticket + casting -------------------------------------------------------
         room = api.post("/api/v1/party", json={"itemId": movie["id"]}).json()["room"]
         api.get(f"/api/v1/party/{room['roomId']}")
-        api.post("/api/v1/ws/ticket")
+        run_party_websocket_test(api, room["roomId"], admin_payload["user"]["id"], "系统测试访客")
         api.get("/api/v1/cast/devices")
         api.post(
             "/api/v1/cast/play",
@@ -854,6 +1572,321 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
         api.post("/api/v1/admin/market/update", json={"pluginId": "example.missing"}, expect=(422, 404, 502))
         api.post("/api/v1/admin/market/uninstall", json={"pluginId": "kinds.core"}, expect=422)
 
+        # ---- live third-party plugin chains against local fake services -------------------------
+        plugin_root = workdir / "plugin-media" / "movies"
+        for folder_name, filename in (
+            ("插件测试电影 (2024)", "插件测试电影.2024.1080p.mp4"),
+            ("TMDB插件电影 (2024)", "TMDB插件电影.2024.1080p.mp4"),
+            ("豆瓣插件电影 (2024)", "豆瓣插件电影.2024.1080p.mp4"),
+            ("待确认匹配电影 (2024)", "待确认匹配电影.2024.1080p.mp4"),
+            ("待确认忽略电影 (2024)", "待确认忽略电影.2024.1080p.mp4"),
+        ):
+            make_video(plugin_root / folder_name / filename, duration=1.0)
+
+        plugin_config(
+            api,
+            "metadata.bangumi",
+            {
+                "enabled": True,
+                "base_url": f"{fake.base_url}/bangumi",
+                "access_token": "",
+            },
+        )
+        _, plugin_movies = scan_new_library(
+            api, "插件元数据电影库", "movie", [{"rootPath": str(plugin_root)}]
+        )
+        if len(plugin_movies) != 5:
+            raise SystemTestFailure(f"expected 5 plugin test movies, got {len(plugin_movies)}")
+        bangumi_item = next(
+            (entry for entry in plugin_movies if entry["title"] == "Bangumi 更新电影"),
+            None,
+        )
+        if bangumi_item is None:
+            raise SystemTestFailure(f"Bangumi metadata not applied: {[i['title'] for i in plugin_movies]}")
+        bangumi_detail = item_detail(api, bangumi_item["id"])
+        assert bangumi_detail["ratings"].get("bangumi") == 8.7
+        assert "Bangumi 插件测试简介" in bangumi_detail["overview"]
+        assert "科幻" in bangumi_detail["tags"]
+        assert bangumi_detail["externalIds"].get("bangumi") == "501"
+        assert bangumi_detail["poster"]
+
+        review_entries = api.get("/api/v1/admin/review").json()["items"]
+        match_entry = next((e for e in review_entries if "待确认匹配电影" in e["item"]["title"]), None)
+        ignore_entry = next((e for e in review_entries if "待确认忽略电影" in e["item"]["title"]), None)
+        if match_entry is None or ignore_entry is None:
+            raise SystemTestFailure(f"expected low-confidence review entries, got {review_entries}")
+        assert match_entry["candidates"] and match_entry["candidates"][0]["score"] < 0.45
+        matched = api.post(
+            f"/api/v1/admin/items/{match_entry['item']['id']}/match",
+            json={"candidateId": match_entry["candidates"][0]["id"]},
+        ).json()
+        assert matched["outcome"] == "applied" and matched["item"]["title"] == "匹配成功电影"
+        api.post(f"/api/v1/admin/items/{ignore_entry['item']['id']}/ignore")
+        ignored_detail = item_detail(api, ignore_entry["item"]["id"])
+        assert ignored_detail["title"] == "待确认忽略电影" and ignored_detail["status"] == "ready"
+        remaining_review = api.get("/api/v1/admin/review").json()["items"]
+        assert not any(
+            entry["item"]["id"] in {match_entry["item"]["id"], ignore_entry["item"]["id"]}
+            for entry in remaining_review
+        )
+
+        plugin_config(
+            api,
+            "metadata.tmdb",
+            {
+                "language": "zh-CN",
+                "api_key": "test-key",
+                "access_token": "",
+                "base_url": f"{fake.base_url}/tmdb/3",
+                "image_base_url": f"{fake.base_url}/tmdb-images",
+            },
+        )
+        tmdb_item = next((entry for entry in plugin_movies if "TMDB" in entry["title"]), None)
+        if tmdb_item is None:
+            raise SystemTestFailure("TMDB item missing")
+        tmdb_result = api.post(f"/api/v1/admin/items/{tmdb_item['id']}/enrich").json()
+        assert tmdb_result["outcome"] == "applied"
+        tmdb_detail = item_detail(api, tmdb_item["id"])
+        assert tmdb_detail["title"] == "TMDB 插件电影" and tmdb_detail["ratings"].get("tmdb") == 8.4
+        assert tmdb_detail["extra"].get("tagline") == "测试标语"
+        assert "太空" in (tmdb_detail["extra"].get("keywords") or [])
+        assert tmdb_detail["ageRating"] == 18
+        assert (
+            tmdb_detail["externalIds"].get("imdb_id") or tmdb_detail["externalIds"].get("imdb")
+        ) == "tt601"
+        assert tmdb_detail["poster"] and tmdb_detail["backdrop"]
+        actor = next((member for member in tmdb_detail["cast"] if member["name"] == "TMDB 演员"), None)
+        if actor is None or not actor["avatar"]:
+            raise SystemTestFailure(f"TMDB cast/avatar missing: {tmdb_detail['cast']}")
+
+        plugin_config(
+            api,
+            "metadata.douban",
+            {"enabled": True, "base_url": f"{fake.base_url}/douban"},
+        )
+        douban_item = next((entry for entry in plugin_movies if "豆瓣" in entry["title"]), None)
+        if douban_item is None:
+            raise SystemTestFailure("Douban item missing")
+        douban_result = api.post(f"/api/v1/admin/items/{douban_item['id']}/enrich").json()
+        assert douban_result["outcome"] == "applied"
+        douban_detail = item_detail(api, douban_item["id"])
+        assert douban_detail["ratings"].get("douban") == 8.8
+        assert "豆瓣插件测试简介" in douban_detail["overview"]
+        assert (
+            douban_detail["externalIds"].get("imdb_id") or douban_detail["externalIds"].get("imdb")
+        ) == "tt701"
+        assert any(member["name"] == "豆瓣导演" for member in douban_detail["cast"])
+        # Disable network metadata providers again for the remaining scans.
+        plugin_config(api, "metadata.bangumi", {"enabled": False})
+        plugin_config(api, "metadata.tmdb", {"api_key": "", "access_token": ""})
+        plugin_config(api, "metadata.douban", {"enabled": False})
+
+        # AI plugin: OpenAI-compatible local endpoint used for search + subtitle translation.
+        plugin_config(
+            api,
+            "ai.openai",
+            {
+                "enabled": True,
+                "base_url": f"{fake.base_url}/ai/v1",
+                "api_key": "test-key",
+                "model": "fake-model",
+                "timeout_seconds": 10,
+            },
+        )
+        ai_search = api.post("/api/v1/search/assistant", json={"q": "帮我找一下插件测试电影"}).json()
+        assert ai_search["interpretation"]["provider"] == "openai"
+        assert "插件测试电影" in ai_search["interpretation"]["keywords"]
+        assert "AI 理解" in ai_search["interpretation"]["explanation"]
+        translated = api.post(
+            f"/api/v1/media/subtitles/{subtitle_id}/translate",
+            json={"targetLanguage": "en"},
+        ).json()
+        assert translated["provider"] == "openai" and translated["cached"] is False
+        assert "AI translated subtitle" in translated["vtt"]
+        cached_translation = api.post(
+            f"/api/v1/media/subtitles/{subtitle_id}/translate",
+            json={"targetLanguage": "en"},
+        ).json()
+        assert cached_translation["provider"] == "cache" and cached_translation["cached"] is True
+        forced_translation = api.post(
+            f"/api/v1/media/subtitles/{subtitle_id}/translate",
+            json={"targetLanguage": "en", "force": True},
+        ).json()
+        assert forced_translation["provider"] == "openai" and forced_translation["cached"] is False
+
+        # Online subtitle provider: search -> download -> new playable subtitle track.
+        plugin_config(
+            api,
+            "subtitle.opensubtitles",
+            {
+                "enabled": True,
+                "api_key": "test-key",
+                "base_url": f"{fake.base_url}/opensubtitles/api/v1",
+                "languages": "zh-cn,en",
+            },
+        )
+        online_search = api.get(
+            f"/api/v1/items/{episode['id']}/subtitles/search", params={"query": "系统测试"}
+        ).json()
+        assert "opensubtitles" in online_search["providers"]
+        provider_result = next(
+            (item for item in online_search["items"] if item["provider"] == "opensubtitles"), None
+        )
+        if provider_result is None:
+            raise SystemTestFailure(f"OpenSubtitles fake result missing: {online_search}")
+        downloaded = api.post(
+            f"/api/v1/items/{episode['id']}/subtitles/download",
+            json={
+                "provider": provider_result["provider"],
+                "resultId": provider_result["id"],
+                "payload": provider_result["payload"],
+            },
+        ).json()["subtitle"]
+        assert downloaded["format"] == "srt" and downloaded["provider"] == "opensubtitles"
+        online_vtt = api.get(downloaded["url"], user=None)
+        assert online_vtt.text.startswith("WEBVTT") and "在线下载字幕" in online_vtt.text
+        ep_decision_after = api.post(
+            "/api/v1/playback/decide",
+            json={"itemId": episode["id"], "capabilities": caps, "preferences": {}},
+        ).json()
+        assert len(ep_decision_after["subtitles"]) > len(ep_decision["subtitles"])
+
+        # Danmaku provider: enable dandanplay against the fake endpoint, verify merge/dedupe/cache.
+        plugin_config(
+            api,
+            "danmaku.dandanplay",
+            {
+                "enabled": True,
+                "base_url": f"{fake.base_url}/dandanplay",
+                "app_id": "",
+                "app_secret": "",
+            },
+        )
+        danmaku_live = api.get(f"/api/v1/items/{episode['id']}/danmaku", params={"refresh": "true"}).json()
+        assert danmaku_live["providers"] == ["dandanplay"] and danmaku_live["count"] == 2
+        assert {entry["text"] for entry in danmaku_live["comments"]} == {"弹幕一", "弹幕二"}
+        danmaku_cached = api.get(f"/api/v1/items/{episode['id']}/danmaku").json()
+        assert danmaku_cached["cached"] is True and danmaku_cached["providers"] == ["cache"]
+
+        # WebDAV remote storage plugin: real HTTP PROPFIND/GET, scan, NFO metadata and playback.
+        remote_storage = api.post(
+            "/api/v1/admin/storages",
+            json={
+                "pluginId": "storage.webdav",
+                "name": "系统测试远程存储",
+                "config": {
+                    "url": f"{fake.base_url}/dav",
+                    "username": "tester",
+                    "password": "secret",
+                    "verify_tls": True,
+                },
+                "enabled": True,
+            },
+        ).json()["storage"]
+        remote_lib, remote_items = scan_new_library(
+            api,
+            "远程存储电影库",
+            "movie",
+            [{"rootPath": "/Movies", "storageId": remote_storage["id"]}],
+        )
+        assert remote_lib["paths"][0]["storageId"] == remote_storage["id"]
+        assert len(remote_items) == 1 and remote_items[0]["title"] == "远程 NFO 电影"
+        remote_detail = item_detail(api, remote_items[0]["id"])
+        assert remote_detail["poster"] and remote_detail["files"]
+        remote_play = api.post(
+            "/api/v1/playback/decide",
+            json={"itemId": remote_items[0]["id"], "capabilities": caps, "preferences": {}},
+        ).json()
+        assert remote_play["mode"] == "direct"
+        remote_stream = api.get(
+            f"/api/v1/media/files/{remote_play['fileId']}/stream",
+            headers={"Range": "bytes=0-1023"},
+            expect=206,
+        )
+        assert len(remote_stream.content) == 1024
+        assert list((data_dir / "cache" / "storage").rglob("manifest.json")), "remote cache manifest missing"
+        api.delete(f"/api/v1/admin/storages/{remote_storage['id']}", expect=422)
+        api.delete(f"/api/v1/admin/libraries/{remote_lib['id']}")
+        api.delete(f"/api/v1/admin/storages/{remote_storage['id']}")
+
+        # Watchlist + notification webhook: new episode scan must deliver a real HTTP callback.
+        plugin_config(
+            api,
+            "notify.webhook",
+            {"url": f"{fake.base_url}/hook", "events": "watchlist.new_episode"},
+        )
+        api.post(
+            "/api/v1/me/subscriptions",
+            user="guest",
+            json={"seriesId": series_top["id"]},
+        )
+        assert api.get(f"/api/v1/me/subscriptions/{series_top['id']}", user="guest").json()["subscribed"]
+        season_dir = media["series"] / "系统测试剧集" / "Season 1"
+        make_video(season_dir / "系统测试剧集.S01E03.1080p.mp4", duration=1.0)
+        scan_library(api, libraries["series"]["id"])
+        hook_event = wait_until(
+            lambda: next(
+                (
+                    hook
+                    for hook in list(fake.hooks)
+                    if hook.get("event") == "watchlist.new_episode"
+                    and hook.get("payload", {}).get("seriesId") == series_top["id"]
+                ),
+                None,
+            ),
+            description="watchlist webhook delivery",
+        )
+        hook_payload = hook_event["payload"]
+        assert guest_id in hook_payload["userIds"]
+        assert hook_payload["episodeNumber"] == 3
+        assert hook_payload["seriesTitle"]
+        season_after = item_detail(api, season_id)
+        assert any(child.get("episodeNumber") == 3 for child in season_after["children"])
+        api.delete(f"/api/v1/me/subscriptions/{series_top['id']}", user="guest")
+
+        # Marketplace + process-isolated plugin runtime: signed index -> install v1 -> update v2 -> uninstall.
+        market_view = api.get("/api/v1/admin/market", params={"refresh": "true"}).json()
+        entry = next((item for item in market_view["plugins"] if item["id"] == "acme.process-danmaku"), None)
+        if entry is None:
+            raise SystemTestFailure(f"market entry missing: {market_view}")
+        assert entry["signatureValid"] is True and entry["installed"] is False
+        assert entry["version"] == "2.0.0" and set(entry["availableVersions"]) == {"1.0.0", "2.0.0"}
+        installed = api.post(
+            "/api/v1/admin/market/install",
+            json={"pluginId": "acme.process-danmaku", "version": "1.0.0"},
+        ).json()
+        assert installed["ok"] is True and installed["version"] == "1.0.0"
+        assert installed["status"] == "running"
+        plugins_now = api.get("/api/v1/admin/plugins").json()["items"]
+        process_plugin = next((item for item in plugins_now if item["id"] == "acme.process-danmaku"), None)
+        if process_plugin is None:
+            raise SystemTestFailure("installed process plugin missing from plugin center")
+        assert process_plugin["enabled"] and process_plugin["status"] == "running"
+        with_process = api.get(f"/api/v1/items/{episode['id']}/danmaku", params={"refresh": "true"}).json()
+        assert "process-danmaku" in with_process["providers"] and "dandanplay" in with_process["providers"]
+        assert with_process["count"] == 3
+        assert {entry["text"] for entry in with_process["comments"]} >= {"进程插件弹幕", "弹幕一"}
+        market_installed = api.get("/api/v1/admin/market", params={"refresh": "true"}).json()
+        installed_entry = next(
+            item for item in market_installed["plugins"] if item["id"] == "acme.process-danmaku"
+        )
+        assert installed_entry["installedVersion"] == "1.0.0" and installed_entry["updateAvailable"] is True
+        updated = api.post("/api/v1/admin/market/update", json={"pluginId": "acme.process-danmaku"}).json()
+        assert updated["ok"] is True and updated["version"] == "2.0.0"
+        with_updated = api.get(f"/api/v1/items/{episode['id']}/danmaku", params={"refresh": "true"}).json()
+        assert "进程插件弹幕 v2" in {entry["text"] for entry in with_updated["comments"]}
+        uninstalled = api.post(
+            "/api/v1/admin/market/uninstall", json={"pluginId": "acme.process-danmaku"}
+        ).json()
+        assert uninstalled["ok"] is True
+        assert all(
+            item["id"] != "acme.process-danmaku" for item in api.get("/api/v1/admin/plugins").json()["items"]
+        )
+        after_uninstall = api.get(f"/api/v1/items/{episode['id']}/danmaku", params={"refresh": "true"}).json()
+        assert after_uninstall["providers"] == ["dandanplay"] and after_uninstall["count"] == 2
+        ui_after = api.get("/api/v1/plugins/ui").json()
+        assert len({theme["id"] for theme in ui_after["themes"]}) == len(ui_after["themes"]) == 1
+
         # ---- RBAC: restricted library + parental max age ---------------------------------------
         photo_lib_id = libraries["photo"]["id"]
         api.patch(
@@ -874,6 +1907,10 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
             json={"visibility": "public", "allowedUserIds": []},
         )
 
+        api.put(
+            f"/api/v1/items/{movie['id']}/skip-marks/intro",
+            json={"startMs": 0, "endMs": 500},
+        )
         api.patch(f"/api/v1/admin/items/{movie['id']}", json={"ageRating": 18})
         api.patch("/api/v1/auth/me", user="guest", json={"preferences": {"parentalMaxAge": 12}})
         api.get(f"/api/v1/items/{movie['id']}", user="guest", expect=404)
@@ -881,6 +1918,79 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
             "items"
         ]
         assert all(entry["id"] != movie["id"] for entry in guest_search)
+        # Every media and action surface must enforce the same parental/library rules.
+        api.get(f"/api/v1/items/{movie['id']}/share-poster", user="guest", expect=404)
+        api.get(f"/api/v1/items/{movie['id']}/similar", user="guest", expect=404)
+        api.get(f"/api/v1/items/{movie['id']}/skip-marks", user="guest", expect=404)
+        api.post(f"/api/v1/items/{movie['id']}/skip-marks/auto", user="guest", expect=404)
+        api.put(
+            f"/api/v1/items/{movie['id']}/skip-marks/intro",
+            user="guest",
+            json={"startMs": 0, "endMs": 100},
+            expect=404,
+        )
+        api.delete(f"/api/v1/items/{movie['id']}/skip-marks/intro", user="guest", expect=404)
+        api.get(f"/api/v1/media/files/{file_id}/stream", user="guest", expect=404)
+        api.post(f"/api/v1/items/{movie['id']}/favorite", user="guest", expect=404)
+        api.post(
+            "/api/v1/playback/decide",
+            user="guest",
+            json={"itemId": movie["id"], "capabilities": caps, "preferences": {}},
+            expect=404,
+        )
+        api.post(
+            "/api/v1/playback/progress",
+            user="guest",
+            json={"itemId": movie["id"], "fileId": file_id, "positionMs": 100, "durationMs": 1600},
+            expect=404,
+        )
+        api.post("/api/v1/party", user="guest", json={"itemId": movie["id"]}, expect=404)
+        private_room = api.post("/api/v1/party", json={"itemId": movie["id"]}).json()["room"]
+        api.get(f"/api/v1/party/{private_room['roomId']}", user="guest", expect=404)
+        api.post(
+            "/api/v1/cast/play",
+            user="guest",
+            json={"itemId": movie["id"], "deviceId": "x", "url": "http://127.0.0.1:1/x.mp4"},
+            expect=404,
+        )
+        # Guest library counts match the accessible items (hidden age-restricted entries excluded).
+        guest_movie_lib = next(
+            entry
+            for entry in api.get("/api/v1/libraries", user="guest").json()["items"]
+            if entry["id"] == movie_lib
+        )
+        guest_movie_total = api.get(
+            f"/api/v1/libraries/{movie_lib}/items",
+            params={"page_size": 100},
+            user="guest",
+        ).json()["total"]
+        assert guest_movie_lib["itemCount"] == guest_movie_total
+        # Public share links also hide age-restricted items; collection import never links hidden items.
+        guest_import = api.post(
+            "/api/v1/me/collections/import",
+            user="guest",
+            json={
+                "name": "访客导入片单",
+                "items": [{"itemId": movie["id"], "title": movie["title"], "kind": movie["kind"]}],
+            },
+        ).json()
+        assert guest_import["matched"] == 0
+        api.delete(f"/api/v1/me/collections/{guest_import['collection']['id']}", user="guest")
+        share_hidden = api.post(f"/api/v1/me/collections/{collection['id']}/share").json()
+        shared_hidden = api.get(f"/api/v1/shared/collections/{share_hidden['shareToken']}", user=None).json()[
+            "collection"
+        ]
+        assert shared_hidden["itemCount"] == 0
+        assert all(entry["id"] != movie["id"] for entry in shared_hidden["items"])
+        api.delete(f"/api/v1/me/collections/{collection['id']}/share")
+        # Episode-level media/subtitle/danmaku endpoints enforce item access as well.
+        api.patch(f"/api/v1/admin/items/{episode['id']}", json={"ageRating": 18})
+        api.get(f"/api/v1/media/files/{ep_decision['fileId']}/stream", user="guest", expect=404)
+        api.get(f"/api/v1/media/subtitles/{subtitle_id}", user="guest", expect=404)
+        api.get(f"/api/v1/items/{episode['id']}/danmaku", user="guest", expect=404)
+        api.get(f"/api/v1/items/{episode['id']}/skip-marks", user="guest", expect=404)
+        api.patch(f"/api/v1/admin/items/{episode['id']}", json={"ageRating": 0})
+        api.delete(f"/api/v1/items/{movie['id']}/skip-marks/intro")
         api.patch("/api/v1/auth/me", user="guest", json={"preferences": {"parentalMaxAge": 0}})
         api.patch(f"/api/v1/admin/items/{movie['id']}", json={"ageRating": 0})
 
@@ -948,6 +2058,7 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
 
         # ---- backup / restore / restart --------------------------------------------------------
         results.metrics["backupRestore"] = test_backup_restore(api, server, workdir)
+        results.metrics["granianRuntime"] = test_granian_runtime(workdir)
 
         results.metrics["serverLogTail"] = server.log_path.read_text(encoding="utf-8", errors="replace")[
             -500:
@@ -959,6 +2070,7 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
         if restored is not None:
             restored.stop()
         server.stop()
+        fake.close()
         if os.environ.get("SYSTEM_TEST_KEEP") != "1":
             shutil.rmtree(workdir, ignore_errors=True)
 
@@ -1088,6 +2200,40 @@ def test_backup_restore(api: Api, server: SoluneServer, workdir: Path) -> dict[s
     # Bring the primary server back for any cleanup/log consistency checks.
     server.start()
     return {"restored": True, "libraries": "preserved", "auditLogs": "preserved"}
+
+
+def test_granian_runtime(workdir: Path) -> dict[str, Any]:
+    """Boot the real server with the Granian runtime and verify the API answers."""
+
+    server = SoluneServer(
+        data_dir=workdir / "granian-data",
+        port=free_port(),
+        with_frontends=False,
+        server_impl="granian",
+    )
+    server.start()
+    client = httpx.Client(base_url=server.base_url, timeout=20.0)
+    try:
+        health = client.get("/healthz")
+        if health.status_code != 200 or health.json().get("status") != "ok":
+            raise SystemTestFailure(f"granian healthz failed: {health.status_code} {health.text}")
+        status = client.get("/api/v1/auth/status")
+        if status.status_code != 200 or not status.json().get("setupRequired"):
+            raise SystemTestFailure(f"granian auth status failed: {status.status_code} {status.text}")
+        setup = client.post(
+            "/api/v1/auth/setup",
+            json={"username": "granian-admin", "password": "granian-pass-123"},
+        )
+        if setup.status_code != 200:
+            raise SystemTestFailure(f"granian setup failed: {setup.status_code} {setup.text}")
+        headers = {"Authorization": f"Bearer {setup.json()['accessToken']}"}
+        profiles = client.get("/api/v1/playback/profiles", headers=headers)
+        if profiles.status_code != 200 or not profiles.json().get("items"):
+            raise SystemTestFailure(f"granian API failed: {profiles.status_code} {profiles.text}")
+        return {"server": "granian", "healthz": "ok", "auth": "ok", "api": "ok"}
+    finally:
+        client.close()
+        server.stop()
 
 
 def main() -> int:

@@ -11,6 +11,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 
+from ..access import item_accessible
 from ..images import VALID_SIZES
 from ..models import MediaFile, MediaItem, MediaStream, PlaybackSession
 from ..playback import file_stream_response
@@ -46,7 +47,7 @@ async def get_photo(
     if file is None:
         raise api_error(404, "image_not_found", "图片不存在")
     item = await db.get(MediaItem, file.item_id)
-    if item is None or not (item.kind or "").endswith(".image"):
+    if item is None or not (item.kind or "").endswith(".image") or not await item_accessible(db, item, user):
         raise api_error(404, "image_not_found", "图片不存在")
     source = await ctx.storages.path_for(db, file)
     if not source.is_file():
@@ -63,6 +64,9 @@ async def get_photo(
 async def stream_file(file_id: str, request: Request, user: CurrentUser, ctx: CtxDep, db: DbDep) -> Response:
     file = await db.get(MediaFile, file_id)
     if file is None or file.missing_at is not None:
+        raise api_error(404, "file_not_found", "媒体文件不存在")
+    item = await db.get(MediaItem, file.item_id)
+    if item is None or not await item_accessible(db, item, user):
         raise api_error(404, "file_not_found", "媒体文件不存在")
     source = await ctx.storages.path_for(db, file)
     if not source.is_file():
@@ -165,6 +169,9 @@ async def get_subtitle(
         raise api_error(404, "not_found", "字幕不存在")
     file = await db.get(MediaFile, stream.file_id)
     if file is None:
+        raise api_error(404, "not_found", "字幕不存在")
+    item = await db.get(MediaItem, file.item_id)
+    if item is None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "字幕不存在")
     want_ass = format.lower() in {"ass", "ssa", "raw"}
     if stream.is_external and stream.path:

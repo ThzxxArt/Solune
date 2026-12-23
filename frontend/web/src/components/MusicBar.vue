@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
 import {
   ChevronDown,
   Loader2,
@@ -21,7 +21,21 @@ import { usePlayerStore } from '@/stores/player'
 
 const player = usePlayerStore()
 
-onMounted(() => player.init())
+function onMediaKey(event: Event) {
+  const action = (event as CustomEvent).detail
+  if (document.querySelector('.player-view')) return
+  if (!player.current) return
+  if (action === 'playpause') player.toggle()
+  else if (action === 'next') void player.next()
+  else if (action === 'prev') void player.prev()
+  else if (action === 'stop' && player.playing) player.toggle()
+}
+
+onMounted(() => {
+  player.init()
+  window.addEventListener('solune:media-key', onMediaKey)
+})
+onBeforeUnmount(() => window.removeEventListener('solune:media-key', onMediaKey))
 
 const track = computed(() => player.current)
 const artGradient = computed(() => gradientFor(track.value?.album || track.value?.title || 'solune'))

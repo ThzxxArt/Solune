@@ -135,6 +135,10 @@ class DoubanProvider:
     def __init__(self, ctx: PluginContext) -> None:
         self.ctx = ctx
 
+    @property
+    def base_url(self) -> str:
+        return str(self.ctx.config.get("base_url") or "https://movie.douban.com").rstrip("/")
+
     def _enabled(self) -> bool:
         return bool(self.ctx.config.get("enabled", True))
 
@@ -144,10 +148,11 @@ class DoubanProvider:
         cache_key = f"douban:suggest:{query.title}"
         data = await self.ctx.kv.get(cache_key)
         if data is None:
-            if not self.ctx.http.is_allowed(SUGGEST_URL):
+            suggest_url = f"{self.base_url}/j/subject_suggest"
+            if not self.ctx.http.is_allowed(suggest_url):
                 return []
             try:
-                response = await self.ctx.http.get(SUGGEST_URL, params={"q": query.title})
+                response = await self.ctx.http.get(suggest_url, params={"q": query.title})
             except Exception as exc:
                 self.ctx.logger.warning("douban suggest failed", error=str(exc))
                 return []
@@ -195,7 +200,7 @@ class DoubanProvider:
         cache_key = f"douban:subject:{subject_id}"
         page = await self.ctx.kv.get(cache_key)
         if page is None:
-            url = SUBJECT_URL.format(id=subject_id)
+            url = f"{self.base_url}/subject/{subject_id}/"
             if not self.ctx.http.is_allowed(url):
                 return None
             try:

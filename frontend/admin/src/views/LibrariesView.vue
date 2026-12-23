@@ -254,7 +254,12 @@ function scanPercent(job: any): number {
     <n-modal v-model:show="modalOpen" preset="card" :title="modalTitle" style="width: min(600px, 94vw)" :bordered="false">
       <n-form label-placement="top">
         <n-form-item :label="t('名称')">
-          <n-input v-model:value="form.name" :placeholder="t('例如：我的电影、国产剧、演唱会')" maxlength="120" />
+          <n-input
+            v-model:value="form.name"
+            :placeholder="t('例如：我的电影、国产剧、演唱会')"
+            :input-props="{ 'aria-label': t('名称') }"
+            maxlength="120"
+          />
         </n-form-item>
         <n-form-item :label="t('媒体类型（由「媒体类型插件」提供）')">
           <n-select v-model:value="form.kind" :options="kindOptions" :disabled="!!editingId" />
@@ -263,7 +268,11 @@ function scanPercent(job: any): number {
           <n-select v-model:value="form.visibility" :options="visibilityOptions" />
         </n-form-item>
         <n-form-item v-if="form.visibility === 'restricted'" :label="t('允许访问的用户 ID（逗号分隔，可在用户管理页查看）')">
-          <n-input v-model:value="form.allowedUserIds" :placeholder="t('用户 ID，例如 01a29...，留空则仅管理员可见')" />
+          <n-input
+            v-model:value="form.allowedUserIds"
+            :placeholder="t('用户 ID，例如 01a29...，留空则仅管理员可见')"
+            :input-props="{ 'aria-label': t('允许访问的用户 ID') }"
+          />
         </n-form-item>
         <n-form-item :label="t('媒体目录（服务器上的绝对路径）')">
           <div class="path-editor">
@@ -275,8 +284,20 @@ function scanPercent(job: any): number {
                 style="width: 190px; flex: 0 0 auto"
                 size="small"
               />
-              <n-input v-model:value="path.rootPath" :placeholder="path.storageId && path.storageId !== 'local' ? t('/Movies 或 电影/2024') : t('/mnt/media/movies 或 D:\\Media\\Movies')" />
-              <n-button quaternary circle :disabled="form.paths.length <= 1" @click="removePath(index)"><template #icon><X :size="15" /></template></n-button>
+              <n-input
+                v-model:value="path.rootPath"
+                :placeholder="path.storageId && path.storageId !== 'local' ? t('/Movies 或 电影/2024') : t('/mnt/media/movies 或 D:\\Media\\Movies')"
+                :input-props="{ 'aria-label': t('媒体目录') }"
+              />
+              <n-button
+                quaternary
+                circle
+                :disabled="form.paths.length <= 1"
+                :aria-label="t('移除目录')"
+                @click="removePath(index)"
+              >
+                <template #icon><X :size="15" /></template>
+              </n-button>
             </div>
             <n-button dashed size="small" @click="addPath"><template #icon><Plus :size="14" /></template>{{ t('添加目录') }}</n-button>
           </div>

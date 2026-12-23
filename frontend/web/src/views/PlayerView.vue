@@ -61,6 +61,9 @@ const showSkip = ref(false)
 const showParty = ref(false)
 const activeSub = ref('off')
 const assActive = ref(false)
+const collectionId = ref('')
+const collectionQueue = ref<Item[]>([])
+const collectionIndex = ref(-1)
 const controlsVisible = ref(true)
 const playbackTime = ref(0)
 const playbackDuration = ref(0)
@@ -101,6 +104,19 @@ const showCast = ref(false)
 const castDevices = ref<any[]>([])
 const castLoading = ref(false)
 const castBusy = ref('')
+
+// Quality profiles (backend `/playback/profiles` merged with transcode.profile plugins)
+const profiles = ref<{ id: string; label: string; description?: string; maxHeight?: number; maxrateKbps?: number }[]>([])
+const quality = ref(
+  (() => {
+    try {
+      return localStorage.getItem('solune.quality') || 'auto'
+    } catch {
+      return 'auto'
+    }
+  })(),
+)
+let pendingResumeSeconds: number | null = null
 
 // Online subtitles + AI translation
 const onlineSubQuery = ref('')
@@ -161,6 +177,16 @@ const durationForDisplay = computed(() => {
   return decision.value?.source.durationMs || 0
 })
 const autoplayNext = computed(() => auth.user?.preferences?.autoplayNext !== false)
+const collectionNext = computed<Item | null>(() => {
+  if (!collectionId.value) return null
+  for (let i = collectionIndex.value + 1; i < collectionQueue.value.length; i += 1) {
+    return collectionQueue.value[i]
+  }
+  return null
+})
+const nextTarget = computed<Item | null>(() => decision.value?.next || collectionNext.value)
+const nextIsEpisode = computed(() => !!decision.value?.next)
+const nextLabel = computed(() => (nextIsEpisode.value ? t('下一集') : t('下一项')))
 const inviteLink = computed(() => {
   const current = decision.value
   if (!current || !party.roomId) return ''
@@ -172,6 +198,41 @@ const partyMessages = computed(() => party.chats)
 function goBack() {
   if (window.history.length > 1) router.back()
   else router.push('/')
+}
+
+async function loadProfiles() {
+  try {
+    const res = await api<{ items: { id: string; label: string; description?: string }[] }>('/playback/profiles')
+    if (res?.items?.length) profiles.value = res.items
+  } catch {
+    /* the selector falls back to built-in defaults below */
+  }
+  if (!profiles.value.length) {
+    profiles.value = [
+      { id: 'auto', label: '自动' },
+      { id: '1080p', label: '1080p 高清' },
+      { id: '720p', label: '720p 流畅' },
+      { id: '480p', label: '480p 省流' },
+    ]
+  }
+  if (!profiles.value.some((profile) => profile.id === quality.value)) quality.value = 'auto'
+}
+
+async function changeQuality(next: string) {
+  if (!next || next === quality.value) return
+  quality.value = next
+  try {
+    localStorage.setItem('solune.quality', next)
+  } catch {
+    /* ignore */
+  }
+  const current = decision.value
+  const targetId = current?.itemId || String(route.params.itemId || '')
+  if (!targetId) return
+  const time = art ? Number(art.currentTime) || 0 : 0
+  pendingResumeSeconds = time > 1 ? time : null
+  ui.toast(t('正在切换转码画质…'), 'info', 1400)
+  await load(targetId, party.active)
 }
 
 async function report(final = false) {
@@ -949,7 +1010,11 @@ function mountPlayer(d: PlaybackDecision) {
   readyHandler = () => {
     const p = d.progress
     const totalMs = d.source.durationMs || 0
-    if (p && !p.finished && p.positionMs > 5000 && (!totalMs || p.positionMs < totalMs - 5000)) {
+    if (pendingResumeSeconds !== null) {
+      const resume = pendingResumeSeconds
+      pendingResumeSeconds = null
+      player.currentTime = resume
+    } else if (p && !p.finished && p.positionMs > 5000 && (!totalMs || p.positionMs < totalMs - 5000)) {
       player.currentTime = p.positionMs / 1000
       ui.toast(t('已从上次观看位置 {time} 继续', { time: formatDuration(p.positionMs) }), 'info', 2600)
     }
@@ -976,10 +1041,11 @@ function mountPlayer(d: PlaybackDecision) {
   player.on('video:ended', () => {
     finished = true
     void report(true)
-    if (d.next && autoplayNext.value && !party.active) {
-      ui.toast(t('即将播放下一集：{title}', { title: d.next.title }), 'info', 1800)
+    if (nextTarget.value && autoplayNext.value && !party.active) {
+      const upcoming = nextTarget.value
+      ui.toast(t(nextIsEpisode.value ? '即将播放下一集：{title}' : '即将播放下一项：{title}', { title: upcoming.title }), 'info', 1800)
       window.setTimeout(() => {
-        if (router.currentRoute.value.name === 'play') router.replace(`/play/${d.next!.id}`)
+        if (router.currentRoute.value.name === 'play') advanceTo(upcoming)
       }, 1200)
     }
   })
@@ -994,10 +1060,37 @@ function mountPlayer(d: PlaybackDecision) {
   wake()
 }
 
+async function syncCollection(rawId: string) {
+  const cid = typeof route.query.collection === 'string' ? route.query.collection : ''
+  if (!cid) {
+    collectionId.value = ''
+    collectionQueue.value = []
+    collectionIndex.value = -1
+    return
+  }
+  if (cid !== collectionId.value || !collectionQueue.value.length) {
+    collectionId.value = cid
+    try {
+      const res = await api<{ collection: { items?: Item[] } }>(`/me/collections/${encodeURIComponent(cid)}`)
+      collectionQueue.value = (res.collection.items || []).filter(
+        (entry) => entry.kind !== 'photo' && entry.kind !== 'photo.image',
+      )
+    } catch {
+      collectionQueue.value = []
+    }
+    const found = collectionQueue.value.findIndex((entry) => entry.id === rawId)
+    collectionIndex.value = found >= 0 ? found : 0
+  } else {
+    const found = collectionQueue.value.findIndex((entry) => entry.id === rawId)
+    if (found >= 0) collectionIndex.value = found
+  }
+}
+
 async function load(rawId: string, keepParty = false) {
   if (!rawId) return
   loading.value = true
   error.value = ''
+  await syncCollection(rawId)
   // Report the outgoing progress *before* resetting `finished` so an auto-advanced
   // episode keeps its "watched" flag on the server.
   await report(false)
@@ -1024,7 +1117,7 @@ async function load(rawId: string, keepParty = false) {
     const capabilities = detectCapabilities()
     const d = await api<PlaybackDecision>('/playback/decide', {
       method: 'POST',
-      body: { itemId: rawId, capabilities, preferences: {} },
+      body: { itemId: rawId, capabilities, preferences: { quality: quality.value } },
     })
     decision.value = d
     const detail = await api(`/items/${d.itemId}`)
@@ -1041,7 +1134,22 @@ async function load(rawId: string, keepParty = false) {
   }
 }
 
+function onMediaKey(event: Event) {
+  const action = (event as CustomEvent).detail
+  if (!art) return
+  if (action === 'playpause') art.toggle()
+  else if (action === 'next') playNext()
+  else if (action === 'prev') {
+    try {
+      art.currentTime = 0
+    } catch {
+      art.video.currentTime = 0
+    }
+  } else if (action === 'stop') art.pause()
+}
+
 async function leave() {
+  window.removeEventListener('solune:media-key', onMediaKey)
   await report(false)
   destroyPlayer()
   danmakuRenderer?.stop()
@@ -1054,6 +1162,7 @@ async function leave() {
 }
 
 onMounted(() => {
+  window.addEventListener('solune:media-key', onMediaKey)
   try {
     const saved = Number(localStorage.getItem('solune.brightness'))
     if (saved >= 0.25 && saved <= 1) brightness.value = saved
@@ -1062,6 +1171,7 @@ onMounted(() => {
   }
   danmakuRenderer = new DanmakuRenderer(danmakuCanvas.value, [], { ...danmakuSettings.value })
   applyDanmakuSettings()
+  void loadProfiles()
   void load(String(route.params.itemId || ''), !!route.query.party)
 })
 onBeforeUnmount(() => void leave())
@@ -1099,10 +1209,19 @@ function pickSubtitle(id: string) {
   showSubs.value = false
 }
 function playNext() {
-  const next = decision.value?.next
+  const next = nextTarget.value
   if (!next) return
   leaveParty()
-  router.replace(`/play/${next.id}`)
+  advanceTo(next)
+}
+
+function advanceTo(next: Item) {
+  if (!decision.value?.next && collectionId.value) {
+    const found = collectionQueue.value.findIndex((entry) => entry.id === next.id)
+    if (found >= 0) collectionIndex.value = found
+  }
+  const suffix = collectionId.value ? `?collection=${encodeURIComponent(collectionId.value)}` : ''
+  router.replace(`/play/${next.id}${suffix}`)
 }
 </script>
 
@@ -1175,7 +1294,14 @@ function playNext() {
         </div>
         <div class="player-top__actions">
           <!-- 一起看 -->
-          <button class="player-pill" :class="{ on: party.active }" type="button" :disabled="partyBusy" @click="toggleParty">
+          <button
+            class="player-pill"
+            :class="{ on: party.active }"
+            type="button"
+            :disabled="partyBusy"
+            :aria-label="party.active ? t('放映厅 {roomId}', { roomId: party.roomId }) : t('一起看')"
+            @click="toggleParty"
+          >
             <Loader2 v-if="partyBusy" :size="16" class="spin" />
             <Users v-else :size="16" />
             <span class="hide-xs">{{ party.active ? t('放映厅 {roomId}', { roomId: party.roomId }) : t('一起看') }}</span>
@@ -1183,7 +1309,13 @@ function playNext() {
 
           <!-- 跳过设置 -->
           <div class="player-pop">
-            <button class="player-pill" :class="{ on: showSkip || !!marks?.intro || !!marks?.outro }" type="button" @click="toggleSkip">
+            <button
+              class="player-pill"
+              :class="{ on: showSkip || !!marks?.intro || !!marks?.outro }"
+              type="button"
+              :aria-label="t('跳过')"
+              @click="toggleSkip"
+            >
               <Scissors :size="16" />
               <span class="hide-xs">{{ t('跳过') }}</span>
             </button>
@@ -1267,7 +1399,7 @@ function playNext() {
 
           <!-- 字幕 -->
           <div class="player-pop">
-            <button class="player-pill" :class="{ on: activeSub !== 'off' }" type="button" @click="toggleSubs">
+            <button class="player-pill" :class="{ on: activeSub !== 'off' }" type="button" :aria-label="t('字幕')" @click="toggleSubs">
               <Subtitles :size="16" />
               <span class="hide-xs">{{ t('字幕') }}</span>
             </button>
@@ -1352,13 +1484,19 @@ function playNext() {
             </div>
           </div>
 
-          <button class="player-pill" :class="{ on: showInfo }" type="button" @click="toggleInfo">
+          <button class="player-pill" :class="{ on: showInfo }" type="button" :aria-label="t('播放信息')" @click="toggleInfo">
             <Info :size="16" />
             <span class="hide-xs">{{ t('播放信息') }}</span>
           </button>
-          <button v-if="decision?.next && !party.active" class="player-pill player-pill--next" type="button" @click="playNext">
+          <button
+            v-if="nextTarget && !party.active"
+            class="player-pill player-pill--next"
+            type="button"
+            :aria-label="nextLabel"
+            @click="playNext"
+          >
             <SkipForward :size="16" />
-            <span class="hide-xs">{{ t('下一集') }}</span>
+            <span class="hide-xs">{{ nextLabel }}</span>
           </button>
         </div>
       </header>
@@ -1393,6 +1531,18 @@ function playNext() {
             <div><dt>{{ t('字幕轨道') }}</dt><dd>{{ t('{count} 条', { count: decision.subtitles.length }) }}</dd></div>
             <div><dt>{{ t('播放模式') }}</dt><dd>{{ decision.mode.toUpperCase() }}</dd></div>
           </dl>
+
+          <label class="player-info__quality">
+            <span>{{ t('转码画质') }}</span>
+            <select
+              :value="quality"
+              :aria-label="t('转码画质')"
+              @change="changeQuality(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="profile in profiles" :key="profile.id" :value="profile.id">{{ t(profile.label) }}</option>
+            </select>
+          </label>
+          <p class="player-info__quality-hint">{{ t('仅重封装或转码时生效；直链播放始终使用原始文件。') }}</p>
 
           <p class="player-info__tip">
             {{ t('直链秒开、不占 CPU；当容器或编码不被浏览器支持时，服务端会自动选择重封装或 H.264 / AAC 实时转码。触屏设备上：左半屏上下滑调亮度，右半屏上下滑调音量，横滑快进快退，长按 2× 倍速。') }}
@@ -1450,7 +1600,9 @@ function playNext() {
       <!-- Bottom hint -->
       <footer class="player-hint" :class="{ visible: controlsVisible }">
         <span class="hide-sm">{{ t('空格 播放 / 暂停 · ← → 快退快进 · F 全屏 · P 画中画 · 双击全屏') }}</span>
-        <span v-if="decision?.next" class="player-hint__next">{{ t('下一集：{title}', { title: decision.next.title }) }}</span>
+        <span v-if="nextTarget" class="player-hint__next">
+          {{ t(nextIsEpisode ? '下一集：{title}' : '下一项：{title}', { title: nextTarget.title }) }}
+        </span>
       </footer>
     </template>
   </div>
@@ -2018,6 +2170,33 @@ function playNext() {
   font-weight: 500;
   color: rgba(255, 255, 255, 0.9);
   word-break: break-all;
+}
+.player-info__quality {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 12.5px;
+  color: var(--sol-text-2);
+}
+.player-info__quality select {
+  height: 30px;
+  padding: 0 26px 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(8, 10, 20, 0.65);
+  color: #fff;
+  font-size: 12.5px;
+}
+.player-info__quality-hint {
+  margin: 6px 2px 0;
+  font-size: 11.5px;
+  color: var(--sol-text-3);
 }
 .player-info__tip {
   margin-top: 14px;

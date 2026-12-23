@@ -182,19 +182,41 @@ const columns = computed<DataTableColumns<any>>(() => [
     <n-modal v-model:show="modalOpen" preset="card" :title="editing ? t('编辑用户') : t('新建用户')" style="width: min(480px, 94vw)" :bordered="false">
       <n-form label-placement="top">
         <n-form-item :label="t('用户名')">
-          <n-input v-model:value="form.username" :disabled="!!editing" :placeholder="t('3–32 位字母、数字、下划线')" maxlength="32" />
+          <n-input
+            v-model:value="form.username"
+            :disabled="!!editing"
+            :placeholder="t('3–32 位字母、数字、下划线')"
+            :input-props="{ 'aria-label': t('用户名') }"
+            maxlength="32"
+          />
         </n-form-item>
         <n-form-item :label="t('昵称')">
-          <n-input v-model:value="form.displayName" :placeholder="t('可选')" maxlength="64" />
+          <n-input
+            v-model:value="form.displayName"
+            :placeholder="t('可选')"
+            :input-props="{ 'aria-label': t('昵称') }"
+            maxlength="64"
+          />
         </n-form-item>
         <n-form-item :label="editing ? t('重置密码（留空则不修改）') : t('初始密码')">
-          <n-input v-model:value="form.password" type="password" show-password-on="click" :placeholder="t('至少 8 位')" maxlength="128" />
+          <n-input
+            v-model:value="form.password"
+            type="password"
+            show-password-on="click"
+            :placeholder="t('至少 8 位')"
+            :input-props="{ 'aria-label': editing ? t('重置密码（留空则不修改）') : t('初始密码') }"
+            maxlength="128"
+          />
         </n-form-item>
         <n-form-item :label="t('角色')">
-          <n-select v-model:value="form.role" :options="roleOptions" />
+          <n-select v-model:value="form.role" :options="roleOptions" :input-props="{ 'aria-label': t('角色') }" />
         </n-form-item>
         <n-form-item v-if="editing" :label="t('禁用账号')">
-          <n-switch v-model:value="form.disabled" :disabled="editing.id === auth.user?.id" />
+          <n-switch
+            v-model:value="form.disabled"
+            :disabled="editing.id === auth.user?.id"
+            :aria-label="t('禁用账号')"
+          />
           <span class="muted" style="margin-left: 10px; font-size: 12.5px">{{ t('禁用后该用户无法登录，已签发的令牌立即失效') }}</span>
         </n-form-item>
       </n-form>

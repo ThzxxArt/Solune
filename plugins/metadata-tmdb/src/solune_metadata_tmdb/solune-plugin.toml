@@ -12,7 +12,8 @@ icon = "🌍"
 homepage = "https://github.com/ThzxxArt/Solune"
 
 [permissions]
-"net.outbound" = ["api.themoviedb.org"]
+"net.outbound" = ["api.themoviedb.org", "image.tmdb.org"]
+"net.outbound_config" = ["base_url", "image_base_url"]
 "library.write" = ["metadata", "episodes"]
 
 [[capabilities]]
@@ -28,6 +29,8 @@ languages = ["zh-CN", "zh-TW", "en-US", "*"]
 language = "zh-CN"
 api_key = ""
 access_token = ""
+base_url = "https://api.themoviedb.org/3"
+image_base_url = "https://image.tmdb.org/t/p"
 
 [config_schema.api_key]
 label = "TMDB API Key（v3）"
@@ -44,3 +47,13 @@ label = "元数据语言"
 type = "text"
 placeholder = "zh-CN"
 default = "zh-CN"
+
+[config_schema.base_url]
+label = "API 地址（可选，默认 TMDB 官方）"
+type = "text"
+placeholder = "https://api.themoviedb.org/3"
+
+[config_schema.image_base_url]
+label = "图片 CDN 地址（可选，默认 TMDB 官方）"
+type = "text"
+placeholder = "https://image.tmdb.org/t/p"

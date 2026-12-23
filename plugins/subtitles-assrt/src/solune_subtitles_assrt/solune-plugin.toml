@@ -12,6 +12,7 @@ homepage = "https://assrt.net"
 
 [permissions]
 "net.outbound" = ["api.assrt.net"]
+"net.outbound_config" = ["base_url"]
 
 [[capabilities]]
 point = "subtitle.provider"

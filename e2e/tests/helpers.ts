@@ -34,6 +34,11 @@ export async function loginWeb(page: Page, user: { username: string; password: s
   await page.locator('button.form__submit').click()
   await expect(page).toHaveURL(/\/$/)
   await expect(page.locator('.hero, .welcome').first()).toBeVisible()
+  const tour = page.locator('[data-testid="onboarding-tour"]')
+  if (await tour.isVisible().catch(() => false)) {
+    await tour.locator('.tour__skip').click()
+    await expect(tour).toBeHidden()
+  }
 }
 
 export async function loginAdmin(page: Page, user: { username: string; password: string } = ADMIN): Promise<void> {

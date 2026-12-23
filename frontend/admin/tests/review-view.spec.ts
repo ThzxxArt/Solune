@@ -298,6 +298,9 @@ describe('ReviewView.vue', () => {
       year: 2021,
       overview: '新简介',
       genres: ['动作', '喜剧', '悬疑'],
+      tags: [],
+      ageRating: 0,
+      locked: [],
     })
     expect(message.success).toHaveBeenCalledWith('条目信息已更新')
     expect(wrapper.find('.n-modal').exists()).toBe(false)

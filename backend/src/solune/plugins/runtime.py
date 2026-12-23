@@ -118,7 +118,12 @@ class PluginDB:
 
 
 class GuardedHttp:
-    """Outbound HTTP client restricted to the domains declared in ``[permissions].net.outbound``."""
+    """Outbound HTTP client restricted to the domains declared in ``[permissions].net.outbound``.
+
+    Admin-configured URL fields explicitly declared under ``net.outbound_config`` (for
+    example ``base_url`` for an OpenAI-compatible endpoint or a self-hosted mirror) are
+    also allowed, scoped to the host parsed from that configuration value.
+    """
 
     def __init__(self, plugin_id: str, allowed_hosts: list[str] | tuple[str, ...] | str | None) -> None:
         self.plugin_id = plugin_id
@@ -627,7 +632,6 @@ class PluginRuntime:
 
     def ui_plugins(self) -> dict[str, Any]:
         plugins: list[dict[str, Any]] = []
-        themes: list[dict[str, Any]] = []
         for state in self._states.values():
             if state.status != "running":
                 continue
@@ -656,17 +660,18 @@ class PluginRuntime:
                         "slots": slots,
                     }
                 )
-            for record in self.registry.list("theme"):
-                meta = record.meta if isinstance(record.meta, dict) else {}
-                themes.append(
-                    {
-                        "id": record.name,
-                        "pluginId": record.plugin_id,
-                        "label": meta.get("label", record.name),
-                        "description": meta.get("description", ""),
-                        "tokens": meta.get("tokens", {}),
-                    }
-                )
+        themes: list[dict[str, Any]] = []
+        for record in self.registry.list("theme"):
+            meta = record.meta if isinstance(record.meta, dict) else {}
+            themes.append(
+                {
+                    "id": record.name,
+                    "pluginId": record.plugin_id,
+                    "label": meta.get("label", record.name),
+                    "description": meta.get("description", ""),
+                    "tokens": meta.get("tokens", {}),
+                }
+            )
         return {"plugins": plugins, "themes": themes}
 
     # -- internals ----------------------------------------------------------------
@@ -703,7 +708,22 @@ class PluginRuntime:
             return
         config = await self.get_config(pid)
         perms = manifest_permissions(manifest)
-        http = GuardedHttp(pid, perms.get("net.outbound"))
+        allowed_hosts: list[str] = []
+        raw_hosts = perms.get("net.outbound") or []
+        if isinstance(raw_hosts, str):
+            raw_hosts = [raw_hosts]
+        allowed_hosts.extend(str(host) for host in raw_hosts)
+        config_keys = perms.get("net.outbound_config") or []
+        if isinstance(config_keys, str):
+            config_keys = [config_keys]
+        for key in config_keys:
+            value = config.get(str(key))
+            parsed = urlparse(str(value or "").strip())
+            if parsed.scheme in {"http", "https"} and parsed.hostname:
+                host = parsed.hostname.lower().rstrip(".")
+                if host and host not in allowed_hosts:
+                    allowed_hosts.append(host)
+        http = GuardedHttp(pid, allowed_hosts)
         state.http = http
         ctx = PluginContext(
             plugin_id=pid,

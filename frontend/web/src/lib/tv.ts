@@ -47,6 +47,19 @@ export function initTvMode(): boolean {
   return enabled
 }
 
+/** Apply the account-level TV-mode preference on a fresh device (explicit local choice or ?tv= wins). */
+export function applyTvPreference(value?: unknown): void {
+  if (typeof value !== 'boolean') return
+  try {
+    const query = new URLSearchParams(window.location.search).get('tv')
+    if (query === '1' || query === 'true' || query === '0' || query === 'false') return
+    if (localStorage.getItem(STORAGE_KEY) !== null) return
+  } catch {
+    return
+  }
+  setTvMode(value)
+}
+
 export function focusableElements(root: Document | HTMLElement = document): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(SELECTOR)).filter((element) => {
     if (element.hasAttribute('disabled') || element.getAttribute('aria-hidden') === 'true') return false
@@ -113,6 +126,13 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable
 }
 
+/** Standard TV / remote media keys dispatched as ``solune:media-key`` CustomEvents. */
+export function dispatchMediaKey(action: 'playpause' | 'next' | 'prev' | 'stop'): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('solune:media-key', { detail: action }))
+  }
+}
+
 /** Install the global arrow-key spatial navigation handler (idempotent). */
 export function installTvNavigation(targetWindow: Window = window): () => void {
   if (listenerInstalled && activeListener) {
@@ -147,6 +167,33 @@ export function installTvNavigation(targetWindow: Window = window): () => void {
           first.focus()
         }
       }
+      return
+    }
+    const lowered = event.key.toLowerCase()
+    if (['goback', 'browserback', 'escape', 'back'].includes(lowered)) {
+      // Let dialogs (lightbox / modals / onboarding) handle Escape themselves.
+      if (document.querySelector('[role="dialog"]')) return
+      if (window.history.length > 1) {
+        event.preventDefault()
+        window.history.back()
+      }
+      return
+    }
+    if (event.key === 'MediaPlayPause') {
+      event.preventDefault()
+      dispatchMediaKey('playpause')
+    } else if (event.key === 'MediaPlay') {
+      event.preventDefault()
+      dispatchMediaKey('playpause')
+    } else if (event.key === 'MediaPause' || event.key === 'MediaStop') {
+      event.preventDefault()
+      dispatchMediaKey('stop')
+    } else if (event.key === 'MediaTrackNext') {
+      event.preventDefault()
+      dispatchMediaKey('next')
+    } else if (event.key === 'MediaTrackPrevious') {
+      event.preventDefault()
+      dispatchMediaKey('prev')
     }
   }
   targetWindow.addEventListener('keydown', handler)

@@ -12,6 +12,7 @@ homepage = "https://www.dandanplay.com"
 
 [permissions]
 "net.outbound" = ["api.dandanplay.net"]
+"net.outbound_config" = ["base_url"]
 
 [[capabilities]]
 point = "danmaku.provider"

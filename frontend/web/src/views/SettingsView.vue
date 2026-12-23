@@ -10,6 +10,7 @@ import {
   PlayCircle,
   Save,
   ShieldCheck,
+  Sparkles,
   Sun,
   Trash2,
   UserRound,
@@ -84,9 +85,13 @@ async function toggleTvMode() {
 
 async function chooseLocale(next: 'zh-CN' | 'en') {
   if (locale.value === next) return
+  const previous = locale.value
   setLocale(next)
-  ui.toast(next === 'en' ? t('界面语言已切换为 English') : t('界面语言已切换为简体中文'), 'success', 1800)
-  await savePreferences({ language: next }, t('语言偏好已保存'))
+  const ok = await savePreferences(
+    { language: next },
+    next === 'en' ? t('界面语言已切换为 English') : t('界面语言已切换为简体中文'),
+  )
+  if (!ok) setLocale(previous)
 }
 
 async function saveName() {
@@ -190,6 +195,18 @@ async function deleteKey(key: any) {
 function fmtDate(value?: string | null): string {
   if (!value) return t('从未使用')
   return localizedDate(value) || '—'
+}
+
+async function restartOnboarding() {
+  try {
+    await auth.updateProfile({
+      preferences: { ...(auth.user?.preferences || {}), onboardingDone: false },
+    })
+    window.dispatchEvent(new Event('solune:onboarding'))
+    ui.toast(t('已重新开启新手引导'), 'success', 1800)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  }
 }
 </script>
 
@@ -391,6 +408,26 @@ function fmtDate(value?: string | null): string {
         </li>
       </ul>
       <p v-else class="set-note">{{ t('还没有创建任何 API 密钥。') }}</p>
+    </section>
+
+    <!-- Onboarding -->
+    <section class="set-card glass">
+      <div class="set-card__head">
+        <span class="set-card__icon"><Sparkles :size="19" /></span>
+        <div>
+          <h2>{{ t('新手引导') }}</h2>
+          <p>{{ t('重新查看搜索、媒体分类、片单与个性化设置的分步介绍。') }}</p>
+        </div>
+      </div>
+      <div class="set-row">
+        <div>
+          <strong>{{ t('交互式功能导览') }}</strong>
+          <small>{{ t('首次登录时会自动展示；你也可以随时重新打开并再次体验。') }}</small>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="button" @click="restartOnboarding">
+          <Sparkles :size="15" /> {{ t('重新查看新手引导') }}
+        </button>
+      </div>
     </section>
   </div>
 </template>

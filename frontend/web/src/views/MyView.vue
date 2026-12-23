@@ -154,7 +154,7 @@ async function logout() {
           </div>
         </template>
         <form v-else class="profile__form" @submit.prevent="saveName">
-          <input v-model="nameDraft" type="text" maxlength="64" :placeholder="t('新的昵称')" autofocus />
+          <input v-model="nameDraft" type="text" maxlength="64" :placeholder="t('新的昵称')" :aria-label="t('新的昵称')" autofocus />
           <button class="btn btn-primary btn-sm" type="submit" :disabled="saving">{{ t('保存') }}</button>
           <button class="btn btn-ghost btn-sm" type="button" @click="editing = false">{{ t('取消') }}</button>
         </form>

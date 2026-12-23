@@ -25,6 +25,12 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--db-url", default=None, help="自定义数据库 URL（默认 SQLite）")
     serve.add_argument("--web-dist", default=None, help="用户侧前端构建目录")
     serve.add_argument("--admin-dist", default=None, help="管理侧前端构建目录")
+    serve.add_argument(
+        "--server",
+        choices=["uvicorn", "granian"],
+        default=None,
+        help="ASGI 服务器实现（默认 uvicorn，可选 granian）",
+    )
     serve.add_argument("--debug", action="store_true", help="调试日志")
 
     sub.add_parser("version", help="显示版本号")
@@ -37,11 +43,16 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _cmd_serve(args: argparse.Namespace) -> int:
-    import uvicorn
+def granian_app():
+    """ASGI application factory used by Granian (``--server granian``)."""
 
-    from .config import Settings
     from .main import create_app
+
+    return create_app()
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from .config import Settings
 
     overrides: dict = {}
     for key, attr in (
@@ -51,6 +62,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         ("db_url", "db_url"),
         ("web_dist", "web_dist"),
         ("admin_dist", "admin_dist"),
+        ("server", "server"),
     ):
         value = getattr(args, attr)
         if value is not None:
@@ -58,6 +70,43 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if args.debug:
         overrides["debug"] = True
     settings = Settings(**overrides)
+    server_impl = str(settings.server or "uvicorn").lower()
+    if server_impl == "granian":
+        import os
+
+        try:
+            from granian import Granian
+            from granian.constants import Interfaces
+        except ImportError as exc:  # pragma: no cover - dependency is always installed
+            print(f"Granian 运行时不可用：{exc}；请使用默认的 uvicorn", file=sys.stderr)
+            return 2
+        # Granian loads ``solune.cli:granian_app`` by import string; pass resolved settings via env.
+        for key in ("host", "port", "data_dir", "db_url", "web_dist", "admin_dist", "base_path", "debug"):
+            value = getattr(settings, key)
+            if value is not None:
+                os.environ[f"SOLUNE_{key.upper()}"] = (
+                    "1" if value is True else "0" if value is False else str(value)
+                )
+        granian = Granian(
+            "solune.cli:granian_app",
+            address=settings.host,
+            port=settings.port,
+            interface=Interfaces.ASGI,
+            workers=1,
+            factory=True,
+            log_enabled=True,
+            log_level="debug" if settings.debug else "info",
+            log_access=False,
+        )
+        granian.serve()
+        return 0
+    if server_impl != "uvicorn":
+        print(f"不支持的服务器实现：{settings.server!r}（可选 uvicorn / granian）", file=sys.stderr)
+        return 2
+    import uvicorn
+
+    from .main import create_app
+
     app = create_app(settings)
     uvicorn.run(
         app,

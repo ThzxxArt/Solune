@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  applyTvPreference,
+  dispatchMediaKey,
   findNextFocusable,
   focusableElements,
   initTvMode,
@@ -383,6 +385,79 @@ describe('installTvNavigation', () => {
 
     cleanup()
     expect(removeEventListener).toHaveBeenCalledWith('keydown', handler)
+  })
+
+  it('handles TV remote back and media keys', () => {
+    localStorage.setItem('solune.tv', '1')
+    document.documentElement.dataset.tv = 'on'
+    const events: string[] = []
+    const listener = (event: Event) => events.push((event as CustomEvent).detail)
+    window.addEventListener('solune:media-key', listener)
+    const { target, addEventListener } = fakeTarget()
+    const cleanup = installTvNavigation(target)
+    cleanups.push(cleanup)
+    const handler = addEventListener.mock.calls[0][1] as (event: KeyboardEvent) => void
+    const fire = (key: string) => {
+      const event = makeKey(key)
+      handler(event)
+      return event
+    }
+    expect(fire('MediaPlayPause').defaultPrevented).toBe(true)
+    expect(fire('MediaPlay').defaultPrevented).toBe(true)
+    expect(fire('MediaPause').defaultPrevented).toBe(true)
+    expect(fire('MediaTrackNext').defaultPrevented).toBe(true)
+    expect(fire('MediaTrackPrevious').defaultPrevented).toBe(true)
+    expect(events).toEqual(['playpause', 'playpause', 'stop', 'next', 'prev'])
+    // An open dialog keeps Escape/back for the dialog itself.
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    document.body.appendChild(dialog)
+    const dialogBack = fire('Escape')
+    expect(dialogBack.defaultPrevented).toBe(false)
+    dialog.remove()
+    // Back keys navigate history when no dialog is open.
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    Object.defineProperty(window.history, 'length', { configurable: true, value: 3 })
+    expect(fire('GoBack').defaultPrevented).toBe(true)
+    expect(back).toHaveBeenCalledTimes(1)
+    Object.defineProperty(window.history, 'length', { configurable: true, value: 1 })
+    expect(fire('BrowserBack').defaultPrevented).toBe(false)
+    expect(back).toHaveBeenCalledTimes(1)
+    window.removeEventListener('solune:media-key', listener)
+  })
+
+  it('dispatches media key custom events', () => {
+    const listener = vi.fn()
+    window.addEventListener('solune:media-key', listener)
+    dispatchMediaKey('next')
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect((listener.mock.calls[0][0] as CustomEvent).detail).toBe('next')
+    window.removeEventListener('solune:media-key', listener)
+  })
+
+  it('applies account TV preferences on fresh devices while respecting explicit local or ?tv choices', () => {
+    window.history.replaceState({}, '', '/')
+    localStorage.clear()
+    delete document.documentElement.dataset.tv
+    applyTvPreference(true)
+    expect(document.documentElement.dataset.tv).toBe('on')
+    expect(isTvMode()).toBe(true)
+    // Non-boolean values are ignored.
+    setTvMode(false)
+    applyTvPreference('yes')
+    expect(isTvMode()).toBe(false)
+    // Explicit local choice wins.
+    localStorage.setItem('solune.tv', '1')
+    applyTvPreference(false)
+    expect(isTvMode()).toBe(true)
+    localStorage.removeItem('solune.tv')
+    setTvMode(false)
+    // Explicit query parameter wins.
+    window.history.replaceState({}, '', '/?tv=0')
+    applyTvPreference(true)
+    expect(isTvMode()).toBe(false)
+    window.history.replaceState({}, '', '/')
+    setTvMode(false)
   })
 
   it('replaces the previous listener idempotently and keeps cleanup isolated', () => {

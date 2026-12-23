@@ -21,6 +21,7 @@ import {
   Zap,
 } from 'lucide-vue-next'
 import MusicBar from './MusicBar.vue'
+import OnboardingTour from './OnboardingTour.vue'
 import SearchPalette from './SearchPalette.vue'
 import ToastHost from './ToastHost.vue'
 import { gradientFor } from '@/lib/media'
@@ -130,7 +131,7 @@ async function logout() {
         <span class="brand__cn">拾光</span>
       </router-link>
 
-      <nav class="side-nav" :aria-label="t('主导航')">
+      <nav class="side-nav" :aria-label="t('主导航')" data-tour="nav">
         <p class="side-label">{{ t('发现') }}</p>
         <router-link to="/" class="side-link" :class="{ active: route.name === 'home' }">
           <House :size="18" />
@@ -165,7 +166,7 @@ async function logout() {
           <ListVideo :size="18" />
           <span>{{ t('我的片单') }}</span>
         </router-link>
-        <router-link to="/settings" class="side-link" :class="{ active: route.name === 'settings' }">
+        <router-link to="/settings" class="side-link" :class="{ active: route.name === 'settings' }" data-tour="settings">
           <SlidersHorizontal :size="18" />
           <span>{{ t('设置') }}</span>
         </router-link>
@@ -201,7 +202,7 @@ async function logout() {
             <span>{{ greetingLine }}</span>
           </div>
           <div class="topbar__actions">
-            <button class="search-trigger" type="button" :aria-label="t('搜索')" @click="ui.openPalette()">
+            <button class="search-trigger" type="button" :aria-label="t('搜索')" data-tour="search" @click="ui.openPalette()">
               <Search :size="16" />
               <span class="search-trigger__text">{{ t('搜索电影、剧集、音乐…') }}</span>
               <kbd>⌘K</kbd>
@@ -217,7 +218,7 @@ async function logout() {
       </main>
     </div>
 
-    <nav class="tabbar" :aria-label="t('底部导航')">
+    <nav class="tabbar" :aria-label="t('底部导航')" data-tour="tabbar">
       <router-link v-for="tab in tabs" :key="tab.label" :to="tab.to" class="tab" :class="{ active: tab.active }">
         <component :is="tab.icon" :size="21" :stroke-width="tab.active ? 2.2 : 1.8" />
         <span>{{ tab.label }}</span>
@@ -227,6 +228,7 @@ async function logout() {
     <MusicBar />
     <SearchPalette />
     <ToastHost />
+    <OnboardingTour />
   </div>
 </template>
 

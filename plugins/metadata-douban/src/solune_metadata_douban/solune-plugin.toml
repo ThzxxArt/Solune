@@ -13,6 +13,7 @@ homepage = "https://github.com/ThzxxArt/Solune"
 
 [permissions]
 "net.outbound" = ["movie.douban.com"]
+"net.outbound_config" = ["base_url"]
 "library.write" = ["metadata"]
 
 [[capabilities]]
@@ -26,8 +27,14 @@ languages = ["zh-CN"]
 
 [config]
 enabled = true
+base_url = "https://movie.douban.com"
 
 [config_schema.enabled]
 label = "启用豆瓣刮削（实验性）"
 type = "boolean"
 default = true
+
+[config_schema.base_url]
+label = "豆瓣地址（可选，默认官方站点/镜像）"
+type = "text"
+placeholder = "https://movie.douban.com"

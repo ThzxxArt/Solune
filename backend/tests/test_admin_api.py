@@ -461,7 +461,13 @@ def test_admin_plugin_lifecycle_and_config_endpoints(admin_client):
         json={"config": {"api_key": "my-key", "language": "zh-TW"}},
     )
     assert config.status_code == 200
-    assert config.json()["config"] == {"api_key": "my-key", "language": "zh-TW", "access_token": ""}
+    assert config.json()["config"] == {
+        "api_key": "my-key",
+        "language": "zh-TW",
+        "access_token": "",
+        "base_url": "https://api.themoviedb.org/3",
+        "image_base_url": "https://image.tmdb.org/t/p",
+    }
     assert config.json()["item"]["status"] == "running"
 
     reloaded = tc.post("/api/v1/admin/plugins/reload")

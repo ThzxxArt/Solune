@@ -110,6 +110,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
               v-model="query"
               type="text"
               :placeholder="t('搜索电影、剧集、综艺、音乐… 试试拼音首字母')"
+              :aria-label="t('全局搜索关键词')"
               autocomplete="off"
               spellcheck="false"
               @keydown="onKeydown"

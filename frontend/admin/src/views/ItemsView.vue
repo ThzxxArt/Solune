@@ -17,6 +17,7 @@ import {
 import { ExternalLink, RefreshCw, SearchCheck, SquarePen } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
 import { t } from '@/lib/i18n'
+import { withBase } from '@/lib/runtime'
 import { message } from '@/ui'
 
 function kindLabel(kind: string): string {
@@ -214,7 +215,7 @@ const columns = computed<DataTableColumns<any>>(() => [
       h('div', { style: 'display:flex;gap:4px;align-items:center' }, [
         h(NButton, { size: 'small', secondary: true, onClick: () => openEdit(row) }, { icon: () => h(SquarePen, { size: 14 }), default: () => t('编辑') }),
         h(NButton, { size: 'small', quaternary: true, loading: busy.value === `enrich:${row.id}`, onClick: () => enrich(row) }, { icon: () => h(SearchCheck, { size: 14 }), default: () => t('重新刮削') }),
-        h('a', { href: `/item/${row.id}`, target: '_blank', rel: 'noreferrer', style: 'display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:#ffd98f;padding:0 6px' }, [t('用户侧'), h(ExternalLink, { size: 12 })]),
+        h('a', { href: withBase(`/item/${row.id}`), target: '_blank', rel: 'noreferrer', style: 'display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:#ffd98f;padding:0 6px' }, [t('用户侧'), h(ExternalLink, { size: 12 })]),
       ]),
   },
 ])
@@ -259,27 +260,54 @@ const columns = computed<DataTableColumns<any>>(() => [
     <n-modal v-model:show="editOpen" preset="card" :title="t('编辑条目 · {title}', { title: editing?.title || '' })" style="width: min(600px, 94vw)" :bordered="false">
       <n-form label-placement="top">
         <n-form-item :label="t('标题')">
-          <n-input v-model:value="form.title" maxlength="512" />
+          <n-input v-model:value="form.title" :input-props="{ 'aria-label': t('标题') }" maxlength="512" />
         </n-form-item>
         <div style="display: grid; grid-template-columns: 1fr 120px; gap: 12px">
           <n-form-item :label="t('原始标题')">
-            <n-input v-model:value="form.originalTitle" maxlength="512" />
+            <n-input v-model:value="form.originalTitle" :input-props="{ 'aria-label': t('原始标题') }" maxlength="512" />
           </n-form-item>
           <n-form-item :label="t('年份')">
-            <n-input-number v-model:value="form.year" :min="1800" :max="2200" style="width: 100%" />
+            <n-input-number
+              v-model:value="form.year"
+              :min="1800"
+              :max="2200"
+              :show-button="false"
+              :input-props="{ 'aria-label': t('年份') }"
+              style="width: 100%"
+            />
           </n-form-item>
         </div>
         <n-form-item :label="t('简介')">
-          <n-input v-model:value="form.overview" type="textarea" :autosize="{ minRows: 3, maxRows: 7 }" />
+          <n-input
+            v-model:value="form.overview"
+            type="textarea"
+            :autosize="{ minRows: 3, maxRows: 7 }"
+            :input-props="{ 'aria-label': t('简介') }"
+          />
         </n-form-item>
         <n-form-item :label="t('类型（逗号分隔）')">
-          <n-input v-model:value="form.genres" :placeholder="t('剧情，喜剧，动作')" />
+          <n-input
+            v-model:value="form.genres"
+            :placeholder="t('剧情，喜剧，动作')"
+            :input-props="{ 'aria-label': t('类型（逗号分隔）') }"
+          />
         </n-form-item>
         <n-form-item :label="t('标签（逗号分隔）')">
-          <n-input v-model:value="form.tags" :placeholder="t('治愈，公路，经典')" />
+          <n-input
+            v-model:value="form.tags"
+            :placeholder="t('治愈，公路，经典')"
+            :input-props="{ 'aria-label': t('标签（逗号分隔）') }"
+          />
         </n-form-item>
         <n-form-item :label="t('年龄分级（0 = 未分级，6 / 12 / 16 / 18 用于家长控制）')">
-          <n-input-number v-model:value="form.ageRating" :min="0" :max="21" style="width: 160px" />
+          <n-input-number
+            v-model:value="form.ageRating"
+            :min="0"
+            :max="21"
+            :show-button="false"
+            :input-props="{ 'aria-label': t('年龄分级') }"
+            style="width: 160px"
+          />
         </n-form-item>
         <n-form-item :label="t('字段锁（勾选后，自动刮削不会覆盖这些字段）')">
           <n-checkbox-group v-model:value="form.locked">

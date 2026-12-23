@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api, refreshSession, tokenStore } from '@/lib/api'
+import { applyLocalePreference } from '@/lib/i18n'
+import { applyTvPreference } from '@/lib/tv'
 import type { User } from '@/lib/types'
 import { useUiStore } from './ui'
 
@@ -10,10 +12,17 @@ export const useAuthStore = defineStore('auth', () => {
   const isAdmin = computed(() => user.value?.role === 'admin')
   const ui = useUiStore()
 
+  function syncPreferences(preferences?: Record<string, any> | null) {
+    ui.syncPreferences(preferences)
+    if (!preferences) return
+    applyLocalePreference(preferences.language)
+    if (typeof preferences.tvMode === 'boolean') applyTvPreference(preferences.tvMode)
+  }
+
   function apply(payload: { accessToken: string; user: User }) {
     tokenStore.set(payload.accessToken)
     user.value = payload.user
-    ui.syncPreferences(payload.user?.preferences)
+    syncPreferences(payload.user?.preferences)
   }
 
   async function bootstrap() {
@@ -31,7 +40,7 @@ export const useAuthStore = defineStore('auth', () => {
         const data = await refreshSession()
         if (data?.user) user.value = data.user
       }
-      ui.syncPreferences(user.value?.preferences)
+      syncPreferences(user.value?.preferences)
     } finally {
       ready.value = true
     }

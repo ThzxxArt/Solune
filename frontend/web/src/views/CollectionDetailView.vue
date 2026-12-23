@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, ChevronLeft, Copy, Download, Link2, ListVideo, Play, Share2, Trash2, UserPlus, X } from 'lucide-vue-next'
+import { Check, ChevronLeft, Copy, Download, Link2, ListVideo, Play, Share2, SquarePen, Trash2, UserPlus, X } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
 import { t } from '@/lib/i18n'
@@ -23,6 +23,10 @@ const exportBusy = ref(false)
 const collabName = ref('')
 const collabBusy = ref(false)
 const copyState = ref(false)
+const editingMeta = ref(false)
+const metaName = ref('')
+const metaDescription = ref('')
+const metaSaving = ref(false)
 
 const isOwner = computed(() => (collection.value?.role || 'owner') === 'owner')
 const shareLink = computed(() =>
@@ -74,8 +78,42 @@ async function removeCollection() {
   }
 }
 
+function startEditMeta() {
+  const current = collection.value
+  if (!current) return
+  metaName.value = current.name
+  metaDescription.value = current.description || ''
+  editingMeta.value = true
+}
+
+async function saveMeta() {
+  const current = collection.value
+  if (!current || metaSaving.value) return
+  const name = metaName.value.trim()
+  if (!name) {
+    ui.toast(t('片单名称不能为空'), 'info')
+    return
+  }
+  metaSaving.value = true
+  try {
+    const res = await api(`/me/collections/${current.id}`, {
+      method: 'PATCH',
+      body: { name, description: metaDescription.value.trim() },
+    })
+    mergeCollection(res.collection)
+    editingMeta.value = false
+    ui.toast(t('片单信息已更新'), 'success')
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    metaSaving.value = false
+  }
+}
+
 function playAll() {
-  if (playableFirst.value) router.push(`/play/${playableFirst.value.id}`)
+  const first = playableFirst.value
+  if (!first || !collection.value) return
+  router.push(`/play/${first.id}?collection=${collection.value.id}`)
 }
 
 function mergeCollection(incoming: Collection) {
@@ -157,7 +195,8 @@ async function exportCollection() {
     document.body.appendChild(anchor)
     anchor.click()
     anchor.remove()
-    URL.revokeObjectURL(url)
+    // Let the browser start and finish the download before revoking the object URL.
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
     ui.toast(t('片单已导出为 JSON'), 'success', 2000)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -196,6 +235,9 @@ async function exportCollection() {
           <button v-if="playableFirst" class="btn btn-primary" type="button" @click="playAll">
             <Play :size="17" fill="currentColor" stroke-width="0" /> {{ t('播放全部') }}
           </button>
+          <button class="btn btn-ghost" type="button" @click="startEditMeta">
+            <SquarePen :size="16" /> {{ t('编辑信息') }}
+          </button>
           <button v-if="isOwner" class="btn btn-ghost" type="button" :disabled="shareBusy" @click="toggleShare">
             <Link2 :size="16" /> {{ collection.shared ? t('关闭分享') : t('生成分享链接') }}
           </button>
@@ -207,6 +249,25 @@ async function exportCollection() {
           </button>
         </div>
       </header>
+
+      <section v-if="editingMeta" class="share-panel glass meta-edit">
+        <form class="meta-edit__form" @submit.prevent="saveMeta">
+          <label class="meta-edit__field">
+            <span>{{ t('片单名称') }}</span>
+            <input v-model="metaName" type="text" maxlength="120" :aria-label="t('片单名称')" />
+          </label>
+          <label class="meta-edit__field meta-edit__field--wide">
+            <span>{{ t('一句话描述（可选）') }}</span>
+            <input v-model="metaDescription" type="text" maxlength="200" :aria-label="t('一句话描述（可选）')" />
+          </label>
+          <div class="meta-edit__actions">
+            <button class="btn btn-primary btn-sm" type="submit" :disabled="metaSaving">
+              {{ metaSaving ? t('保存中…') : t('保存') }}
+            </button>
+            <button class="btn btn-ghost btn-sm" type="button" @click="editingMeta = false">{{ t('取消') }}</button>
+          </div>
+        </form>
+      </section>
 
       <section class="share-panel glass">
         <div v-if="collection.shared && shareLink" class="share-row">
@@ -499,5 +560,41 @@ async function exportCollection() {
 .muted {
   font-size: 12px;
   color: var(--sol-text-3);
+}
+.meta-edit__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+.meta-edit__field {
+  flex: 1;
+  min-width: 180px;
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--sol-text-2);
+}
+.meta-edit__field--wide {
+  flex: 2;
+  min-width: 240px;
+}
+.meta-edit__field input {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--sol-border);
+  background: var(--sol-surface);
+  color: var(--sol-text);
+  font-size: 13.5px;
+  outline: none;
+}
+.meta-edit__field input:focus {
+  border-color: rgba(246, 182, 75, 0.65);
+  box-shadow: 0 0 0 3px rgba(246, 182, 75, 0.12);
+}
+.meta-edit__actions {
+  display: flex;
+  gap: 8px;
 }
 </style>

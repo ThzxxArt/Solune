@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..access import item_accessible
 from ..models import IntroMark, MediaItem, utcnow
 from .deps import CtxDep, CurrentUser, DbDep, api_error
 
@@ -96,7 +97,7 @@ async def _serialize(
 @router.get("/items/{item_id}/skip-marks")
 async def get_skip_marks(item_id: str, user: CurrentUser, db: DbDep, ctx: CtxDep) -> dict[str, Any]:
     item = await db.get(MediaItem, item_id)
-    if item is None or item.deleted_at is not None:
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     return await _serialize(db, user.id, mark_target_id(item), ctx)
 
@@ -106,7 +107,7 @@ async def detect_skip_marks(
     item_id: str, user: CurrentUser, db: DbDep, ctx: CtxDep, refresh: bool = False
 ) -> dict[str, Any]:
     item = await db.get(MediaItem, item_id)
-    if item is None or item.deleted_at is not None:
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     target_id = mark_target_id(item)
     payload = await ctx.intro.detect_and_cache(db, item, target_id, refresh=refresh)
@@ -124,7 +125,7 @@ async def put_skip_mark(
     if body.endMs <= body.startMs:
         raise api_error(422, "invalid_mark", "结束时间必须晚于开始时间")
     item = await db.get(MediaItem, item_id)
-    if item is None or item.deleted_at is not None:
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     target_id = mark_target_id(item)
     row = (
@@ -163,7 +164,7 @@ async def delete_skip_mark(
     if kind not in {"intro", "outro"}:
         raise api_error(422, "invalid_kind", "标记类型只能是 intro 或 outro")
     item = await db.get(MediaItem, item_id)
-    if item is None or item.deleted_at is not None:
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     target_id = mark_target_id(item)
     rows = (

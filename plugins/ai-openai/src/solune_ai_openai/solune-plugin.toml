@@ -12,6 +12,7 @@ homepage = "https://platform.openai.com"
 
 [permissions]
 "net.outbound" = ["api.openai.com"]
+"net.outbound_config" = ["base_url"]
 
 [[capabilities]]
 point = "search.assistant"
