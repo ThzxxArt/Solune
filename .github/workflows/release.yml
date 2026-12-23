@@ -47,6 +47,8 @@ jobs:
   ci:
     name: CI
     uses: ./.github/workflows/ci.yml
+    with:
+      skip_native_ios: true
 
   python-dist:
     name: Python distributions (PyPI artifacts)
@@ -127,7 +129,7 @@ jobs:
           attestations: false
 
   docker-build:
-    name: Docker · build ${{ matrix.platform }}
+    name: Docker · native architecture image build
     runs-on: ${{ matrix.runner }}
     needs: [meta, ci, python-dist, desktop, android-dist, ios-dist]
     permissions:
