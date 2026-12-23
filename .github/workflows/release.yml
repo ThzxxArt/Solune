@@ -97,7 +97,7 @@ jobs:
   python-publish:
     name: PyPI · publish packages
     runs-on: ubuntu-latest
-    needs: [meta, ci, python-dist]
+    needs: [meta, ci, python-dist, desktop, android-dist, ios-dist]
     if: needs.meta.outputs.is_release == 'true'
     environment: pypi
     permissions:
@@ -127,7 +127,7 @@ jobs:
   docker:
     name: Docker · GHCR multi-arch image
     runs-on: ubuntu-latest
-    needs: [meta, ci]
+    needs: [meta, ci, python-dist, desktop, android-dist, ios-dist]
     permissions:
       contents: read
       packages: write
@@ -202,7 +202,7 @@ jobs:
               desktop/tauri/src-tauri/target/release/bundle/nsis/*.exe
               desktop/tauri/src-tauri/target/release/bundle/msi/*.msi
           - name: macOS universal DMG
-            os: macos-latest
+            os: macos-15-intel
             bundles: app,dmg
             artifact: desktop-macos
             paths: |
@@ -385,7 +385,7 @@ jobs:
 
   ios-dist:
     name: Mobile · iOS signed IPA
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     needs: meta
     env:
       IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}

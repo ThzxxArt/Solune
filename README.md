@@ -449,8 +449,9 @@ Solune/
 ├── scripts/seed_demo.py        # 合成演示媒体生成器（Pillow + ffmpeg）
 ├── scripts/system_test.py      # 真实服务器全量系统测试（106 API 操作 / RBAC / 并发负载 / 备份恢复）
 ├── scripts/verify_release.py   # 发布版本一致性、tag 与打包脚本校验
-└── .github/workflows/ci.yml    # 8 个 Job：后端、前端、Python 包、E2E、Tauri 桌面、Android、iOS、Docker
-    .github/workflows/release.yml # tag 发布：PyPI、GHCR、三平台桌面、Android/iOS、GitHub Release
+└── .github/workflows/
+    ├── ci.yml                  # 8 个 Job：后端、前端、Python 包、E2E、Tauri 桌面、Android、iOS、Docker
+    └── release.yml             # tag 发布：PyPI、GHCR、三平台桌面、Android/iOS、GitHub Release
 ```
 
 **技术选型一览**
