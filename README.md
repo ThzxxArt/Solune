@@ -239,18 +239,12 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 
 ### 方式一：Docker Compose（推荐，镜像内置 ffmpeg 与前端）
 
-```bash
-git clone https://github.com/ThzxxArt/Solune.git
-cd Solune/deploy
-
-# 按需编辑 compose.yaml，把媒体目录挂载进容器（建议 :ro 只读）
-docker compose up -d          # 拉取 ghcr.io/thzxxart/solune:0.1.0
-```
-
-想从当前源码构建镜像时改用：
+**不需要拉取源码**，直接使用 GHCR 官方镜像。生产环境请按下方「生产部署 → 生产安装 → Docker Compose」创建 `/opt/solune/compose.yaml` 后启动；临时体验也可以直接：
 
 ```bash
-docker compose -f compose.yaml -f compose.build.yaml up -d --build
+docker run -d --name solune --restart unless-stopped \
+  -p 8000:8000 -v solune-data:/data \
+  ghcr.io/thzxxart/solune:0.1.0
 ```
 
 打开 <http://服务器IP:8000> → 创建管理员 → 进入管理侧 `/admin/` → 新建媒体库 → 自动扫描。
@@ -325,18 +319,46 @@ GitHub Releases 提供桌面与移动安装包（正式版由 `release.yml` 构�
 
 ### 一、生产安装
 
-#### 1. Docker Compose（推荐）
+#### 1. Docker Compose（推荐，无需拉取源码）
 
-前置：Docker 24+ 与 Docker Compose v2。镜像 `ghcr.io/thzxxart/solune:0.1.0` 内置 ffmpeg、用户侧 Web 与管理后台，以非 root 用户 UID `10001` 运行。
+前置：Docker 24+ 与 Docker Compose v2。镜像 `ghcr.io/thzxxart/solune:0.1.0` 内置 ffmpeg、用户侧 Web 与管理后台，以非 root 用户 UID `10001` 运行。**不需要 `git clone` 仓库**，把下面的 `compose.yaml` 保存到服务器即可。
 
 ```bash
-# 1. 获取部署文件（放在 /opt/solune 等固定目录）
+# 1. 创建部署目录，并写入可直接使用的 compose.yaml
 sudo mkdir -p /opt/solune && sudo chown "$USER":"$USER" /opt/solune
-git clone https://github.com/ThzxxArt/Solune.git /opt/solune/Solune
-cd /opt/solune/Solune/deploy
+cd /opt/solune
+cat > compose.yaml <<'YAML'
+services:
+  solune:
+    image: ${SOLUNE_IMAGE:-ghcr.io/thzxxart/solune:0.1.0}
+    container_name: solune
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "8000:8000"
+    volumes:
+      - solune-data:/data
+      # 按需挂载自己的媒体目录（建议只读）：
+      # - /srv/media/movies:/media/movies:ro
+      # - /srv/media/series:/media/series:ro
+      # - /srv/media/music:/media/music:ro
+      # - /srv/media/photos:/media/photos:ro
+    environment:
+      SOLUNE_SITE_NAME: 拾光
+      # 可选：显式指定密钥（可写在同目录 .env 文件并 chmod 600，不要提交到 Git）
+      # SOLUNE_SECRET_KEY: change-me-please
+      # 可选：子路径部署
+      # SOLUNE_BASE_PATH: /solune
+      # 可选：PostgreSQL
+      # SOLUNE_DB_URL: postgresql+asyncpg://solune:password@host:5432/solune
 
-# 2. 编辑 compose.yaml：按需修改端口、媒体目录挂载（建议 :ro 只读）与环境变量
-#    可选：export SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.0 覆盖镜像版本
+volumes:
+  solune-data:
+YAML
+
+# 2. 按需编辑 compose.yaml（端口、媒体挂载、环境变量）
 $EDITOR compose.yaml
 
 # 3. 拉取并启动
@@ -355,8 +377,15 @@ curl -fsS http://127.0.0.1:8000/healthz
 
 - **持久化数据**：命名的 `solune-data` 卷挂载到容器 `/data`，保存数据库、缓存、转码临时文件、`secrets.key` 与插件配置。若改用宿主机目录挂载 `/data`，先执行 `sudo chown -R 10001:10001 /srv/solune/data`。
 - **修改端口**：编辑 `compose.yaml` 的 `ports`，如 `"8096:8000"`。
-- **反向代理 HTTPS**：公网访问务必在 Caddy / Nginx 终止 TLS，示例见 `deploy/Caddyfile` 与 `deploy/nginx.conf`；只暴露 80/443，后端仅监听 `127.0.0.1` 或容器内网。WebSocket（`/api/v1/ws`、`/api/v1/party/*/ws`）与流媒体/HLS 需要透传 Upgrade 并关闭代理缓冲；子路径部署设置 `SOLUNE_BASE_PATH=/solune`。
-- **从源码构建**：使用 `docker compose -f compose.yaml -f compose.build.yaml up -d --build`（不走 GHCR）。
+- **反向代理 HTTPS**：公网访问务必在 Caddy / Nginx 终止 TLS；只暴露 80/443，后端仅监听 `127.0.0.1` 或容器内网。Caddy 最小示例（保存为 `/etc/caddy/Caddyfile` 后 `sudo systemctl reload caddy`，Caddy 会自动申请证书并透传 WebSocket）：
+  ```caddy
+  solune.example.com {
+      encode zstd gzip
+      reverse_proxy 127.0.0.1:8000
+  }
+  ```
+  Nginx 示例与子路径（`SOLUNE_BASE_PATH=/solune`）细节见 [`docs/部署指南.md`](docs/部署指南.md)；WebSocket（`/api/v1/ws`、`/api/v1/party/*/ws`）与流媒体/HLS 需要透传 Upgrade 并关闭代理缓冲。
+- **从源码构建镜像（可选，仅开发者需要）**：先 `git clone` 仓库，再在 `deploy/` 目录执行 `docker compose -f compose.yaml -f compose.build.yaml up -d --build`；生产使用 GHCR 镜像无需此步骤。
 - **开机自启**：compose 服务已设置 `restart: unless-stopped`，同时确保宿主机 Docker 服务开机启动（`sudo systemctl enable docker`）。
 - **首次备份**（建议上线前先做一次）：见下方「备份与恢复」。
 
@@ -464,7 +493,7 @@ uv run solune serve --host 127.0.0.1 --port 8000 --data-dir /var/lib/solune
 **Docker Compose 在线备份**（SQLite 在线备份，不停服）：
 
 ```bash
-cd /opt/solune/Solune/deploy
+cd /opt/solune
 mkdir -p backups
 
 # 通过容器内 Python 对 SQLite 做一致性在线备份
@@ -481,8 +510,9 @@ docker compose cp solune:/data/secrets.key "./backups/secrets.key"
 docker compose exec solune rm -f /data/backup.db
 
 # 可选：完整打包数据卷（含缩略图/插件/缓存等；需短暂停服以保持一致）
+# 卷名 = compose 目录名(solune) + 卷名(solune-data)；如修改过目录名请用 docker volume ls 确认
 docker compose stop solune
-docker run --rm -v deploy_solune-data:/data -v "$PWD/backups:/backup" alpine \
+docker run --rm -v solune_solune-data:/data -v "$PWD/backups:/backup" alpine \
   tar czf "/backup/solune-data-$(date +%F).tar.gz" -C /data .
 docker compose start solune
 ```
@@ -504,10 +534,10 @@ sudo cp /var/lib/solune/secrets.key /var/backups/solune-secrets.key
 #### 1. Docker Compose 升级
 
 ```bash
-cd /opt/solune/Solune/deploy
+cd /opt/solune
 
 # 1. 备份（见上）
-# 2. 修改 compose.yaml 中的镜像标签，或临时指定目标版本：
+# 2. 修改 compose.yaml 中的镜像标签，或临时指定目标版本（compose 使用了 ${SOLUNE_IMAGE:-...}）：
 export SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.1
 # 3. 拉取新镜像并重建容器（保留 /data 卷与媒体挂载）
 docker compose pull
@@ -518,7 +548,7 @@ docker compose logs -f --tail=100 solune
 curl -fsS http://127.0.0.1:8000/healthz
 ```
 
-从源码构建升级：拉取/切换新版本代码后执行 `docker compose -f compose.yaml -f compose.build.yaml up -d --build`。
+> 使用源码自行构建镜像的开发者：拉取/切换新版本代码后在 `deploy/` 目录执行 `docker compose -f compose.yaml -f compose.build.yaml up -d --build`。
 
 #### 2. PyPI + systemd 升级
 
@@ -604,14 +634,14 @@ sudo -u solune /opt/solune/venv/bin/solune create-admin --username admin --data-
 #### 1. 卸载 Docker Compose 部署
 
 ```bash
-cd /opt/solune/Solune/deploy
+cd /opt/solune
 
 # 停止并删除容器与网络；保留数据卷与原始媒体目录
 docker compose down
 
 # 如确认不再需要 Solune 数据，可删除数据卷（不可恢复！）
-docker volume ls --filter name=solune          # 确认实际卷名，通常为 deploy_solune-data
-docker volume rm deploy_solune-data
+docker volume ls --filter name=solune          # 确认实际卷名，通常为 solune_solune-data
+docker volume rm solune_solune-data
 # 或者一步删除容器 + 数据卷：docker compose down -v
 
 # 可选：删除镜像、部署目录与反向代理配置
