@@ -14,6 +14,27 @@ members = ["backend", "packages/sdk-python", "plugins/*"]
 
 [tool.uv.sources]
 solune-plugin-sdk = { workspace = true }
+solune-plugin-ai-openai = { workspace = true }
+solune-plugin-danmaku-dandanplay = { workspace = true }
+solune-plugin-example-hello-ui = { workspace = true }
+solune-plugin-kinds-core = { workspace = true }
+solune-plugin-kinds-extra = { workspace = true }
+solune-plugin-kinds-media = { workspace = true }
+solune-plugin-metadata-bangumi = { workspace = true }
+solune-plugin-metadata-douban = { workspace = true }
+solune-plugin-metadata-nfo = { workspace = true }
+solune-plugin-metadata-tmdb = { workspace = true }
+solune-plugin-notify-bark = { workspace = true }
+solune-plugin-notify-webhook = { workspace = true }
+solune-plugin-notify-wecom = { workspace = true }
+solune-plugin-parser-zh = { workspace = true }
+solune-plugin-recommend-similar = { workspace = true }
+solune-plugin-storage-cloud = { workspace = true }
+solune-plugin-storage-smb = { workspace = true }
+solune-plugin-storage-webdav = { workspace = true }
+solune-plugin-subtitles-assrt = { workspace = true }
+solune-plugin-subtitles-opensubtitles = { workspace = true }
+solune-plugin-theme-aurora = { workspace = true }
 
 [dependency-groups]
 dev = [

@@ -2,12 +2,24 @@
 name = "solune"
 version = "0.1.0"
 description = "Solune (拾光) — self-hosted media center kernel & server. Everything is a plugin."
+readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
 authors = [{ name = "Solune Contributors" }]
+keywords = ["media-server", "self-hosted", "fastapi", "plugins", "solune"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Multimedia :: Sound/Audio",
+]
 
 dependencies = [
-    "solune-plugin-sdk",
+    "solune-plugin-sdk>=0.1.0,<0.2.0",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "granian>=2.0",
@@ -34,6 +46,36 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.30", "psycopg[binary]>=3.2"]
+official = [
+    "solune-plugin-ai-openai>=0.1.0,<0.2.0",
+    "solune-plugin-danmaku-dandanplay>=0.1.0,<0.2.0",
+    "solune-plugin-example-hello-ui>=0.1.0,<0.2.0",
+    "solune-plugin-kinds-core>=0.1.0,<0.2.0",
+    "solune-plugin-kinds-extra>=0.1.0,<0.2.0",
+    "solune-plugin-kinds-media>=0.1.0,<0.2.0",
+    "solune-plugin-metadata-bangumi>=0.1.0,<0.2.0",
+    "solune-plugin-metadata-douban>=0.1.0,<0.2.0",
+    "solune-plugin-metadata-nfo>=0.1.0,<0.2.0",
+    "solune-plugin-metadata-tmdb>=0.1.0,<0.2.0",
+    "solune-plugin-notify-bark>=0.1.0,<0.2.0",
+    "solune-plugin-notify-webhook>=0.1.0,<0.2.0",
+    "solune-plugin-notify-wecom>=0.1.0,<0.2.0",
+    "solune-plugin-parser-zh>=0.1.0,<0.2.0",
+    "solune-plugin-recommend-similar>=0.1.0,<0.2.0",
+    "solune-plugin-storage-cloud>=0.1.0,<0.2.0",
+    "solune-plugin-storage-smb>=0.1.0,<0.2.0",
+    "solune-plugin-storage-webdav>=0.1.0,<0.2.0",
+    "solune-plugin-subtitles-assrt>=0.1.0,<0.2.0",
+    "solune-plugin-subtitles-opensubtitles>=0.1.0,<0.2.0",
+    "solune-plugin-theme-aurora>=0.1.0,<0.2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/ThzxxArt/Solune"
+Repository = "https://github.com/ThzxxArt/Solune"
+Documentation = "https://github.com/ThzxxArt/Solune/blob/main/docs/部署指南.md"
+Issues = "https://github.com/ThzxxArt/Solune/issues"
+Changelog = "https://github.com/ThzxxArt/Solune/blob/main/CHANGELOG.md"
 
 [project.scripts]
 solune = "solune.cli:main"
@@ -42,8 +84,13 @@ solune = "solune.cli:main"
 requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+# Built frontend assets are staged into backend/src/solune/_static before release builds
+# (scripts/prepare_python_dist.py) and are gitignored, so include them explicitly.
+artifacts = ["src/solune/_static/**"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/solune"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "migrations", "alembic.ini"]
+include = ["src", "alembic.ini", "README.md"]

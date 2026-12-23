@@ -36,7 +36,7 @@ cd android
 # 发布请先配置签名 keystore，再执行 ./gradlew assembleRelease 或 bundleRelease
 ```
 
-CI 在 Ubuntu runner 上安装 JDK 17 与 Android SDK 34 后执行 `testDebugUnitTest assembleDebug` 校验 Java / 资源 / Manifest 编译并上传 debug APK；正式签名包需在发布环境配置 keystore 后构建。
+CI 在 Ubuntu runner 上安装 JDK 17 与 Android SDK 34 后执行 `testDebugUnitTest assembleDebug` 校验 Java / 资源 / Manifest 编译并上传 debug APK；`release.yml` 在正式 tag 发布时使用 `ANDROID_KEYSTORE_BASE64` 等 Secrets 构建并签名发布 APK + AAB（`assembleRelease bundleRelease`），并用 `apksigner` 校验签名。正式签名包需在发布环境配置 keystore；dry-run 会生成临时 keystore 验证整条签名构建链路。
 
 ## iOS 构建（需 macOS）
 
@@ -49,7 +49,7 @@ npx cap sync ios
 npx cap open ios
 ```
 
-在 Xcode 中配置签名团队后构建 / 归档。`ios/App/Podfile` 已包含 `CapacitorBrowser` 插件，图标与启动图已替换为 Solune 品牌资源。当前开发环境没有 macOS / Xcode，iOS 工程只做了配置与静态校验，未在本地产出 IPA。
+在 Xcode 中配置签名团队后构建 / 归档。`ios/App/Podfile` 已包含 `CapacitorBrowser` 插件，图标与启动图已替换为 Solune 品牌资源。Linux 开发环境无法本地编译 iOS；CI 新增 macOS runner 的模拟器编译 Job，`release.yml` 在配置 `IOS_CERTIFICATE_BASE64` / `IOS_CERTIFICATE_PASSWORD` / `IOS_PROVISIONING_PROFILE_BASE64` / `IOS_TEAM_ID` 后执行 `xcodebuild archive` + `-exportArchive` 产出签名 IPA，所需 Secrets 见 [`docs/发布指南.md`](../../docs/发布指南.md)。
 
 ## 说明
 

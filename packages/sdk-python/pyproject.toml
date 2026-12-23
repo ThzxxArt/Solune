@@ -6,7 +6,21 @@ readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
 authors = [{ name = "Solune Contributors" }]
+keywords = ["solune", "plugin", "sdk"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/ThzxxArt/Solune"
+Repository = "https://github.com/ThzxxArt/Solune"
+Documentation = "https://github.com/ThzxxArt/Solune/blob/main/docs/插件开发指南.md"
+Issues = "https://github.com/ThzxxArt/Solune/issues"
 
 [build-system]
 requires = ["hatchling>=1.26"]

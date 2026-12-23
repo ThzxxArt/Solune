@@ -4,7 +4,13 @@ version = "0.1.0"
 description = "Assrt (伪射手) subtitle search provider for Solune"
 requires-python = ">=3.13"
 license = "MIT"
-dependencies = ["solune-plugin-sdk"]
+readme = { text = "Solune (拾光) 官方插件，属于自托管媒体中心项目。使用说明与完整文档：https://github.com/ThzxxArt/Solune", content-type = "text/markdown" }
+dependencies = ["solune-plugin-sdk>=0.1.0,<0.2.0"]
+
+[project.urls]
+Homepage = "https://github.com/ThzxxArt/Solune"
+Repository = "https://github.com/ThzxxArt/Solune"
+Issues = "https://github.com/ThzxxArt/Solune/issues"
 
 [project.entry-points."solune.plugins"]
 subtitles-assrt = "solune_subtitles_assrt:plugin"

@@ -5,9 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -90,6 +91,52 @@ jobs:
           path: |
             frontend/web/coverage/
             frontend/admin/coverage/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  package-python:
+    name: Python packages · build & wheel smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Set up Python
+        run: uv python install 3.13
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Build frontends
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build and verify Python distributions
+        run: |
+          version="$(python3 scripts/verify_release.py --print-version)"
+          python3 scripts/prepare_python_dist.py
+          uv build --all-packages --out-dir dist/python
+          python3 scripts/verify_python_dist.py --dist dist/python --version "$version"
+          uvx twine check dist/python/*
+          python3 scripts/smoke_python_dist.py --dist dist/python --version "$version"
+      - name: Clean staged frontend assets
+        if: always()
+        run: python3 scripts/prepare_python_dist.py --clean
+      - name: Upload Python distributions
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/python/
           if-no-files-found: ignore
           retention-days: 14
 
@@ -230,8 +277,31 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  native-ios:
+    name: Native iOS · simulator build
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install mobile deps & sync iOS assets
+        working-directory: mobile/capacitor
+        run: |
+          npm ci --no-audit --no-fund
+          npx cap sync ios
+      - name: Install CocoaPods dependencies
+        working-directory: mobile/capacitor/ios/App
+        run: pod install
+      - name: Build iOS simulator target
+        working-directory: mobile/capacitor
+        run: |
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build
+
   docker:
-    name: Docker · image build
+    name: Docker · image build & container smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -248,3 +318,22 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Inspect built image
         run: docker image inspect solune:ci --format '{{.Id}} {{.Size}}'
+      - name: Run container smoke test as non-root user
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/solune-ci-data
+          sudo chown 10001:10001 /tmp/solune-ci-data
+          docker run -d --name solune-ci -p 18000:8000 -v /tmp/solune-ci-data:/data solune:ci
+          trap 'docker rm -f solune-ci >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18000/healthz > /tmp/solune-ci-health.json 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          cat /tmp/solune-ci-health.json
+          test "$(docker exec solune-ci id -u)" = "10001"
+          test "$(docker inspect -f '{{.Config.User}}' solune-ci)" = "solune"
+          curl -fsS http://127.0.0.1:18000/ | grep -q '拾光 · Solune'
+          curl -fsS http://127.0.0.1:18000/admin/ | grep -q 'Solune 管理后台'
+          curl -fsS http://127.0.0.1:18000/healthz | grep -q '"version":"0.1.0"'

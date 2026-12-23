@@ -244,12 +244,31 @@ git clone https://github.com/ThzxxArt/Solune.git
 cd Solune/deploy
 
 # 按需编辑 compose.yaml，把媒体目录挂载进容器（建议 :ro 只读）
-docker compose up -d --build
+docker compose up -d          # 拉取 ghcr.io/thzxxart/solune:0.1.0
+```
+
+想从当前源码构建镜像时改用：
+
+```bash
+docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
 打开 <http://服务器IP:8000> → 创建管理员 → 进入管理侧 `/admin/` → 新建媒体库 → 自动扫描。
 
-### 方式二：源码运行
+镜像以非 root 用户（UID 10001）运行，`/data` 为数据卷；如改用宿主机目录挂载 `/data`，请确保该目录可被 UID 10001 写入。
+
+### 方式二：PyPI 安装（无需 Node.js）
+
+前置：**Python 3.13+**、`ffmpeg / ffprobe`（用于探测、抽帧与转码）。内核 wheel 已内置构建好的用户侧 Web 与管理后台前端。
+
+```bash
+pip install "solune[official]"          # 内核 + 21 个官方插件；只装内核用 pip install solune
+solune serve --host 0.0.0.0 --port 8000 --data-dir ~/.solune
+# 忘记管理员密码：
+solune create-admin --username admin --data-dir ~/.solune
+```
+
+### 方式三：源码运行
 
 前置：**Python 3.13+**、[uv](https://docs.astral.sh/uv/)、**Node.js 22+**、pnpm（`corepack enable`）、**ffmpeg / ffprobe**。
 
@@ -286,6 +305,16 @@ uv run python scripts/seed_demo.py --out demo-media
 然后在管理侧把 `demo-media/movies`、`series`、`variety`、`short-dramas`、`short-videos`、`music`、`photos` 分别建成对应类型的媒体库，点击扫描即可得到与上方截图一致的体验。
 
 更多部署方式（Windows、反向代理 HTTPS、备份、升级、PostgreSQL）见 [`docs/部署指南.md`](docs/部署指南.md)，环境变量见 [`.env.example`](.env.example)。
+
+### 桌面端与移动端
+
+GitHub Releases 提供桌面与移动安装包（正式版由 `release.yml` 构建）：
+
+- **桌面端（Tauri 2）**：Linux `.deb` / `.rpm` / `.AppImage`、Windows NSIS `.exe` / MSI `.msi`、macOS Universal `.dmg`
+- **移动端（Capacitor 6）**：Android 签名 APK / AAB、iOS 签名 IPA（需配置对应签名凭据）
+- 原生壳是自托管服务端的 WebView 客户端，首次启动填写自己的服务器地址（支持 HTTPS 与局域网 HTTP）
+
+版本发布流程与所需 GitHub Secrets 见 [`docs/发布指南.md`](docs/发布指南.md)。企业内网或自建分发可执行 `scripts/verify_release.py --tag v0.1.0` 与 `.github/workflows/release.yml` 进行 dry-run。
 
 ---
 
@@ -415,11 +444,12 @@ Solune/
 ├── desktop/tauri/              # Tauri 2 桌面壳（Rust 菜单/托盘、导航边界、5 项单元测试、全平台图标）
 ├── mobile/capacitor/           # Capacitor 6 移动壳（已提交 Android / iOS 工程，动态服务器配置 + 4 项 JVM 单测）
 ├── assets/branding/            # 品牌资产：SVG 横幅、主标、横版 Logo、favicon 与 PNG 图标
-├── deploy/                     # Dockerfile、compose.yaml、Caddyfile、nginx.conf
-├── docs/                       # 设计方案、插件开发指南、部署指南、API 参考、界面截图
+├── deploy/                     # Dockerfile、compose.yaml、compose.build.yaml、Caddyfile、nginx.conf
+├── docs/                       # 设计方案、插件开发指南、部署指南、发布指南、API 参考、界面截图
 ├── scripts/seed_demo.py        # 合成演示媒体生成器（Pillow + ffmpeg）
 ├── scripts/system_test.py      # 真实服务器全量系统测试（106 API 操作 / RBAC / 并发负载 / 备份恢复）
-└── .github/workflows/ci.yml    # 6 个 Job：后端、前端、E2E、Tauri 桌面、Android Gradle、Docker 构建
+├── scripts/verify_release.py   # 发布版本一致性、tag 与打包脚本校验
+└── .github/workflows/ci.yml    # 8 个 Job：后端、前端、Python 包、E2E、Tauri 桌面、Android、iOS、Docker
 ```
 
 **技术选型一览**

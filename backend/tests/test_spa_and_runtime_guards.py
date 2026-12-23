@@ -132,6 +132,18 @@ def test_spa_handler_edge_cases(tmp_path: Path):
     assert _default_dist("definitely-not-a-frontend") is None
 
 
+def test_default_dist_supports_bundled_wheel_assets(tmp_path: Path, monkeypatch):
+    import solune.main as main_module
+
+    pkg = tmp_path / "site-packages" / "solune"
+    (pkg / "_static" / "web").mkdir(parents=True)
+    (pkg / "_static" / "web" / "index.html").write_text("BUNDLED", encoding="utf-8")
+    (pkg / "main.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(main_module, "__file__", str(pkg / "main.py"))
+    assert main_module._default_dist("web") == pkg / "_static" / "web"
+    assert main_module._default_dist("admin") is None
+
+
 # --------------------------------------------------------------------------- #
 # Plugin runtime service guards
 # --------------------------------------------------------------------------- #

@@ -7,8 +7,7 @@
 frontend/node_modules
 frontend/web/node_modules
 frontend/admin/node_modules
-frontend/web/dist
-frontend/admin/dist
+backend/src/solune/_static/
 demo-media
 .solune-data
 docs/screenshots

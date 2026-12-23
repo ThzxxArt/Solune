@@ -33,6 +33,18 @@ desktop/tauri/node_modules/
 desktop/tauri/src-tauri/target/
 desktop/tauri/src-tauri/gen/
 mobile/capacitor/node_modules/
+mobile/capacitor/android/.gradle/
+mobile/capacitor/android/app/build/
+mobile/capacitor/android/build/
+mobile/capacitor/android/local.properties
+mobile/capacitor/ios/App/App/public/
+mobile/capacitor/ios/App/App/capacitor.config.json
+mobile/capacitor/ios/App/Pods/
+mobile/capacitor/ios/App/App.xcworkspace/xcuserdata/
+mobile/capacitor/ios/App/App.xcodeproj/xcuserdata/
+
+# Staged release assets
+backend/src/solune/_static/
 
 # Runtime data
 .solune-data/

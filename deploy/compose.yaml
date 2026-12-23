@@ -1,11 +1,11 @@
 services:
   solune:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-    image: solune:0.1.0
+    image: ${SOLUNE_IMAGE:-ghcr.io/thzxxart/solune:0.1.0}
     container_name: solune
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "8000:8000"
     volumes:

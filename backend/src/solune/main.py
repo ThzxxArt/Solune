@@ -61,15 +61,24 @@ def _configure_logging(debug: bool) -> None:
     )
 
 
+def _bundled_dist(name: str) -> Path | None:
+    """Locate frontend assets bundled inside an installed wheel/sdist."""
+
+    candidate = Path(__file__).resolve().parent / "_static" / name
+    return candidate if (candidate / "index.html").is_file() else None
+
+
 def _default_dist(name: str) -> Path | None:
-    """Auto-detect ``frontend/<name>/dist`` when running from the repository."""
+    """Auto-detect ``frontend/<name>/dist`` in a repo checkout, else bundled wheel assets."""
 
     try:
         repo_root = Path(__file__).resolve().parents[3]
-    except IndexError:  # pragma: no cover
-        return None
+    except IndexError:
+        return _bundled_dist(name)
     candidate = repo_root / "frontend" / name / "dist"
-    return candidate if (candidate / "index.html").is_file() else None
+    if (candidate / "index.html").is_file():
+        return candidate
+    return _bundled_dist(name)
 
 
 class BasePathMiddleware:

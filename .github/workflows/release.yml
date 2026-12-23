@@ -1,0 +1,564 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CI: true
+
+jobs:
+  meta:
+    name: Release · version metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      is_release: ${{ steps.resolve.outputs.is_release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve and verify release version
+        id: resolve
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag="$GITHUB_REF_NAME"
+            python3 scripts/verify_release.py --tag "$tag"
+            version="${tag#v}"
+            is_release=true
+          else
+            version="$(python3 scripts/verify_release.py --print-version)"
+            python3 scripts/verify_release.py --version "$version"
+            tag="v${version}"
+            is_release=false
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "is_release=$is_release" >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  python-dist:
+    name: Python distributions (PyPI artifacts)
+    runs-on: ubuntu-latest
+    needs: meta
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Set up Python
+        run: uv python install 3.13
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Build frontends
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build and verify Python distributions
+        run: |
+          version="${{ needs.meta.outputs.version }}"
+          python3 scripts/prepare_python_dist.py
+          uv build --all-packages --out-dir dist/python
+          python3 scripts/verify_python_dist.py --dist dist/python --version "$version"
+          uvx twine check dist/python/*
+          python3 scripts/smoke_python_dist.py --dist dist/python --version "$version"
+      - name: Clean staged frontend assets
+        if: always()
+        run: python3 scripts/prepare_python_dist.py --clean
+      - name: Upload Python distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/python/
+          if-no-files-found: error
+          retention-days: 14
+
+  python-publish:
+    name: PyPI · publish packages
+    runs-on: ubuntu-latest
+    needs: [meta, ci, python-dist]
+    if: needs.meta.outputs.is_release == 'true'
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/python
+      - name: Publish to PyPI (Trusted Publishing)
+        if: env.PYPI_API_TOKEN == ''
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/python/
+          skip-existing: true
+      - name: Publish to PyPI (API token)
+        if: env.PYPI_API_TOKEN != ''
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/python/
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          skip-existing: true
+
+  docker:
+    name: Docker · GHCR multi-arch image
+    runs-on: ubuntu-latest
+    needs: [meta, ci]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: needs.meta.outputs.is_release == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/thzxxart/solune
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+            type=raw,value=dryrun,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.meta.outputs.is_release == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.meta.outputs.version }}
+            VCS_REF=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: ${{ needs.meta.outputs.is_release == 'true' }}
+          sbom: ${{ needs.meta.outputs.is_release == 'true' }}
+
+  desktop:
+    name: Desktop · ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    needs: meta
+    env:
+      APPLE_CERTIFICATE_SECRET: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD_SECRET: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY_SECRET: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID_SECRET: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD_SECRET: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID_SECRET: ${{ secrets.APPLE_TEAM_ID }}
+      WINDOWS_CERTIFICATE_SECRET: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD_SECRET: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux packages
+            os: ubuntu-22.04
+            bundles: deb,rpm,appimage
+            artifact: desktop-linux
+            paths: |
+              desktop/tauri/src-tauri/target/release/bundle/deb/*.deb
+              desktop/tauri/src-tauri/target/release/bundle/rpm/*.rpm
+              desktop/tauri/src-tauri/target/release/bundle/appimage/*.AppImage
+          - name: Windows installers
+            os: windows-latest
+            bundles: nsis,msi
+            artifact: desktop-windows
+            paths: |
+              desktop/tauri/src-tauri/target/release/bundle/nsis/*.exe
+              desktop/tauri/src-tauri/target/release/bundle/msi/*.msi
+          - name: macOS universal DMG
+            os: macos-14
+            bundles: app,dmg
+            artifact: desktop-macos
+            paths: |
+              desktop/tauri/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libglib2.0-bin \
+            libgtk-3-bin \
+            librsvg2-dev \
+            libayatana-appindicator3-dev \
+            patchelf \
+            rpm \
+            libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Add macOS universal targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/tauri/src-tauri -> target
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Tauri CLI dependencies
+        working-directory: desktop/tauri
+        run: npm ci --no-audit --no-fund
+      - name: Configure macOS signing environment
+        if: runner.os == 'macOS'
+        run: |
+          python3 - <<'PY'
+          import os
+          mapping = {
+              "APPLE_CERTIFICATE": os.environ.get("APPLE_CERTIFICATE_SECRET", ""),
+              "APPLE_CERTIFICATE_PASSWORD": os.environ.get("APPLE_CERTIFICATE_PASSWORD_SECRET", ""),
+              "APPLE_SIGNING_IDENTITY": os.environ.get("APPLE_SIGNING_IDENTITY_SECRET", ""),
+              "APPLE_ID": os.environ.get("APPLE_ID_SECRET", ""),
+              "APPLE_PASSWORD": os.environ.get("APPLE_PASSWORD_SECRET", ""),
+              "APPLE_TEAM_ID": os.environ.get("APPLE_TEAM_ID_SECRET", ""),
+          }
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
+              for key, value in mapping.items():
+                  if value:
+                      handle.write(f"{key}<<__SOLUNE_EOF__\n{value}\n__SOLUNE_EOF__\n")
+          PY
+      - name: Build Linux packages
+        if: runner.os == 'Linux'
+        working-directory: desktop/tauri
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: npx tauri build --bundles "${{ matrix.bundles }}"
+      - name: Build macOS universal DMG
+        if: runner.os == 'macOS'
+        working-directory: desktop/tauri
+        run: npx tauri build --target universal-apple-darwin --bundles "${{ matrix.bundles }}"
+      - name: Import Windows signing certificate
+        if: runner.os == 'Windows' && env.WINDOWS_CERTIFICATE_SECRET != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfx = Join-Path $env:RUNNER_TEMP 'solune-signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_SECRET))
+          $pw = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD_SECRET -Force -AsPlainText
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          Remove-Item $pfx -Force
+          "WINDOWS_CERT_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+      - name: Build Windows installers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: desktop/tauri
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:WINDOWS_CERT_THUMBPRINT) {
+            $config = @{
+              bundle = @{
+                windows = @{
+                  certificateThumbprint = $env:WINDOWS_CERT_THUMBPRINT
+                  digestAlgorithm = 'sha256'
+                  timestampUrl = 'http://timestamp.digicert.com'
+                }
+              }
+            } | ConvertTo-Json -Depth 10
+            $configPath = Join-Path $env:RUNNER_TEMP 'tauri-signing.json'
+            Set-Content -Path $configPath -Value $config -Encoding utf8
+            npx tauri build --bundles nsis,msi --config $configPath
+          } else {
+            npx tauri build --bundles nsis,msi
+          }
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.paths }}
+          if-no-files-found: error
+          retention-days: 14
+
+  android-dist:
+    name: Mobile · Android signed APK + AAB
+    runs-on: ubuntu-latest
+    needs: meta
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+      - name: Install mobile deps & sync Web assets
+        working-directory: mobile/capacitor
+        run: |
+          npm ci --no-audit --no-fund
+          npx cap sync android
+      - name: Prepare release signing keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/solune-release.keystore"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$keystore"
+            : "${ANDROID_KEYSTORE_PASSWORD:?ANDROID_KEYSTORE_PASSWORD secret is required}"
+            : "${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS secret is required}"
+            : "${ANDROID_KEY_PASSWORD:?ANDROID_KEY_PASSWORD secret is required}"
+          elif [ "${{ needs.meta.outputs.is_release }}" = "true" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD secrets are required for a release build"
+            exit 1
+          else
+            echo "Dry run without release keystore: generating a temporary signing key"
+            keytool -genkeypair -keystore "$keystore" -storepass smoke-keystore-pass \
+              -keypass smoke-keystore-pass -alias solune-smoke -keyalg RSA -keysize 2048 \
+              -validity 30 -dname "CN=Solune Dry Run, O=Solune"
+            echo "ANDROID_KEYSTORE_PASSWORD=smoke-keystore-pass" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=solune-smoke" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=smoke-keystore-pass" >> "$GITHUB_ENV"
+          fi
+          echo "ANDROID_KEYSTORE_FILE=$keystore" >> "$GITHUB_ENV"
+      - name: Build signed release APK and AAB
+        working-directory: mobile/capacitor/android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease bundleRelease --no-daemon --console=plain
+      - name: Verify APK signature and stage artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.meta.outputs.version }}"
+          apk="mobile/capacitor/android/app/build/outputs/apk/release/app-release.apk"
+          aab="mobile/capacitor/android/app/build/outputs/bundle/release/app-release.aab"
+          test -f "$apk" && test -f "$aab"
+          apksigner="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/34.0.0/apksigner"
+          "$apksigner" verify --verbose "$apk"
+          mkdir -p dist/android
+          cp "$apk" "dist/android/Solune-${version}-android.apk"
+          cp "$aab" "dist/android/Solune-${version}-android.aab"
+          ls -lh dist/android
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: dist/android/
+          if-no-files-found: error
+          retention-days: 14
+
+  ios-dist:
+    name: Mobile · iOS signed IPA
+    runs-on: macos-14
+    needs: meta
+    env:
+      IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+      IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+      IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+      IOS_EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'ad-hoc' }}
+      IOS_CODE_SIGN_IDENTITY: ${{ vars.IOS_CODE_SIGN_IDENTITY || 'Apple Distribution' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install mobile deps & sync iOS assets
+        working-directory: mobile/capacitor
+        run: |
+          npm ci --no-audit --no-fund
+          npx cap sync ios
+      - name: Install CocoaPods dependencies
+        working-directory: mobile/capacitor/ios/App
+        run: pod install
+      - name: Build iOS simulator target (dry run)
+        if: needs.meta.outputs.is_release != 'true'
+        working-directory: mobile/capacitor
+        run: |
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Verify iOS signing secrets
+        if: needs.meta.outputs.is_release == 'true'
+        run: |
+          for name in IOS_CERTIFICATE_BASE64 IOS_CERTIFICATE_PASSWORD IOS_PROVISIONING_PROFILE_BASE64 IOS_TEAM_ID; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name secret is required for a signed iOS IPA build"
+              exit 1
+            fi
+          done
+      - name: Import iOS signing assets
+        if: needs.meta.outputs.is_release == 'true'
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/solune-build.keychain-db"
+          keychain_password="$(openssl rand -hex 16)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security default-keychain -s "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -t 3600 -u "$keychain"
+          echo "$IOS_CERTIFICATE_BASE64" | base64 -D > "$RUNNER_TEMP/solune.p12"
+          security import "$RUNNER_TEMP/solune.p12" -k "$keychain" -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security find-identity -v -p codesigning "$keychain"
+          profile="$RUNNER_TEMP/solune.mobileprovision"
+          echo "$IOS_PROVISIONING_PROFILE_BASE64" | base64 -D > "$profile"
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$profile" "$HOME/Library/MobileDevice/Provisioning Profiles/${IOS_TEAM_ID}.mobileprovision"
+          profile_uuid="$(security cms -D -i "$profile" | plutil -extract UUID raw -)"
+          rm -f "$RUNNER_TEMP/solune.p12" "$profile"
+          echo "IOS_PROFILE_UUID=$profile_uuid" >> "$GITHUB_ENV"
+          echo "IOS_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+      - name: Archive and export signed IPA
+        if: needs.meta.outputs.is_release == 'true'
+        working-directory: mobile/capacitor
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/Solune.xcarchive"
+          export_dir="$RUNNER_TEMP/export"
+          rm -rf "$archive" "$export_dir"
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphoneos \
+            -archivePath "$archive" archive \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
+            PROVISIONING_PROFILE="$IOS_PROFILE_UUID" \
+            CODE_SIGN_IDENTITY="$IOS_CODE_SIGN_IDENTITY" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $IOS_KEYCHAIN"
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${IOS_EXPORT_METHOD}</string>
+            <key>teamID</key>
+            <string>${IOS_TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>compileBitcode</key>
+            <false/>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.thzxxart.solune</key>
+              <string>${IOS_PROFILE_UUID}</string>
+            </dict>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$archive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$export_dir"
+          mkdir -p "$GITHUB_WORKSPACE/dist/ios"
+          cp "$export_dir"/*.ipa "$GITHUB_WORKSPACE/dist/ios/Solune-${{ needs.meta.outputs.version }}-ios.ipa"
+      - name: Upload iOS IPA
+        if: needs.meta.outputs.is_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/ios/*.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+  dry-run-assets:
+    name: Release · dry-run asset aggregation
+    runs-on: ubuntu-latest
+    needs: [meta, ci, python-dist, docker, desktop, android-dist, ios-dist]
+    if: needs.meta.outputs.is_release != 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Assemble assets and generate checksums (dry run)
+        run: |
+          python3 scripts/assemble_release_assets.py \
+            --input dist \
+            --output release \
+            --version "${{ needs.meta.outputs.version }}"
+      - name: Upload aggregated dry-run release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-dryrun
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: GitHub Release · publish assets
+    runs-on: ubuntu-latest
+    needs: [meta, ci, python-dist, python-publish, docker, desktop, android-dist, ios-dist]
+    if: needs.meta.outputs.is_release == 'true'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Assemble assets and generate checksums
+        run: |
+          python3 scripts/assemble_release_assets.py \
+            --input dist \
+            --output release \
+            --version "${{ needs.meta.outputs.version }}" \
+            --require-ios
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          extra=()
+          if [[ "$VERSION" == *-* ]]; then
+            extra+=(--prerelease)
+          else
+            extra+=(--latest)
+          fi
+          gh release create "$TAG" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Solune v${VERSION}" \
+            --notes-file CHANGELOG.md \
+            --verify-tag \
+            "${extra[@]}"

@@ -1,0 +1,8 @@
+# Build the image from the current source checkout instead of pulling GHCR:
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+services:
+  solune:
+    image: solune:0.1.0
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile

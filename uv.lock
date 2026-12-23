@@ -1410,6 +1410,29 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+official = [
+    { name = "solune-plugin-ai-openai" },
+    { name = "solune-plugin-danmaku-dandanplay" },
+    { name = "solune-plugin-example-hello-ui" },
+    { name = "solune-plugin-kinds-core" },
+    { name = "solune-plugin-kinds-extra" },
+    { name = "solune-plugin-kinds-media" },
+    { name = "solune-plugin-metadata-bangumi" },
+    { name = "solune-plugin-metadata-douban" },
+    { name = "solune-plugin-metadata-nfo" },
+    { name = "solune-plugin-metadata-tmdb" },
+    { name = "solune-plugin-notify-bark" },
+    { name = "solune-plugin-notify-webhook" },
+    { name = "solune-plugin-notify-wecom" },
+    { name = "solune-plugin-parser-zh" },
+    { name = "solune-plugin-recommend-similar" },
+    { name = "solune-plugin-storage-cloud" },
+    { name = "solune-plugin-storage-smb" },
+    { name = "solune-plugin-storage-webdav" },
+    { name = "solune-plugin-subtitles-assrt" },
+    { name = "solune-plugin-subtitles-opensubtitles" },
+    { name = "solune-plugin-theme-aurora" },
+]
 postgres = [
     { name = "asyncpg" },
     { name = "psycopg", extra = ["binary"] },
@@ -1436,14 +1459,35 @@ requires-dist = [
     { name = "pyjwt", specifier = ">=2.10" },
     { name = "pypinyin", specifier = ">=0.53" },
     { name = "python-multipart", specifier = ">=0.0.12" },
+    { name = "solune-plugin-ai-openai", marker = "extra == 'official'", editable = "plugins/ai-openai" },
+    { name = "solune-plugin-danmaku-dandanplay", marker = "extra == 'official'", editable = "plugins/danmaku-dandanplay" },
+    { name = "solune-plugin-example-hello-ui", marker = "extra == 'official'", editable = "plugins/example-hello-ui" },
+    { name = "solune-plugin-kinds-core", marker = "extra == 'official'", editable = "plugins/kinds-core" },
+    { name = "solune-plugin-kinds-extra", marker = "extra == 'official'", editable = "plugins/kinds-extra" },
+    { name = "solune-plugin-kinds-media", marker = "extra == 'official'", editable = "plugins/kinds-media" },
+    { name = "solune-plugin-metadata-bangumi", marker = "extra == 'official'", editable = "plugins/metadata-bangumi" },
+    { name = "solune-plugin-metadata-douban", marker = "extra == 'official'", editable = "plugins/metadata-douban" },
+    { name = "solune-plugin-metadata-nfo", marker = "extra == 'official'", editable = "plugins/metadata-nfo" },
+    { name = "solune-plugin-metadata-tmdb", marker = "extra == 'official'", editable = "plugins/metadata-tmdb" },
+    { name = "solune-plugin-notify-bark", marker = "extra == 'official'", editable = "plugins/notify-bark" },
+    { name = "solune-plugin-notify-webhook", marker = "extra == 'official'", editable = "plugins/notify-webhook" },
+    { name = "solune-plugin-notify-wecom", marker = "extra == 'official'", editable = "plugins/notify-wecom" },
+    { name = "solune-plugin-parser-zh", marker = "extra == 'official'", editable = "plugins/parser-zh" },
+    { name = "solune-plugin-recommend-similar", marker = "extra == 'official'", editable = "plugins/recommend-similar" },
     { name = "solune-plugin-sdk", editable = "packages/sdk-python" },
+    { name = "solune-plugin-storage-cloud", marker = "extra == 'official'", editable = "plugins/storage-cloud" },
+    { name = "solune-plugin-storage-smb", marker = "extra == 'official'", editable = "plugins/storage-smb" },
+    { name = "solune-plugin-storage-webdav", marker = "extra == 'official'", editable = "plugins/storage-webdav" },
+    { name = "solune-plugin-subtitles-assrt", marker = "extra == 'official'", editable = "plugins/subtitles-assrt" },
+    { name = "solune-plugin-subtitles-opensubtitles", marker = "extra == 'official'", editable = "plugins/subtitles-opensubtitles" },
+    { name = "solune-plugin-theme-aurora", marker = "extra == 'official'", editable = "plugins/theme-aurora" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
     { name = "structlog", specifier = ">=24.4" },
     { name = "uuid-utils", specifier = ">=0.10" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
     { name = "watchdog", specifier = ">=6.0" },
 ]
-provides-extras = ["postgres"]
+provides-extras = ["postgres", "official"]
 
 [[package]]
 name = "solune-plugin-ai-openai"
