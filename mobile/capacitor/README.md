@@ -36,7 +36,7 @@ cd android
 # 发布请先配置签名 keystore，再执行 ./gradlew assembleRelease 或 bundleRelease
 ```
 
-CI 在 Ubuntu runner 上安装 JDK 17 与 Android SDK 34 后执行 `testDebugUnitTest assembleDebug` 校验 Java / 资源 / Manifest 编译并上传 debug APK（含 `ServerUrlPolicyTest` 4 项 URL 策略单测及 1 项 Capacitor 模板单元测试）；`release.yml` 在正式 tag 发布时解码 `ANDROID_KEYSTORE_BASE64` Secret 为 `ANDROID_KEYSTORE_FILE` 并配合 `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 构建并签名发布 APK + AAB（`assembleRelease bundleRelease`），并用 `apksigner` 校验 APK、`jarsigner -verify -strict` 校验 AAB 签名；`app/build.gradle` 在缺少任一签名环境变量时于 `preReleaseBuild` 直接失败，不会静默产出未签名 release 包。正式 tag 缺失必需签名 Secrets 会失败；dry-run 未配置 `ANDROID_KEYSTORE_BASE64` 时会生成临时 keystore 验证整条签名构建链路（配置了正式凭据时则直接用正式 keystore）。
+CI 在 Ubuntu runner 上安装 JDK 17 与 Android SDK 34 后执行 `testDebugUnitTest assembleDebug` 校验 Java / 资源 / Manifest 编译并上传 debug APK（含 `ServerUrlPolicyTest` 4 项 URL 策略单测及 1 项 Capacitor 模板单元测试）；`release.yml` 在正式 tag 发布时解码 `ANDROID_KEYSTORE_BASE64` Secret 为 `ANDROID_KEYSTORE_FILE` 并配合 `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 构建并签名发布 APK + AAB（`assembleRelease bundleRelease`），并用 `apksigner` 校验 APK、`jarsigner -verify`（校验输出 `jar verified.`）校验 AAB 签名；`app/build.gradle` 在缺少任一签名环境变量时于 `preReleaseBuild` 直接失败，不会静默产出未签名 release 包。正式 tag 缺失必需签名 Secrets 会失败；dry-run 未配置 `ANDROID_KEYSTORE_BASE64` 时会生成临时 keystore 验证整条签名构建链路（配置了正式凭据时则直接用正式 keystore）。
 
 ## iOS 构建（需 macOS）
 

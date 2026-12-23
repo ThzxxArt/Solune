@@ -58,6 +58,7 @@ def test_release_workflow_and_installer_inputs_are_present():
         "app-release.aab",
         "apksigner",
         "jarsigner",
+        "jar verified.",
         "ios.ipa",
         "gh release create",
         "release-notes.md",

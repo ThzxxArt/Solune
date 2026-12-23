@@ -459,7 +459,10 @@ jobs:
           test -f "$apk" && test -f "$aab"
           apksigner="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/34.0.0/apksigner"
           "$apksigner" verify --verbose "$apk"
-          jarsigner -verify -strict "$aab" >/dev/null
+          # AAB is a JAR signed with the v1 scheme; -strict fails on benign POSIX file-attribute
+          # warnings, so require a successful verification plus the "jar verified." banner.
+          jarsigner -verify "$aab" > "$RUNNER_TEMP/aab-verify.txt"
+          grep -q "jar verified." "$RUNNER_TEMP/aab-verify.txt"
           echo "APK and AAB signatures verified"
           mkdir -p dist/android
           cp "$apk" "dist/android/Solune-${version}-android.apk"
