@@ -13,7 +13,9 @@ on:
         default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Push builds on the same ref cancel older push runs, while reusable/manual callers (such as the
+  # Release dry-run invoking this workflow) get an isolated group so they never cancel a push run.
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ github.event_name == 'push' && 'latest' || github.run_id }}
   cancel-in-progress: true
 
 env:
