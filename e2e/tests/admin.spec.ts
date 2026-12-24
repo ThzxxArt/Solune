@@ -46,6 +46,18 @@ test.describe('管理后台', () => {
     await expect(page.locator('.admin-shell')).toBeVisible()
   })
 
+  test('管理后台登录页：动态版本号与登录前语言切换', async ({ page }) => {
+    await freezeClock(page)
+    await page.goto('/admin/login')
+    await expect(page.locator('.login-foot')).toContainText('v0.1.4')
+    await page.locator('.login-lang').click()
+    await expect(page.locator('h1')).toHaveText('Sign In to Admin')
+    await expect(page.locator('.login-lang')).toHaveText('中文')
+    await page.locator('.login-lang').click()
+    await expect(page.locator('h1')).toHaveText('登录管理后台')
+    await expect(page.locator('.login-lang')).toHaveText('EN')
+  })
+
   test('媒体库：列表、创建弹窗与编辑弹窗', async ({ page }) => {
     await freezeClock(page)
     await loginAdmin(page)
@@ -238,6 +250,12 @@ test.describe('管理后台', () => {
     await helloCard.locator('.n-switch').click()
     await expect(helloCard).not.toHaveClass(/disabled/)
     await expect(page.locator('.n-message').filter({ hasText: '已启用' })).toBeVisible()
+
+    // Filter plugins by name/status and clear the filter back to all plugins.
+    await page.getByPlaceholder('搜索插件名称、ID 或描述…').fill('TMDB')
+    await expect(cards).toHaveCount(1)
+    await page.getByPlaceholder('搜索插件名称、ID 或描述…').fill('')
+    await expect(cards).toHaveCount(21)
 
     // Configuration drawer for the TMDB provider.
     const tmdbCard = cards.filter({ hasText: 'TMDB' }).first()

@@ -177,10 +177,12 @@ export const usePartyStore = defineStore('party', () => {
     return ok
   }
 
-  function socketSend(message: Record<string, any>) {
+  function socketSend(message: Record<string, any>): boolean {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(message))
+      return true
     }
+    return false
   }
 
   function sendControl(action: 'play' | 'pause' | 'seek', positionMs: number) {
@@ -191,9 +193,10 @@ export const usePartyStore = defineStore('party', () => {
     socketSend({ type: 'sync_request' })
   }
 
-  function sendChat(text: string) {
+  function sendChat(text: string): boolean {
     const cleaned = text.trim()
-    if (cleaned) socketSend({ type: 'chat', text: cleaned })
+    if (!cleaned) return false
+    return socketSend({ type: 'chat', text: cleaned })
   }
 
   function leave() {

@@ -8,18 +8,23 @@ import { message } from '@/ui'
 
 const system = ref<any>(null)
 const loading = ref(true)
+const error = ref('')
 const logs = ref<any[]>([])
 const logsTotal = ref(0)
 const logsPage = ref(1)
 const logsPageSize = 15
 const logsLoading = ref(false)
+const logsError = ref('')
 
 async function loadSystem() {
   loading.value = true
+  error.value = ''
   try {
     system.value = await api('/admin/system')
   } catch (e) {
-    message.error(errorText(e))
+    const text = errorText(e)
+    if (!system.value) error.value = text
+    message.error(text)
   } finally {
     loading.value = false
   }
@@ -27,12 +32,18 @@ async function loadSystem() {
 
 async function loadLogs(silent = false) {
   if (!silent) logsLoading.value = true
+  logsError.value = ''
   try {
     const res = await api('/admin/audit-logs', { query: { page: logsPage.value, page_size: logsPageSize } })
     logs.value = res.items
     logsTotal.value = res.total
+    logsError.value = ''
   } catch (e) {
-    if (!silent) message.error(errorText(e))
+    const text = errorText(e)
+    if (!silent) {
+      logsError.value = text
+      message.error(text)
+    }
   } finally {
     logsLoading.value = false
   }
@@ -82,6 +93,11 @@ const logColumns = computed<DataTableColumns<any>>(() => [
       <div class="page-head__actions">
         <n-button secondary :loading="loading" @click="loadSystem"><template #icon><RefreshCw :size="15" /></template>{{ t('刷新') }}</n-button>
       </div>
+    </div>
+
+    <div v-if="error && !system" class="panel sys-error" style="text-align: center">
+      <p style="margin-bottom: 10px">{{ error }}</p>
+      <n-button @click="loadSystem">{{ t('重试') }}</n-button>
     </div>
 
     <div v-if="system" class="sys-grid">
@@ -163,6 +179,10 @@ const logColumns = computed<DataTableColumns<any>>(() => [
       <div class="panel__title" style="padding: 0 10px">
         <span><ScrollText :size="16" /> {{ t('审计日志') }}</span>
         <small>{{ t('共 {total} 条', { total: logsTotal }) }}</small>
+      </div>
+      <div v-if="logsError" class="logs-error" role="alert">
+        <span>{{ t('日志加载失败：{error}', { error: logsError }) }}</span>
+        <n-button size="tiny" secondary @click="loadLogs()">{{ t('重试') }}</n-button>
       </div>
       <n-data-table :columns="logColumns" :data="logs" :loading="logsLoading" :bordered="false" :scroll-x="960" :row-key="(row: any) => row.id" size="small" />
       <div class="pager">
@@ -273,6 +293,19 @@ const logColumns = computed<DataTableColumns<any>>(() => [
   gap: 12px;
   padding: 12px 10px 0;
   font-size: 12.5px;
+}
+.logs-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 10px 10px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  color: #ffb3b3;
+  background: rgba(242, 109, 109, 0.1);
+  border: 1px solid rgba(242, 109, 109, 0.28);
 }
 .transcode-sessions {
   display: grid;

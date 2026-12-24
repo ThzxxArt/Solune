@@ -11,7 +11,7 @@ from typing import Any
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.3 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.4 (https://github.com/ThzxxArt/Solune)"
 
 
 def build_auth_headers(app_id: str, app_secret: str, *, timestamp_ms: int | None = None) -> dict[str, str]:

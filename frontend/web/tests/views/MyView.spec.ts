@@ -176,6 +176,36 @@ describe('MyView', () => {
     expect(mockedApi).toHaveBeenCalledWith('/me/favorites', { query: { page: 2, page_size: 60 } })
   })
 
+  it('stops paginating when additional pages only contain duplicates or empty items', async () => {
+    const { wrapper } = await mountView(async (path: string, options: any = {}) => {
+      if (path === '/me/history') {
+        if (options.query?.page === 2) {
+          return { items: [{ item: movie, progress: { percent: 1, finished: true, positionMs: 1, durationMs: 1 } }], total: 5, page: 2 }
+        }
+        return { items: [{ item: movie, progress: { percent: 0.5, finished: false, positionMs: 10, durationMs: 100 } }], total: 2, page: 1 }
+      }
+      if (path === '/me/favorites') {
+        if (options.query?.page === 2) {
+          return { items: [music], total: 5, page: 2 }
+        }
+        return { items: [music], total: 2, page: 1 }
+      }
+      if (path === '/me/subscriptions') return { items: [], total: 0 }
+      return {}
+    })
+    await flushPromises()
+    await wrapper.find('.me-load-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.h-card')).toHaveLength(1)
+    expect(wrapper.find('.me-load-more').exists()).toBe(false)
+
+    await wrapper.findAll('.tab-btn')[1].trigger('click')
+    await wrapper.find('.me-load-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.fav-grid .pcard')).toHaveLength(1)
+    expect(wrapper.find('.me-load-more').exists()).toBe(false)
+  })
+
   it('shows loading skeletons then profile, history cards and favorites', async () => {
     let resolveHistory!: (v: any) => void
     const router = await makeTestRouter('/me')

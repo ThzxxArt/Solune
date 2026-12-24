@@ -245,6 +245,23 @@ describe('MarketView.vue', () => {
     expect(wrapper.text()).not.toContain('暂时无法访问插件市场')
   })
 
+  it('keeps stale market data with a warning when a refresh fails', async () => {
+    mockApi
+      .mockResolvedValueOnce(marketResponse)
+      .mockRejectedValueOnce(new Error('网络中断'))
+      .mockResolvedValueOnce(marketResponse)
+    const wrapper = mountView()
+    await flushPromises()
+    await buttonWithText(wrapper.find('.page-head'), '刷新索引').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.market-card')).toHaveLength(6)
+    expect(wrapper.find('.refresh-warning').text()).toContain('刷新失败：网络中断')
+    expect(wrapper.find('.market-state').exists()).toBe(false)
+    await buttonWithText(wrapper.find('.refresh-warning'), '重试').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.refresh-warning').exists()).toBe(false)
+  })
+
   it('installs plugins with loading state, success, warnings and errors', async () => {
     let holdInstall = false
     let resolveInstall!: (value: any) => void
@@ -383,6 +400,8 @@ describe('MarketView.vue', () => {
 
     holdUninstall = true
     await buttonWithText(cardByName(wrapper, 'notify.webhook'), '卸载').trigger('click')
+    expect(mockApi).not.toHaveBeenCalledWith('/admin/market/uninstall', expect.anything())
+    await cardByName(wrapper, 'notify.webhook').find('.popconfirm-confirm').trigger('click')
     await flushPromises()
     expect(buttonWithText(cardByName(wrapper, 'notify.webhook'), '卸载').attributes('data-loading')).toBe('true')
     expect(mockApi).toHaveBeenCalledWith('/admin/market/uninstall', {
@@ -397,12 +416,14 @@ describe('MarketView.vue', () => {
     expect(marketCalls).toBe(2)
 
     await buttonWithText(cardByName(wrapper, '本地通知'), '卸载').trigger('click')
+    await cardByName(wrapper, '本地通知').find('.popconfirm-confirm').trigger('click')
     await flushPromises()
     expect(message.success).toHaveBeenLastCalledWith('已卸载「本地通知」')
     expect(marketCalls).toBe(3)
 
     rejectUninstall = true
     await buttonWithText(cardByName(wrapper, '本地通知'), '卸载').trigger('click')
+    await cardByName(wrapper, '本地通知').find('.popconfirm-confirm').trigger('click')
     await flushPromises()
     expect(message.error).toHaveBeenLastCalledWith('卸载失败')
     expect(marketCalls).toBe(3)

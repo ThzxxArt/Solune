@@ -98,8 +98,9 @@ async function loadMoreHistory() {
     const next = historyPage.value + 1
     const res = await api<Paged<HistoryEntry>>('/me/history', { query: { page: next, page_size: 50 } })
     const existing = new Set(history.value.map((entry) => entry.item.id))
-    history.value = [...history.value, ...(res.items || []).filter((entry) => !existing.has(entry.item.id))]
-    historyTotal.value = res.total ?? history.value.length
+    const incoming = (res.items || []).filter((entry) => !existing.has(entry.item.id))
+    history.value = [...history.value, ...incoming]
+    historyTotal.value = incoming.length ? (res.total ?? history.value.length) : history.value.length
     historyPage.value = next
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -115,8 +116,9 @@ async function loadMoreFavorites() {
     const next = favoritesPage.value + 1
     const res = await api<Paged<Item>>('/me/favorites', { query: { page: next, page_size: 60 } })
     const existing = new Set(favorites.value.map((item) => item.id))
-    favorites.value = [...favorites.value, ...(res.items || []).filter((item) => !existing.has(item.id))]
-    favoritesTotal.value = res.total ?? favorites.value.length
+    const incoming = (res.items || []).filter((item) => !existing.has(item.id))
+    favorites.value = [...favorites.value, ...incoming]
+    favoritesTotal.value = incoming.length ? (res.total ?? favorites.value.length) : favorites.value.length
     favoritesPage.value = next
   } catch (e) {
     ui.toast(errorMessage(e), 'error')

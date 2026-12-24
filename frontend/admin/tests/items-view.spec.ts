@@ -148,12 +148,27 @@ describe('ItemsView.vue', () => {
     expect(mockApi).toHaveBeenCalledTimes(6)
   })
 
-  it('reports load failure via message.error', async () => {
-    mockApi.mockRejectedValueOnce(new Error('列表加载失败'))
+  it('reports load failure via message.error and shows a retry panel', async () => {
+    mockApi.mockRejectedValueOnce(new Error('列表加载失败')).mockResolvedValueOnce({ items, total: 6 })
     const wrapper = mountView()
     await flushPromises()
     expect(message.error).toHaveBeenCalledWith('列表加载失败')
-    expect(wrapper.find('.n-data-table').attributes('data-loading')).toBeUndefined()
+    expect(wrapper.text()).toContain('列表加载失败')
+    expect(wrapper.find('.n-data-table').exists()).toBe(false)
+    await wrapper.find('.panel button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(6)
+  })
+
+  it('keeps existing rows when a later refresh fails', async () => {
+    mockApi.mockResolvedValueOnce({ items, total: 6 }).mockRejectedValueOnce(new Error('刷新失败'))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(6)
+    await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
+    await flushPromises()
+    expect(message.error).toHaveBeenCalledWith('刷新失败')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(6)
   })
 
   it('opens edit modal, validates title and saves changes', async () => {

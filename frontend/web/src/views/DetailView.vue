@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, type Component } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Bell,
@@ -171,6 +171,7 @@ const trackList = computed<Track[]>(() =>
 
 let loadSeq = 0
 let seasonSeq = 0
+let subscriptionSeq = 0
 const favoriteBusy = ref(false)
 const photoImages = computed<LightboxImage[]>(() => {
   const current = item.value
@@ -264,6 +265,8 @@ async function load(id: string) {
   seasonId.value = ''
   seasonDetail.value = null
   loadingMoreChildren.value = false
+  subscriptionSeq += 1
+  subscription.value = false
   try {
     const res = await api(`/items/${id}`)
     if (seq !== loadSeq) return
@@ -293,14 +296,15 @@ async function load(id: string) {
 }
 
 async function loadSubscription(current: Item) {
+  const seq = ++subscriptionSeq
   subscription.value = false
   const info = current.library?.kindInfo
   if (!info || info.structure !== 'series' || current.kind !== current.library?.kind) return
   try {
     const res = await api<{ subscribed: boolean }>(`/me/subscriptions/${current.id}`)
-    subscription.value = !!res.subscribed
+    if (seq === subscriptionSeq && item.value?.id === current.id) subscription.value = !!res.subscribed
   } catch {
-    subscription.value = false
+    if (seq === subscriptionSeq && item.value?.id === current.id) subscription.value = false
   }
 }
 
@@ -308,15 +312,16 @@ async function toggleSubscription() {
   const current = item.value
   if (!current || subscriptionBusy.value) return
   subscriptionBusy.value = true
+  const next = !subscription.value
   try {
-    if (subscription.value) {
-      await api(`/me/subscriptions/${current.id}`, { method: 'DELETE' })
-      subscription.value = false
-      ui.toast(t('已取消追更'), 'info', 1600)
-    } else {
+    if (next) {
       await api('/me/subscriptions', { method: 'POST', body: { seriesId: current.id } })
-      subscription.value = true
+      if (item.value?.id === current.id) subscription.value = true
       ui.toast(t('已追更，新剧集入库时会通知你'), 'success', 2200)
+    } else {
+      await api(`/me/subscriptions/${current.id}`, { method: 'DELETE' })
+      if (item.value?.id === current.id) subscription.value = false
+      ui.toast(t('已取消追更'), 'info', 1600)
     }
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -424,7 +429,7 @@ async function loadMoreChildren() {
     const existingIds = new Set((owner.children || []).map((child) => child.id))
     const incoming = (res.items || []).filter((child) => !existingIds.has(child.id))
     owner.children = [...(owner.children || []), ...incoming]
-    owner.childrenTotal = res.total ?? owner.children.length
+    owner.childrenTotal = incoming.length ? (res.total ?? owner.children.length) : owner.children.length
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -483,15 +488,19 @@ async function toggleCollection(collection: Collection) {
 async function createCollectionAndAdd() {
   const current = item.value
   const name = newCollectionName.value.trim()
-  if (!current || !name) return
+  if (!current || !name || collectionBusy.value === 'create') return
   collectionBusy.value = 'create'
   try {
     const created = await api('/me/collections', { method: 'POST', body: { name } })
-    await api(`/me/collections/${created.collection.id}/items`, { method: 'POST', body: { itemId: current.id } })
     newCollectionName.value = ''
+    try {
+      await api(`/me/collections/${created.collection.id}/items`, { method: 'POST', body: { itemId: current.id } })
+      ui.toast(t('已创建片单「{name}」并加入', { name }), 'success')
+    } catch (e) {
+      ui.toast(errorMessage(e), 'error')
+    }
     const res = await api('/me/collections', { query: { itemId: current.id } })
     collections.value = res.items || []
-    ui.toast(t('已创建片单「{name}」并加入', { name }), 'success')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -540,6 +549,21 @@ function goBack() {
   if (window.history.length > 1) router.back()
   else router.push('/')
 }
+
+function onModalKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (collectionsOpen.value) {
+    collectionsOpen.value = false
+    event.preventDefault()
+  } else if (posterOpen.value) {
+    posterOpen.value = false
+    event.preventDefault()
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onModalKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onModalKeydown))
+
 </script>
 
 <template>

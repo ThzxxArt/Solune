@@ -23,7 +23,7 @@ function buttonWithText(root: { findAll: (selector: string) => any[] }, text: st
 }
 
 const system = {
-  version: '0.1.3',
+  version: '0.1.4',
   kernelApi: '2.0',
   python: '3.12.1',
   platform: 'linux',
@@ -104,7 +104,7 @@ describe('SystemView.vue', () => {
 
     expect(mockApi).toHaveBeenCalledWith('/admin/system')
     expect(mockApi).toHaveBeenCalledWith('/admin/audit-logs', { query: { page: 1, page_size: 15 } })
-    expect(wrapper.text()).toContain('v0.1.3')
+    expect(wrapper.text()).toContain('v0.1.4')
     expect(wrapper.text()).toContain('2.0')
     expect(wrapper.text()).toContain('3.12.1 · linux')
     expect(wrapper.text()).toContain('sqlite:///data/solune.db')
@@ -207,16 +207,34 @@ describe('SystemView.vue', () => {
     expect(wrapper.text()).toContain('第 2 / 3 页')
   })
 
-  it('reports system and log load errors independently', async () => {
+  it('reports system and log load errors independently and retries', async () => {
+    let systemFail = true
+    let logsFail = true
     mockApi.mockImplementation(async (path: string) => {
-      if (path === '/admin/system') throw new Error('系统信息失败')
-      throw new Error('日志加载失败')
+      if (path === '/admin/system') {
+        if (systemFail) throw new Error('系统信息失败')
+        return system
+      }
+      if (logsFail) throw new Error('日志加载失败')
+      return { items: logs, total: 3 }
     })
     const wrapper = mountView()
     await flushPromises()
     expect(message.error).toHaveBeenCalledWith('系统信息失败')
     expect(message.error).toHaveBeenCalledWith('日志加载失败')
     expect(wrapper.find('.sys-grid').exists()).toBe(false)
+    expect(wrapper.find('.sys-error').exists()).toBe(true)
+    expect(wrapper.find('.logs-error').text()).toContain('日志加载失败：日志加载失败')
+
+    systemFail = false
+    logsFail = false
+    await buttonWithText(wrapper.find('.sys-error'), '重试').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.sys-grid').exists()).toBe(true)
+    await buttonWithText(wrapper.find('.logs-error'), '重试').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.logs-error').exists()).toBe(false)
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(3)
   })
 
   it('refreshes system info from toolbar without reloading logs', async () => {

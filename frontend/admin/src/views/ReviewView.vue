@@ -38,6 +38,7 @@ interface Entry {
 const entries = ref<Entry[]>([])
 const total = ref(0)
 const loading = ref(true)
+const error = ref('')
 const loadingMore = ref(false)
 const busy = ref('')
 const hasMore = computed(() => entries.value.length < total.value)
@@ -69,12 +70,16 @@ const saving = ref(false)
 
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     const res = await api('/admin/review', { query: { limit: 50 } })
     entries.value = res.items
     total.value = res.total
+    error.value = ''
   } catch (e) {
-    message.error(errorText(e))
+    const text = errorText(e)
+    if (!entries.value.length) error.value = text
+    message.error(text)
   } finally {
     loading.value = false
   }
@@ -132,7 +137,15 @@ async function enrich(itemId: string) {
   busy.value = `enrich:${itemId}`
   try {
     const res = await api(`/admin/items/${itemId}/enrich`, { method: 'POST' })
-    message.success(res.outcome === 'applied' ? t('已重新刮削并自动应用') : res.outcome === 'needs_review' ? t('重新刮削完成，仍需你确认') : t('没有找到新的候选'))
+    const label =
+      res.outcome === 'applied'
+        ? t('已重新刮削并自动应用')
+        : res.outcome === 'needs_review'
+          ? t('重新刮削完成，仍需你确认')
+          : res.outcome === 'no_provider'
+            ? t('当前没有可用的刮削源')
+            : t('没有找到新的候选')
+    message.success(label)
     await load()
   } catch (e) {
     message.error(errorText(e))
@@ -203,13 +216,18 @@ function scoreTag(score: number): 'success' | 'warning' | 'error' {
       </div>
     </div>
 
-    <div v-if="!loading && !entries.length" class="panel empty-review">
+    <div v-if="error && !entries.length" class="panel" style="text-align: center">
+      <p style="margin-bottom: 10px">{{ error }}</p>
+      <n-button @click="load">{{ t('重试') }}</n-button>
+    </div>
+
+    <div v-else-if="!loading && !entries.length" class="panel empty-review">
       <span class="empty-review__icon"><CheckCircle2 :size="28" /></span>
       <h3>{{ t('太棒了，没有等待确认的条目') }}</h3>
       <p>{{ t('所有作品都已自动匹配完成。新的低置信度结果会出现在这里。') }}</p>
     </div>
 
-    <template v-else>
+    <template v-else-if="entries.length">
       <div class="review-list">
         <article v-for="entry in entries" :key="entry.item.id" class="review-card">
         <header class="review-card__head">
@@ -271,6 +289,9 @@ function scoreTag(score: number): 'success' | 'warning' | 'error' {
         <n-button secondary :loading="loadingMore" @click="loadMore">{{ t('加载更多（已显示 {shown} / {total}）', { shown: entries.length, total }) }}</n-button>
       </div>
     </template>
+    <div v-else class="panel" style="text-align: center; padding: 30px">
+      <p class="muted">{{ t('正在加载…') }}</p>
+    </div>
 
     <n-modal v-model:show="editOpen" preset="card" :title="t('手动编辑条目')" style="width: min(560px, 94vw)" :bordered="false">
       <n-form label-placement="top">

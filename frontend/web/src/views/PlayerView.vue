@@ -151,6 +151,8 @@ let autoNextTimer: number | undefined
 let loadSeq = 0
 let marksSeq = 0
 let danmakuSeq = 0
+let onlineSubSeq = 0
+let translateSeq = 0
 let finished = false
 let readyHandler: (() => void) | null = null
 let disposeMediaActions: (() => void) | null = null
@@ -525,13 +527,29 @@ async function toggleParty() {
   }
 }
 
-function leaveParty(showToast = false) {
+function leaveParty(showToast = false, stripQuery = false) {
   const wasActive = party.active
   party.leave()
   showParty.value = false
   chatDraft.value = ''
+  if (stripQuery && typeof route.query.party === 'string') {
+    const query = { ...route.query }
+    delete query.party
+    void router.replace({ path: route.path, query })
+  }
   if (showToast && wasActive) ui.toast(t('已离开放映厅'), 'info', 1600)
 }
+
+watch(
+  () => party.itemId,
+  (next) => {
+    if (!next || !party.active || route.name !== 'play') return
+    const currentId = decision.value?.itemId || String(route.params.itemId || '')
+    if (currentId && next !== currentId) {
+      void router.replace(`/play/${next}?party=${encodeURIComponent(party.roomId)}`)
+    }
+  },
+)
 
 async function setupPartyForItem(itemId: string) {
   if (party.active) return
@@ -566,7 +584,7 @@ async function copyInvite() {
 
 async function sendChat() {
   const text = chatDraft.value.trim()
-  if (!text) return
+  if (!text || !party.connected) return
   party.sendChat(text)
   chatDraft.value = ''
   await nextTick()
@@ -782,20 +800,24 @@ async function castControl(action: 'play' | 'pause' | 'stop') {
 async function searchOnlineSubtitles() {
   const current = decision.value
   if (!current || onlineSubSearching.value) return
+  const seq = ++onlineSubSeq
+  const targetId = current.itemId
   onlineSubSearching.value = true
   onlineSubSearched.value = false
   try {
-    const res = await api<{ items: any[] }>(`/items/${current.itemId}/subtitles/search`, {
+    const res = await api<{ items: any[] }>(`/items/${targetId}/subtitles/search`, {
       query: { query: onlineSubQuery.value.trim() || undefined },
     })
+    if (seq !== onlineSubSeq || decision.value !== current) return
     onlineSubs.value = res.items || []
     onlineSubSearched.value = true
   } catch (e) {
+    if (seq !== onlineSubSeq || decision.value !== current) return
     onlineSubs.value = []
     onlineSubSearched.value = true
     ui.toast(errorMessage(e), 'error')
   } finally {
-    onlineSubSearching.value = false
+    if (seq === onlineSubSeq) onlineSubSearching.value = false
   }
 }
 
@@ -809,44 +831,55 @@ async function downloadOnlineSub(result: any) {
       method: 'POST',
       body: { provider: result.provider, resultId: result.id, payload: result.payload || {} },
     })
+    if (decision.value !== current) return
     const sub = res.subtitle
-    const track = {
-      id: sub.streamId,
-      index: current.subtitles.length,
-      external: true,
-      language: sub.language || '',
-      codec: sub.format || '',
-      title: sub.title || t('在线字幕'),
-      format: sub.format || 'vtt',
-      default: false,
-      url: sub.url,
+    let track = current.subtitles.find((entry) => entry.id === sub.streamId)
+    if (!track) {
+      track = {
+        id: sub.streamId,
+        index: current.subtitles.length,
+        external: true,
+        language: sub.language || '',
+        codec: sub.format || '',
+        title: sub.title || t('在线字幕'),
+        format: sub.format || 'vtt',
+        default: false,
+        url: sub.url,
+      }
+      current.subtitles.push(track)
     }
-    current.subtitles.push(track)
     applySubtitle(track.id)
     showSubs.value = false
     ui.toast(t('字幕已下载并启用'), 'success', 2000)
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (decision.value === current) ui.toast(errorMessage(e), 'error')
   } finally {
-    onlineSubBusy.value = ''
+    if (onlineSubBusy.value === busyKey) onlineSubBusy.value = ''
   }
 }
 
 async function translateActiveSubtitle() {
-  if (!activeSub.value || activeSub.value === 'off') {
+  const baseId = activeSub.value
+  if (!baseId || baseId === 'off') {
     ui.toast(t('请先选择一条字幕轨道'), 'info')
+    return
+  }
+  if (baseId.startsWith('ai-')) {
+    ui.toast(t('当前已是 AI 翻译字幕'), 'info')
     return
   }
   const current = decision.value
   if (!current || translatingSub.value) return
+  const seq = ++translateSeq
   translatingSub.value = true
   try {
-    const res = await api<{ vtt: string; provider: string }>(`/media/subtitles/${activeSub.value}/translate`, {
+    const res = await api<{ vtt: string; provider: string }>(`/media/subtitles/${baseId}/translate`, {
       method: 'POST',
       body: { targetLanguage: translateLang.value },
     })
+    if (seq !== translateSeq || decision.value !== current) return
     const url = URL.createObjectURL(new Blob([res.vtt], { type: 'text/vtt' }))
-    const id = `ai-${activeSub.value}-${translateLang.value}`
+    const id = `ai-${baseId}-${translateLang.value}`
     const existing = current.subtitles.find((entry) => entry.id === id)
     if (existing) {
       if (existing.url.startsWith('blob:')) {
@@ -868,12 +901,12 @@ async function translateActiveSubtitle() {
       })
     }
     translatedUrls.add(url)
-    applySubtitle(id)
+    if (activeSub.value === baseId) applySubtitle(id)
     ui.toast(t('AI 翻译完成（{provider}）', { provider: res.provider }), 'success', 2200)
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (seq === translateSeq && decision.value === current) ui.toast(errorMessage(e), 'error')
   } finally {
-    translatingSub.value = false
+    if (seq === translateSeq) translatingSub.value = false
   }
 }
 
@@ -883,12 +916,15 @@ async function saveMark(kindName: 'intro' | 'outro', startMs: number, endMs: num
     ui.toast(t('终点时间需要晚于起点时间'), 'info')
     return
   }
+  const seq = marksSeq
+  const target = marksTargetId.value
   marksBusy.value = true
   try {
-    const res = await api<SkipMarks>(`/items/${marksTargetId.value}/skip-marks/${kindName}`, {
+    const res = await api<SkipMarks>(`/items/${target}/skip-marks/${kindName}`, {
       method: 'PUT',
       body: { startMs: Math.round(startMs), endMs: Math.round(endMs) },
     })
+    if (seq !== marksSeq) return
     marks.value = res
     if (kindName === 'intro') pendingIntroStart.value = null
     else pendingOutroStart.value = null
@@ -896,21 +932,23 @@ async function saveMark(kindName: 'intro' | 'outro', startMs: number, endMs: num
     ui.toast(kindName === 'intro' ? t('片头标记已保存，对该剧所有剧集生效') : t('片尾标记已保存，对该剧所有剧集生效'), 'success', 2400)
     showSkip.value = false
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (seq === marksSeq) ui.toast(errorMessage(e), 'error')
   } finally {
-    marksBusy.value = false
+    if (seq === marksSeq) marksBusy.value = false
   }
 }
 
 async function detectMarks(refresh = false) {
   const target = marksTargetId.value || String(route.params.itemId || '')
   if (!target) return
+  const seq = marksSeq
   marksDetecting.value = true
   try {
     const res = await api<SkipMarks>(
       `/items/${target}/skip-marks/auto${refresh ? '?refresh=true' : ''}`,
       { method: 'POST' },
     )
+    if (seq !== marksSeq) return
     marks.value = res
     marksTargetId.value = res.targetId
     const detection = res.detection
@@ -926,20 +964,23 @@ async function detectMarks(refresh = false) {
       ui.toast(detection?.notes?.[0] || t('未检测到可用的片头片尾片段'), 'info', 2400)
     }
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (seq === marksSeq) ui.toast(errorMessage(e), 'error')
   } finally {
-    marksDetecting.value = false
+    if (seq === marksSeq) marksDetecting.value = false
   }
 }
 
 async function clearMark(kindName: 'intro' | 'outro') {
   if (!marksTargetId.value) return
+  const seq = marksSeq
+  const target = marksTargetId.value
   try {
-    const res = await api<SkipMarks>(`/items/${marksTargetId.value}/skip-marks/${kindName}`, { method: 'DELETE' })
+    const res = await api<SkipMarks>(`/items/${target}/skip-marks/${kindName}`, { method: 'DELETE' })
+    if (seq !== marksSeq) return
     marks.value = res
     ui.toast(kindName === 'intro' ? t('片头标记已清除') : t('片尾标记已清除'), 'success', 1800)
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (seq === marksSeq) ui.toast(errorMessage(e), 'error')
   }
 }
 
@@ -1215,7 +1256,7 @@ function mountPlayer(d: PlaybackDecision) {
   wake()
 }
 
-async function syncCollection(rawId: string) {
+async function syncCollection(rawId: string, seq = loadSeq) {
   const cid = typeof route.query.collection === 'string' ? route.query.collection : ''
   if (!cid) {
     collectionId.value = ''
@@ -1224,39 +1265,44 @@ async function syncCollection(rawId: string) {
     return
   }
   if (cid !== collectionId.value || !collectionQueue.value.length) {
-    collectionId.value = cid
+    let loaded: Item[] = []
     try {
       const res = await api<{ collection: { items?: Item[] } }>(`/me/collections/${encodeURIComponent(cid)}`)
-      collectionQueue.value = (res.collection.items || []).filter(
+      loaded = (res.collection.items || []).filter(
         (entry) => entry.kind !== 'photo' && entry.kind !== 'photo.image',
       )
     } catch {
-      collectionQueue.value = []
+      loaded = []
     }
-    const found = collectionQueue.value.findIndex((entry) => entry.id === rawId)
-    collectionIndex.value = found >= 0 ? found : 0
+    if (seq !== loadSeq) return
+    collectionId.value = cid
+    collectionQueue.value = loaded
+    collectionIndex.value = loaded.findIndex((entry) => entry.id === rawId)
   } else {
-    const found = collectionQueue.value.findIndex((entry) => entry.id === rawId)
-    if (found >= 0) collectionIndex.value = found
+    collectionIndex.value = collectionQueue.value.findIndex((entry) => entry.id === rawId)
   }
 }
 
 async function load(rawId: string, keepParty = false) {
   if (!rawId) return
   const seq = ++loadSeq
+  onlineSubSeq += 1
+  translateSeq += 1
+  marksSeq += 1
   if (autoNextTimer) {
     window.clearTimeout(autoNextTimer)
     autoNextTimer = undefined
   }
   loading.value = true
   error.value = ''
-  await syncCollection(rawId)
+  await syncCollection(rawId, seq)
   if (seq !== loadSeq) return
   // Report the outgoing progress *before* resetting `finished` so an auto-advanced
-  // episode keeps its "watched" flag on the server.
-  await report(false)
+  // episode keeps its "watched" flag on the server. Capture the request before teardown.
+  void report(false)
   destroyPlayer()
   await stopSession()
+  if (seq !== loadSeq) return
   stopActiveCastSilently()
   if (!keepParty) leaveParty()
   finished = false
@@ -1268,9 +1314,20 @@ async function load(rawId: string, keepParty = false) {
   danmakuLoadedId = ''
   danmakuComments.value = []
   danmakuCount.value = 0
+  marks.value = null
+  marksTargetId.value = ''
+  activeSkip.value = null
+  pendingIntroStart.value = null
+  pendingOutroStart.value = null
+  skipDismissed.value = { intro: false, outro: false }
+  marksBusy.value = false
+  marksDetecting.value = false
   onlineSubs.value = []
   onlineSubSearched.value = false
   onlineSubQuery.value = ''
+  onlineSubSearching.value = false
+  onlineSubBusy.value = ''
+  translatingSub.value = false
   activeSub.value = 'off'
   playbackTime.value = 0
   playbackDuration.value = 0
@@ -1324,12 +1381,15 @@ async function leave() {
   loadSeq += 1
   marksSeq += 1
   danmakuSeq += 1
+  onlineSubSeq += 1
+  translateSeq += 1
   if (autoNextTimer) {
     window.clearTimeout(autoNextTimer)
     autoNextTimer = undefined
   }
   window.removeEventListener('solune:media-key', onMediaKey)
-  await report(false)
+  // Capture the final progress request before tearing the player down, then destroy immediately.
+  const pendingReport = report(false)
   destroyPlayer()
   danmakuRenderer?.stop()
   await stopSession()
@@ -1339,6 +1399,7 @@ async function leave() {
   if (hudTimer) window.clearTimeout(hudTimer)
   if (resyncTimer) window.clearTimeout(resyncTimer)
   if (copyTimer) window.clearTimeout(copyTimer)
+  await pendingReport
 }
 
 onMounted(() => {
@@ -1352,14 +1413,14 @@ onMounted(() => {
   danmakuRenderer = new DanmakuRenderer(danmakuCanvas.value, [], { ...danmakuSettings.value })
   applyDanmakuSettings()
   void loadProfiles()
-  void load(String(route.params.itemId || ''), !!route.query.party)
+  void load(String(route.params.itemId || ''), !!route.query.party || party.active)
 })
 onBeforeUnmount(() => void leave())
 
 watch(
   () => route.params.itemId,
   (id) => {
-    if (route.name === 'play' && id) void load(String(id), !!route.query.party)
+    if (route.name === 'play' && id) void load(String(id), !!route.query.party || party.active)
   },
 )
 
@@ -1431,7 +1492,7 @@ function advanceTo(next: Item) {
       <h2>{{ t('无法播放') }}</h2>
       <p>{{ error }}</p>
       <div class="player-state__actions">
-        <button class="btn btn-primary" type="button" @click="load(String(route.params.itemId), !!route.query.party)">
+        <button class="btn btn-primary" type="button" @click="load(String(route.params.itemId), !!route.query.party || party.active)">
           <RotateCcw :size="16" /> {{ t('重试') }}
         </button>
         <button class="btn btn-ghost" type="button" @click="goBack"><ArrowLeft :size="16" /> {{ t('返回') }}</button>
@@ -1777,13 +1838,20 @@ function advanceTo(next: Item) {
           </div>
 
           <form class="party-form" @submit.prevent="sendChat">
-            <input v-model="chatDraft" type="text" maxlength="300" :placeholder="t('说点什么…')" :aria-label="t('聊天消息')" />
-            <button class="party-send" type="submit" :disabled="!chatDraft.trim()" :aria-label="t('发送')"><Send :size="16" /></button>
+            <input
+              v-model="chatDraft"
+              type="text"
+              maxlength="300"
+              :placeholder="t('说点什么…')"
+              :aria-label="t('聊天消息')"
+              :disabled="!party.connected"
+            />
+            <button class="party-send" type="submit" :disabled="!chatDraft.trim() || !party.connected" :aria-label="t('发送')"><Send :size="16" /></button>
           </form>
           <p class="party-note">
             {{ party.isHost ? t('你是房主，播放、暂停与拖动进度都会同步给所有人。') : t('只有房主可以控制播放；你的播放进度会自动跟随房主。') }}
           </p>
-          <button class="party-leave" type="button" @click="leaveParty(true)">{{ party.isHost ? t('结束放映厅') : t('离开放映厅') }}</button>
+          <button class="party-leave" type="button" @click="leaveParty(true, true)">{{ party.isHost ? t('结束放映厅') : t('离开放映厅') }}</button>
         </aside>
       </transition>
 

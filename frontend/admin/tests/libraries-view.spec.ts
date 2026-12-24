@@ -227,7 +227,7 @@ describe('LibrariesView.vue', () => {
       method: 'PATCH',
       body: {
         name: '新电影',
-        paths: [{ rootPath: '/media/films' }],
+        paths: [{ rootPath: '/media/films', exclude: [] }],
         visibility: 'public',
         allowedUserIds: [],
       },
@@ -442,10 +442,76 @@ describe('LibrariesView.vue', () => {
 
     expect(patchBody).toEqual({
       name: '电影',
-      paths: [{ rootPath: '/media/movies' }],
+      paths: [{ rootPath: '/media/movies', exclude: [] }],
       visibility: 'restricted',
       allowedUserIds: ['u7', 'u8'],
     })
+  })
+
+  it('edits exclude patterns and clears them explicitly on save', async () => {
+    const bodies: any[] = []
+    const withExclude = {
+      ...libraries[0],
+      paths: [{ id: 'p1', rootPath: '/media/movies', exclude: ['*.tmp', '.cache'] }],
+    }
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path === '/admin/libraries' && (!options.method || options.method === 'GET')) {
+        return { items: [withExclude], kinds }
+      }
+      if (options.method === 'PATCH') {
+        bodies.push(options.body)
+        return { library: withExclude }
+      }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await buttonWithText(wrapper.findAll('.lib-card')[0], '编辑').trigger('click')
+    const excludeInput = wrapper.find('.path-editor__exclude')
+    expect((excludeInput.element as HTMLInputElement).value).toBe('*.tmp, .cache')
+    await excludeInput.setValue('')
+    await buttonWithText(wrapper, '保存修改').trigger('click')
+    await flushPromises()
+    expect(bodies[0].paths).toEqual([{ rootPath: '/media/movies', exclude: [] }])
+
+    await buttonWithText(wrapper.findAll('.lib-card')[0], '编辑').trigger('click')
+    await wrapper.find('.path-editor__exclude').setValue('*.tmp， @eaDir')
+    await buttonWithText(wrapper, '保存修改').trigger('click')
+    await flushPromises()
+    expect(bodies[1].paths).toEqual([{ rootPath: '/media/movies', exclude: ['*.tmp', '@eaDir'] }])
+  })
+
+  it('marks disabled storages in the options and refreshes users when reopening restricted libraries', async () => {
+    const restricted = { ...libraries[0], visibility: 'restricted', allowedUserIds: ['u1'] }
+    const storages = [
+      { id: 'local', pluginId: 'local', name: '本地存储', enabled: true },
+      { id: 's1', pluginId: 'storage.webdav', name: '家庭 NAS', enabled: false },
+      { id: 's2', pluginId: 'storage.smb', name: '备份 SMB', enabled: true },
+    ]
+    let userCalls = 0
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path === '/admin/libraries' && (!options.method || options.method === 'GET')) {
+        return { items: [restricted], kinds, storages }
+      }
+      if (path === '/admin/users') {
+        userCalls += 1
+        return { items: [{ id: 'u1', username: 'alice', displayName: 'Alice' }] }
+      }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await buttonWithText(wrapper.findAll('.lib-card')[0], '编辑').trigger('click')
+    await flushPromises()
+    const options = wrapper.find('.path-editor__row .n-select').text()
+    expect(options).toContain('本地存储（本地）')
+    expect(options).toContain('家庭 NAS · storage.webdav（已停用）')
+    expect(userCalls).toBe(1)
+    await wrapper.find('.n-modal-footer button').trigger('click')
+    await flushPromises()
+    await buttonWithText(wrapper.findAll('.lib-card')[0], '编辑').trigger('click')
+    await flushPromises()
+    expect(userCalls).toBe(2)
   })
 
   it('preserves existing path exclude patterns when editing a library', async () => {

@@ -27,6 +27,7 @@ const router = useRouter()
 const data = ref<any>(null)
 const loading = ref(true)
 const failed = ref('')
+const refreshError = ref('')
 const stopping = ref('')
 let timer: number | undefined
 
@@ -35,8 +36,11 @@ async function load(silent = false) {
   try {
     data.value = await api('/admin/overview')
     failed.value = ''
+    refreshError.value = ''
   } catch (e) {
-    failed.value = e instanceof Error ? e.message : t('加载失败')
+    const text = e instanceof Error ? e.message : t('加载失败')
+    if (silent && data.value) refreshError.value = text
+    else failed.value = text
   } finally {
     loading.value = false
   }
@@ -121,7 +125,11 @@ function modeLabel(mode: string): string {
     </div>
 
     <template v-else-if="data">
-      <div v-if="stats.reviewPending > 0" class="review-banner" role="button" @click="router.push('/review')">
+      <div v-if="refreshError" class="refresh-warning" role="status">
+        <span>{{ t('自动刷新失败：{error}', { error: refreshError }) }}</span>
+        <button class="link-btn" type="button" @click="load(true)">{{ t('重试') }}</button>
+      </div>
+      <div v-if="stats.reviewPending > 0" class="review-banner" role="button" tabindex="0" @click="router.push('/review')" @keydown.enter="router.push('/review')" @keydown.space.prevent="router.push('/review')">
         <AlertTriangle :size="18" />
         <p>
           {{ t('有') }} <strong>{{ stats.reviewPending }}</strong> {{ t('个条目因为识别置信度较低正在等待确认，去看看候选结果 →') }}
@@ -164,7 +172,7 @@ function modeLabel(mode: string): string {
             <p>{{ t('{count} 个活跃播放会话', { count: data.activeSessions.length }) }}</p>
           </div>
         </article>
-        <article class="stat-card" role="button" @click="router.push('/review')">
+        <article class="stat-card" role="button" tabindex="0" @click="router.push('/review')" @keydown.enter="router.push('/review')" @keydown.space.prevent="router.push('/review')">
           <span class="stat-card__icon rose"><ListChecks :size="20" /></span>
           <div>
             <small>{{ t('待确认') }}</small>
@@ -235,14 +243,21 @@ function modeLabel(mode: string): string {
           </div>
           <ul v-if="data.recentItems.length" class="recent-list">
             <li v-for="item in data.recentItems" :key="item.id">
-              <span class="recent-list__thumb" :class="`k-${item.kind}`">{{ item.title.slice(0, 1) }}</span>
-              <div class="recent-list__meta">
-                <strong>{{ item.title }}</strong>
-                <small>{{ item.year || t('年份未知') }} · {{ item.kind }} · {{ timeAgo(item.createdAt) }}</small>
-              </div>
-              <n-tag size="small" :bordered="false" :type="item.status === 'needs_review' ? 'warning' : 'success'">
-                {{ item.status === 'needs_review' ? t('待确认') : t('已就绪') }}
-              </n-tag>
+              <button
+                class="recent-item"
+                type="button"
+                :title="t('在内容管理中编辑「{title}」', { title: item.title })"
+                @click="router.push({ path: '/items', query: { q: item.title } })"
+              >
+                <span class="recent-list__thumb" :class="`k-${item.kind}`">{{ item.title.slice(0, 1) }}</span>
+                <span class="recent-list__meta">
+                  <strong>{{ item.title }}</strong>
+                  <small>{{ item.year || t('年份未知') }} · {{ item.kind }} · {{ timeAgo(item.createdAt) }}</small>
+                </span>
+                <n-tag size="small" :bordered="false" :type="item.status === 'needs_review' ? 'warning' : 'success'">
+                  {{ item.status === 'needs_review' ? t('待确认') : t('已就绪') }}
+                </n-tag>
+              </button>
             </li>
           </ul>
           <div v-else class="empty-line">{{ t('暂无最近入库记录') }}</div>
@@ -312,6 +327,18 @@ function modeLabel(mode: string): string {
 </template>
 
 <style scoped>
+.refresh-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  border-radius: 13px;
+  font-size: 12.5px;
+  color: #ffd98f;
+  background: rgba(246, 182, 75, 0.08);
+  border: 1px solid rgba(246, 182, 75, 0.24);
+}
 .review-banner {
   display: flex;
   align-items: center;
@@ -555,7 +582,23 @@ function modeLabel(mode: string): string {
 .recent-list li {
   display: flex;
   align-items: center;
+}
+.recent-item {
+  display: flex;
+  align-items: center;
   gap: 12px;
+  width: 100%;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+.recent-item:hover {
+  background: rgba(255, 255, 255, 0.045);
 }
 .recent-list__thumb {
   flex-shrink: 0;

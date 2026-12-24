@@ -15,6 +15,7 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref<AdminUser | null>(null)
   const ready = ref(false)
   const isAdmin = computed(() => user.value?.role === 'admin')
+  let bootstrapping: Promise<void> | null = null
 
   function apply(payload: { accessToken: string; user: AdminUser }) {
     tokenStore.set(payload.accessToken)
@@ -22,25 +23,35 @@ export const useAuthStore = defineStore('auth', () => {
     applyLocalePreference(payload.user?.preferences?.language)
   }
 
-  async function bootstrap() {
-    if (ready.value) return
-    try {
-      if (tokenStore.get()) {
-        try {
-          const me = await api('/auth/me')
-          user.value = me.user
-        } catch {
-          tokenStore.clear()
+  function clearSession() {
+    tokenStore.clear()
+    user.value = null
+  }
+
+  function bootstrap(): Promise<void> {
+    if (ready.value) return Promise.resolve()
+    if (bootstrapping) return bootstrapping
+    bootstrapping = (async () => {
+      try {
+        if (tokenStore.get()) {
+          try {
+            const me = await api('/auth/me')
+            user.value = me.user
+          } catch {
+            tokenStore.clear()
+          }
         }
+        if (!user.value) {
+          const data = await refreshSession()
+          if (data?.user) user.value = data.user
+        }
+        applyLocalePreference(user.value?.preferences?.language)
+      } finally {
+        ready.value = true
+        bootstrapping = null
       }
-      if (!user.value) {
-        const data = await refreshSession()
-        if (data?.user) user.value = data.user
-      }
-      applyLocalePreference(user.value?.preferences?.language)
-    } finally {
-      ready.value = true
-    }
+    })()
+    return bootstrapping
   }
 
   async function login(username: string, password: string) {
@@ -61,8 +72,7 @@ export const useAuthStore = defineStore('auth', () => {
     } catch {
       /* ignore */
     }
-    tokenStore.clear()
-    user.value = null
+    clearSession()
   }
 
   async function updateProfile(payload: { preferences?: Record<string, any> }) {
@@ -71,5 +81,5 @@ export const useAuthStore = defineStore('auth', () => {
     return data.user as AdminUser
   }
 
-  return { user, ready, isAdmin, bootstrap, login, setup, updateProfile, logout }
+  return { user, ready, isAdmin, bootstrap, login, setup, updateProfile, logout, clearSession }
 })

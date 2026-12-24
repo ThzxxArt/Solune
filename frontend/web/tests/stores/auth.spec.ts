@@ -84,6 +84,19 @@ describe('useAuthStore', () => {
     expect(auth3.ready).toBe(true)
   })
 
+  it('deduplicates concurrent bootstrap calls', async () => {
+    let resolveRefresh!: (value: any) => void
+    mockedRefresh.mockImplementationOnce(() => new Promise((resolve) => (resolveRefresh = resolve)))
+    const auth = useAuthStore(pinia)
+    const p1 = auth.bootstrap()
+    const p2 = auth.bootstrap()
+    expect(mockedRefresh).toHaveBeenCalledTimes(1)
+    resolveRefresh({ user: admin })
+    await Promise.all([p1, p2])
+    expect(auth.user).toEqual(admin)
+    expect(auth.ready).toBe(true)
+  })
+
   it('bootstrap is a no-op once ready', async () => {
     const auth = useAuthStore(pinia)
     await auth.bootstrap()

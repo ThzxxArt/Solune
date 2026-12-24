@@ -72,8 +72,19 @@ describe('LoginView', () => {
     const wrapper = mount(LoginView, { global: { plugins: [pinia, router] } })
     await flushPromises()
     expect(wrapper.find('.form__error').text()).toBe('服务未启动')
-    expect(wrapper.find('.showcase__foot').text()).toContain('v0.1.3')
+    expect(wrapper.find('.showcase__foot').text()).toContain('v0.1.4')
     expect(wrapper.find('.form').exists()).toBe(true)
+  })
+
+  it('toggles the interface language on the login screen before signing in', async () => {
+    const { wrapper } = await mountLogin()
+    expect(wrapper.find('.login__lang').text()).toBe('EN')
+    await wrapper.find('.login__lang').trigger('click')
+    expect(document.documentElement.lang).toBe('en')
+    expect(wrapper.find('.panel__head h2').text()).toBe('Welcome back')
+    expect(wrapper.find('.login__lang').text()).toBe('中文')
+    await wrapper.find('.login__lang').trigger('click')
+    expect(document.documentElement.lang).toBe('zh-CN')
   })
 
   it('logs in with validation, toast, store reset and redirect handling', async () => {

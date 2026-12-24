@@ -431,6 +431,27 @@ describe('PluginsView.vue', () => {
     expect(wrapper.find('.n-drawer').exists()).toBe(false)
   })
 
+  it('filters plugins by text and status and hides unsafe homepage links', async () => {
+    const unsafe = { ...plugins[0], id: 'unsafe.plugin', name: '可疑主页插件', homepage: 'javascript:alert(1)' }
+    mockApi.mockResolvedValue({ items: [unsafe, ...plugins.slice(1)], extensions, kernelApi: '2.0' })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('.filters').text()).toContain('显示 5 / 5 个插件')
+    const search = wrapper.find('.filters input')
+    await search.setValue('broken')
+    expect(wrapper.findAll('.plugin-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('异常插件')
+    await search.setValue('no-such-plugin')
+    expect(wrapper.find('.plugin-card').exists()).toBe(false)
+    expect(wrapper.text()).toContain('没有匹配的插件')
+    await search.setValue('')
+    await wrapper.find('.filters select').setValue('error')
+    expect(wrapper.findAll('.plugin-card')).toHaveLength(1)
+    await wrapper.find('.filters select').setValue('all')
+    await buttonWithText(cardByName(wrapper, '可疑主页插件'), '配置').trigger('click')
+    expect(wrapper.find('.n-drawer a').exists()).toBe(false)
+  })
+
   it('reports config saved but restart failed and skips cleared numbers', async () => {
     let savedBody: any
     mockApi.mockImplementation(async (path: string, options: any = {}) => {

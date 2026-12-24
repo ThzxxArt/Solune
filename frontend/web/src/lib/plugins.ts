@@ -2,7 +2,7 @@
 import { markRaw, reactive, type Component } from 'vue'
 import * as Vue from 'vue'
 import { api } from './api'
-import { withBase } from './runtime'
+import { APP_VERSION, withBase } from './runtime'
 import type { PluginUiManifest } from './types'
 
 export interface SlotEntry {
@@ -80,7 +80,7 @@ export async function loadUiPlugins(force = false): Promise<void> {
         clearThemeTokens()
       }
       pluginUi.manifest = manifest
-      window.Solune = { vue: Vue, version: '0.1.3' }
+      window.Solune = { vue: Vue, version: APP_VERSION }
       // Reset slot registry on (re)load.
       for (const key of Object.keys(pluginUi.slots)) delete pluginUi.slots[key]
       for (const plugin of manifest.plugins) {

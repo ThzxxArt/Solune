@@ -7,10 +7,10 @@ vi.mock('naive-ui', () => import('./helpers/naive-mock'))
 vi.mock('@/lib/api', () => import('./helpers/api-mock'))
 vi.mock('vue-router', () => import('./helpers/router-mock'))
 
-import { api } from '@/lib/api'
+import { api, tokenStore } from '@/lib/api'
 import { locale, setLocale } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/auth'
-import { push, route, resetRouterMock } from './helpers/router-mock'
+import { push, replace, route, resetRouterMock } from './helpers/router-mock'
 import LayoutView from '@/views/LayoutView.vue'
 
 const mockApi = vi.mocked(api)
@@ -59,6 +59,8 @@ describe('LayoutView.vue', () => {
     resetRouterMock()
     push.mockReset()
     push.mockResolvedValue(undefined)
+    replace.mockReset()
+    replace.mockResolvedValue(undefined)
     route.name = 'dashboard'
     route.meta = { title: '总览', subtitle: '媒体库运行状态一览' }
   })
@@ -192,6 +194,19 @@ describe('LayoutView.vue', () => {
     expect(mockApi).toHaveBeenCalledTimes(2)
     expect(wrapper.find('.admin-nav__badge.review').text()).toBe('2')
     expect(wrapper.find('.admin-nav__badge.jobs').text()).toBe('1')
+  })
+
+  it('leaves the admin shell when the session expires on a background request', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' }
+    mockApi.mockResolvedValue({ stats: { reviewPending: 0 }, jobs: [] })
+    mountLayout()
+    await flushPromises()
+    window.dispatchEvent(new Event('solune:admin-unauthorized'))
+    await flushPromises()
+    expect(auth.user).toBeNull()
+    expect(tokenStore.clear).toHaveBeenCalled()
+    expect(replace).toHaveBeenCalledWith('/login')
   })
 
   it('switches interface language between Chinese and English', async () => {

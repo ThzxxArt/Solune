@@ -277,6 +277,7 @@ test.describe('用户侧 Web', () => {
       // If the clipboard is unavailable in the browser, a toast explains the fallback.
       await expect(page.locator('.toast').filter({ hasText: '复制' })).toBeVisible()
     })
+    page.once('dialog', (dialog) => dialog.accept())
     await page.getByRole('button', { name: '删除密钥 E2E 测试密钥' }).click()
     await expect(page.locator('.key-item')).toHaveCount(0)
     await expect(page.locator('.set-note').filter({ hasText: '还没有创建任何 API 密钥' })).toBeVisible()

@@ -164,6 +164,18 @@ describe('LoginView.vue', () => {
     expect(push).not.toHaveBeenCalled()
   })
 
+  it('shows server version and switches language on the login screen', async () => {
+    mockApi.mockResolvedValueOnce({ setupRequired: false, version: '9.9.9' })
+    const wrapper = mountLogin()
+    await flushPromises()
+    expect(wrapper.find('.login-foot').text()).toContain('v9.9.9')
+    await wrapper.find('.login-lang').trigger('click')
+    expect(wrapper.find('h1').text()).toBe('Sign In to Admin')
+    expect(wrapper.find('.login-lang').text()).toBe('中文')
+    await wrapper.find('.login-lang').trigger('click')
+    expect(wrapper.find('h1').text()).toBe('登录管理后台')
+  })
+
   it('logs in as admin successfully', async () => {
     mockApi
       .mockResolvedValueOnce({ setupRequired: false })

@@ -1,7 +1,7 @@
 [plugin]
 id = "subtitle.opensubtitles"
 name = "字幕搜索 · OpenSubtitles"
-version = "0.1.3"
+version = "0.1.4"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 description = "通过 OpenSubtitles.com REST API 搜索并下载多语言字幕，下载后直接挂载为外挂字幕轨道。默认关闭，需要填写你自己的 API Key。"

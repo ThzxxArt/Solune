@@ -1014,6 +1014,8 @@ async def admin_update_user(
             raise api_error(422, "invalid_role", "角色只能是 admin 或 user")
         if user.role == "admin" and body.role != "admin" and await _admin_count(db) <= 1:
             raise api_error(422, "last_admin", "不能降级最后一个管理员")
+        if user.id == admin.id and body.role != "admin":
+            raise api_error(422, "cannot_demote_self", "不能降级当前登录的管理员账号")
         changes["role"] = body.role
         user.role = body.role
     if body.disabled is not None:

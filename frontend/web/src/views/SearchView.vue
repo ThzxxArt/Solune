@@ -40,6 +40,7 @@ watch(
 async function runSearch() {
   const q = (typeof route.query.q === 'string' ? route.query.q : '').trim()
   const seq = ++searchSeq
+  loadingMore.value = false
   if (!q) {
     items.value = []
     total.value = 0
@@ -63,6 +64,9 @@ async function runSearch() {
       total.value = res.total ?? items.value.length
       aiInterpretation.value = null
     }
+    if (kindFilter.value !== 'all' && !items.value.some((item) => topKind(item.kind) === kindFilter.value)) {
+      kindFilter.value = 'all'
+    }
   } catch (e) {
     if (seq !== searchSeq) return
     error.value = errorMessage(e)
@@ -80,11 +84,13 @@ async function runSearch() {
 async function loadMore() {
   const q = queryText.value
   if (!q || aiMode.value || loadingMore.value || !hasMore.value) return
+  const seq = searchSeq
   loadingMore.value = true
   try {
     const res = await api('/search', {
       query: { q, limit: 40, offset: items.value.length },
     })
+    if (seq !== searchSeq || queryText.value !== q) return
     const existing = new Set(items.value.map((item) => item.id))
     const incoming = (res.items || []).filter((item: Item) => !existing.has(item.id))
     items.value = [...items.value, ...incoming]
@@ -99,6 +105,7 @@ async function loadMore() {
 
 function toggleAi() {
   aiMode.value = !aiMode.value
+  kindFilter.value = 'all'
   if (queryText.value) void runSearch()
 }
 

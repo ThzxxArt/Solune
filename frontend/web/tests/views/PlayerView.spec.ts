@@ -150,7 +150,8 @@ const emptyMarks: SkipMarks = { targetId: 'it1', intro: null, outro: null }
 interface ApiOptions {
   decision?: PlaybackDecision | ((itemId: string) => PlaybackDecision)
   item?: Item
-  marks?: SkipMarks
+  collection?: any
+  marks?: SkipMarks | ((path: string) => any)
   decideError?: any
   itemError?: any
   marksError?: any
@@ -180,6 +181,7 @@ function makeApi(opts: ApiOptions = {}) {
     }
     if (path.startsWith('/items/') && path.includes('/skip-marks') && !options?.method) {
       if (opts.marksError) throw opts.marksError
+      if (typeof opts.marks === 'function') return opts.marks(path)
       return opts.marks ?? emptyMarks
     }
     if (path.startsWith('/items/') && path.includes('/skip-marks/')) {
@@ -239,6 +241,9 @@ function makeApi(opts: ApiOptions = {}) {
         return { item: { ...baseItem, id: d.itemId, title } }
       }
       return { item: opts.item ?? baseItem }
+    }
+    if (path.startsWith('/me/collections/') && !options?.method) {
+      return opts.collection ?? { collection: { items: [] } }
     }
     if (path === '/playback/progress') {
       opts.onProgress?.(options)
@@ -2188,5 +2193,182 @@ describe('PlayerView', () => {
     expect(translateBtn().attributes('disabled')).toBeUndefined()
     expect(createUrl).toHaveBeenCalledTimes(2)
     expect(art.video.querySelector('track[data-solune]')?.getAttribute('src')).toBe('https://media.test/sub1.vtt')
+  })
+
+  it('starts collection next-item navigation at the first collection entry when the current item is not in it', async () => {
+    const { wrapper, replace } = await mountPlayer({
+      path: '/play/it1?collection=c1',
+      api: {
+        decision: () => makeDecision({ next: null }),
+        collection: {
+          collection: {
+            items: [
+              { id: 'it2', kind: 'movie', title: '第二部' },
+              { id: 'it3', kind: 'movie', title: '第三部' },
+            ],
+          },
+        },
+      },
+    })
+    const nextBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('下一项'))!
+    expect(nextBtn).toBeTruthy()
+    await nextBtn.trigger('click')
+    expect(replace).toHaveBeenCalledWith('/play/it2?collection=c1')
+  })
+
+  it('redirects when a joined party room reports its item later and strips party query on leave', async () => {
+    const { wrapper, party, replace } = await mountPlayer({
+      path: '/play/it1?party=room1',
+      beforeMount: ({ party: store }) => {
+        vi.spyOn(store, 'join').mockImplementation(async () => {
+          store.active = true
+          store.isHost = false
+          store.roomId = 'ROOM1'
+          store.connected = true
+          return true
+        })
+      },
+    })
+    expect(wrapper.find('.player-party').exists()).toBe(true)
+    party.itemId = 'it2'
+    await flushPromises()
+    expect(replace).toHaveBeenCalledWith('/play/it2?party=ROOM1')
+    // Leave clears the party query parameter from the current route.
+    await wrapper.find('.party-leave').trigger('click')
+    expect(replace).toHaveBeenCalledWith({ path: '/play/it1', query: {} })
+  })
+
+  it('disables party chat while disconnected', async () => {
+    const { wrapper, party } = await mountPlayer({
+      path: '/play/it1?party=room1',
+      beforeMount: ({ party: store }) => {
+        vi.spyOn(store, 'join').mockImplementation(async () => {
+          store.active = true
+          store.isHost = true
+          store.roomId = 'ROOM1'
+          store.connected = false
+          store.itemId = 'it1'
+          return true
+        })
+      },
+    })
+    const sendSpy = vi.spyOn(party, 'sendChat')
+    const input = wrapper.find('.party-form input')
+    const button = wrapper.find('.party-send')
+    expect(input.attributes('disabled')).toBeDefined()
+    expect(button.attributes('disabled')).toBeDefined()
+    await input.setValue('hello')
+    await wrapper.find('.party-form').trigger('submit')
+    expect(sendSpy).not.toHaveBeenCalled()
+  })
+
+  it('ignores stale online subtitle search and translate responses after switching items', async () => {
+    let resolveSearch!: (v: any) => void
+    let resolveTranslate!: (v: any) => void
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:stale')
+    const { wrapper, router } = await mountPlayer({
+      path: '/play/it1',
+      mockNavigation: false,
+      api: {
+        decision: (itemId) => makeDecision({ itemId, next: null }),
+        onlineSubs: () => new Promise((r) => (resolveSearch = r)),
+        translateResult: () => new Promise((r) => (resolveTranslate = r)),
+      },
+    })
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const subsBtn = () => wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await subsBtn().trigger('click')
+    await wrapper.find('.sub-online__search').trigger('submit')
+    await wrapper.findAll('.player-menu__item')[1].trigger('click')
+    await subsBtn().trigger('click')
+    await wrapper.find('.sub-ai button').trigger('click')
+    await router.push('/play/it2')
+    await flushPromises()
+    await flushPromises()
+    resolveSearch({ items: [{ id: 'old', provider: 'x', title: '旧字幕', downloads: 1 }] })
+    resolveTranslate({ vtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nold', provider: 'mock' })
+    await flushPromises()
+    expect(toastSpy).not.toHaveBeenCalledWith('AI 翻译完成（mock）', 'success', 2200)
+    expect(createUrl).not.toHaveBeenCalled()
+    createUrl.mockRestore()
+    await subsBtn().trigger('click')
+    expect(wrapper.find('.sub-online__search button').text()).toBe('搜索')
+    expect(wrapper.find('.sub-online__list').exists()).toBe(false)
+  })
+
+  it('ignores a stale online subtitle download after switching items', async () => {
+    let resolveDownload!: (v: any) => void
+    const { wrapper, router } = await mountPlayer({
+      path: '/play/it1',
+      mockNavigation: false,
+      api: {
+        decision: (itemId) => makeDecision({ itemId, next: null }),
+        onlineSubs: [{ id: 'r1', provider: 'x', title: '字幕', downloads: 3, payload: {} }],
+        onlineDownload: () => new Promise((r) => (resolveDownload = r)),
+      },
+    })
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const subsBtn = () => wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await subsBtn().trigger('click')
+    await wrapper.find('.sub-online__search').trigger('submit')
+    await flushPromises()
+    await wrapper.find('.sub-online__list li button').trigger('click')
+    await router.push('/play/it2')
+    await flushPromises()
+    resolveDownload({ subtitle: { streamId: 'old-sub', url: 'https://media.test/old.vtt' } })
+    await flushPromises()
+    expect(toastSpy).not.toHaveBeenCalledWith('字幕已下载并启用', 'success', 2000)
+  })
+
+  it('rejects translating an already AI-translated subtitle without another request', async () => {
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:ai')
+    const { wrapper } = await mountPlayer()
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const subsBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('字幕'))!
+    await subsBtn.trigger('click')
+    await wrapper.find('.sub-ai button').trigger('click')
+    await flushPromises()
+    expect(mockedApi.mock.calls.filter(([p]) => String(p).endsWith('/translate'))).toHaveLength(1)
+    expect(wrapper.findAll('.player-menu__item').some((item) => item.text().includes('AI 翻译'))).toBe(true)
+    // Active track is now AI-translated; another click only shows an info toast.
+    await wrapper.find('.sub-ai button').trigger('click')
+    await flushPromises()
+    expect(mockedApi.mock.calls.filter(([p]) => String(p).endsWith('/translate'))).toHaveLength(1)
+    expect(toastSpy).toHaveBeenCalledWith('当前已是 AI 翻译字幕', 'info')
+    createUrl.mockRestore()
+  })
+
+  it('clears stale skip marks immediately when switching items', async () => {
+    let resolveNewMarks!: (v: any) => void
+    const { wrapper, router } = await mountPlayer({
+      path: '/play/it1',
+      mockNavigation: false,
+      api: {
+        decision: (itemId) => makeDecision({ itemId, next: null }),
+        marks: (path) => {
+          if (path.includes('/items/it1/skip-marks')) {
+            return {
+              targetId: 'it1',
+              intro: { startMs: 0, endMs: 10_000 },
+              outro: null,
+            }
+          }
+          return new Promise((r) => (resolveNewMarks = r))
+        },
+      },
+    })
+    expect(wrapper.find('.player-skip').exists()).toBe(true)
+    await router.push('/play/it2')
+    await flushPromises()
+    expect(wrapper.find('.player-skip').exists()).toBe(false)
+    resolveNewMarks({ targetId: 'it2', intro: null, outro: null })
+    await flushPromises()
+    expect(wrapper.find('.player-skip').exists()).toBe(false)
   })
 })

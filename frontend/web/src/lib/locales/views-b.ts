@@ -448,5 +448,10 @@ const dict: Record<string, string> = {
   '漫长的季节': 'The Long Season',
   '千与千寻': 'Spirited Away',
   '夜航': 'Night Flight',
+  '切换语言': 'Switch language',
+  '当前已是 AI 翻译字幕': 'This is already an AI-translated subtitle',
+  '插件内容暂不可用': 'Plugin content is temporarily unavailable',
+  '确定删除 API 密钥「{name}」吗？删除后使用它的脚本会立即失效。':
+    'Delete API key "{name}"? Scripts using it will stop working immediately.',
 }
 export default dict

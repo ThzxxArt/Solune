@@ -275,6 +275,69 @@ describe('UsersView.vue', () => {
     expect(wrapper.find('.n-modal').exists()).toBe(false)
   })
 
+  it('filters users by search text, role and status', async () => {
+    setupAuth()
+    mockApi.mockResolvedValue({ items: users })
+    const wrapper = mountView()
+    await flushPromises()
+    const filters = wrapper.find('.filters')
+    expect(filters.text()).toContain('显示 3 / 3 个用户')
+    const searchInput = filters.find('input')
+    await searchInput.setValue('bob')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(1)
+    expect(wrapper.text()).toContain('Bob')
+    await searchInput.setValue('u1')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(1)
+    await searchInput.setValue('')
+    const selects = filters.findAll('select')
+    await selects[0].setValue('admin')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(1)
+    await selects[0].setValue('all')
+    await selects[1].setValue('disabled')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(1)
+    await selects[1].setValue('active')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(2)
+    await selects[1].setValue('all')
+    await searchInput.setValue('nobody')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(0)
+    expect(filters.text()).toContain('显示 0 / 3 个用户')
+  })
+
+  it('validates usernames, protects the current admin role and syncs self profile updates', async () => {
+    const auth = setupAuth()
+    let patchBody: any
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path === '/admin/users' && (!options.method || options.method === 'GET')) return { items: users }
+      if (path === '/admin/users' && options.method === 'POST') return {}
+      if (path === '/admin/users/u1' && options.method === 'PATCH') {
+        patchBody = options.body
+        return { user: { ...users[0], displayName: options.body.displayName } }
+      }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await buttonWithText(wrapper.find('.page-head'), '新建用户').trigger('click')
+    const inputs = wrapper.findAll('.n-modal input')
+    await inputs[0].setValue('bad name!')
+    await inputs[2].setValue('password123')
+    await buttonWithText(wrapper.find('.n-modal-footer'), '创建用户').trigger('click')
+    expect(message.warning).toHaveBeenCalledWith('用户名需为 3–32 位字母、数字、下划线、点或短横线')
+    await wrapper.find('.n-modal-footer').findAll('button')[0].trigger('click')
+
+    await buttonWithText(wrapper.findAll('.n-data-table-row')[0].find('.cell-actions'), '编辑').trigger('click')
+    const modal = wrapper.find('.n-modal')
+    expect(modal.find('select').attributes('disabled')).toBeDefined()
+    expect(modal.text()).toContain('不能修改当前登录账号的管理员角色')
+    const editInputs = modal.findAll('input')
+    await editInputs[1].setValue('新的站长名')
+    await buttonWithText(modal.find('.n-modal-footer'), '保存修改').trigger('click')
+    await flushPromises()
+    expect(patchBody).toMatchObject({ displayName: '新的站长名', role: 'admin', disabled: false })
+    expect(auth.user?.displayName).toBe('新的站长名')
+  })
+
   it('reports edit failures', async () => {
     mockApi.mockImplementation(async (path: string, options: any = {}) => {
       if (path === '/admin/users' && (!options.method || options.method === 'GET')) return { items: users }

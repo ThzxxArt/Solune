@@ -22,15 +22,38 @@ import { message } from '@/ui'
 const auth = useAuthStore()
 const items = ref<any[]>([])
 const loading = ref(true)
+const error = ref('')
 const modalOpen = ref(false)
 const editing = ref<any>(null)
 const saving = ref(false)
+const search = ref('')
+const roleFilter = ref('all')
+const statusFilter = ref('all')
 const form = reactive({ username: '', displayName: '', password: '', role: 'user', disabled: false })
+const USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/
 
 const roleOptions = computed(() => [
   { label: t('普通用户'), value: 'user' },
   { label: t('管理员'), value: 'admin' },
 ])
+const roleFilterOptions = computed(() => [{ label: t('全部角色'), value: 'all' }, ...roleOptions.value])
+const statusFilterOptions = computed(() => [
+  { label: t('全部状态'), value: 'all' },
+  { label: t('正常'), value: 'active' },
+  { label: t('已禁用'), value: 'disabled' },
+])
+const filteredItems = computed(() => {
+  const needle = search.value.trim().toLowerCase()
+  return items.value.filter((user) => {
+    if (roleFilter.value !== 'all' && user.role !== roleFilter.value) return false
+    if (statusFilter.value === 'disabled' && !user.disabled) return false
+    if (statusFilter.value === 'active' && user.disabled) return false
+    if (!needle) return true
+    return [user.username, user.displayName, user.id]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(needle))
+  })
+})
 
 function fmt(value?: string | null): string {
   if (!value) return '—'
@@ -41,10 +64,14 @@ function fmt(value?: string | null): string {
 
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     items.value = (await api('/admin/users')).items
+    error.value = ''
   } catch (e) {
-    message.error(errorText(e))
+    const text = errorText(e)
+    if (!items.value.length) error.value = text
+    message.error(text)
   } finally {
     loading.value = false
   }
@@ -63,9 +90,14 @@ function openEdit(user: any) {
 }
 
 async function save() {
+  const username = form.username.trim()
   if (!editing.value) {
-    if (!form.username.trim() || !form.password) {
+    if (!username || !form.password) {
       message.warning(t('请填写用户名和初始密码'))
+      return
+    }
+    if (!USERNAME_RE.test(username)) {
+      message.warning(t('用户名需为 3–32 位字母、数字、下划线、点或短横线'))
       return
     }
     if (form.password.length < 8) {
@@ -79,14 +111,15 @@ async function save() {
   saving.value = true
   try {
     if (editing.value) {
-      const body: any = { displayName: form.displayName.trim() || form.username, role: form.role, disabled: form.disabled }
+      const body: any = { displayName: form.displayName.trim() || editing.value.username, role: form.role, disabled: form.disabled }
       if (form.password) body.password = form.password
-      await api(`/admin/users/${editing.value.id}`, { method: 'PATCH', body })
+      const res = await api(`/admin/users/${editing.value.id}`, { method: 'PATCH', body })
+      if (editing.value.id === auth.user?.id && res?.user) auth.user = res.user
       message.success(t('用户已更新'))
     } else {
       await api('/admin/users', {
         method: 'POST',
-        body: { username: form.username.trim(), displayName: form.displayName.trim() || undefined, password: form.password, role: form.role },
+        body: { username, displayName: form.displayName.trim() || undefined, password: form.password, role: form.role },
       })
       message.success(t('用户已创建'))
     }
@@ -204,8 +237,36 @@ const columns = computed<DataTableColumns<any>>(() => [
       </div>
     </div>
 
-    <div class="panel" style="padding: 8px 6px">
-      <n-data-table :columns="columns" :data="items" :loading="loading" :bordered="false" :row-key="(row: any) => row.id" />
+    <div class="filters panel">
+      <n-input
+        v-model:value="search"
+        :placeholder="t('搜索用户名、昵称或用户 ID…')"
+        :input-props="{ 'aria-label': t('搜索用户名、昵称或用户 ID…') }"
+        clearable
+        style="max-width: 280px"
+      />
+      <n-select
+        v-model:value="roleFilter"
+        :options="roleFilterOptions"
+        style="width: 140px"
+        :input-props="{ 'aria-label': t('角色') }"
+      />
+      <n-select
+        v-model:value="statusFilter"
+        :options="statusFilterOptions"
+        style="width: 140px"
+        :input-props="{ 'aria-label': t('状态') }"
+      />
+      <span class="muted" style="margin-left: auto; font-size: 12.5px">{{ t('显示 {shown} / {total} 个用户', { shown: filteredItems.length, total: items.length }) }}</span>
+    </div>
+
+    <div v-if="error && !items.length" class="panel" style="text-align: center">
+      <p style="margin-bottom: 10px">{{ error }}</p>
+      <n-button @click="load">{{ t('重试') }}</n-button>
+    </div>
+
+    <div v-else class="panel" style="padding: 8px 6px">
+      <n-data-table :columns="columns" :data="filteredItems" :loading="loading" :bordered="false" :row-key="(row: any) => row.id" />
     </div>
 
     <n-modal v-model:show="modalOpen" preset="card" :title="editing ? t('编辑用户') : t('新建用户')" style="width: min(480px, 94vw)" :bordered="false">
@@ -238,7 +299,15 @@ const columns = computed<DataTableColumns<any>>(() => [
           />
         </n-form-item>
         <n-form-item :label="t('角色')">
-          <n-select v-model:value="form.role" :options="roleOptions" :input-props="{ 'aria-label': t('角色') }" />
+          <n-select
+            v-model:value="form.role"
+            :options="roleOptions"
+            :disabled="!!editing && editing.id === auth.user?.id"
+            :input-props="{ 'aria-label': t('角色') }"
+          />
+          <p v-if="editing && editing.id === auth.user?.id" class="muted" style="font-size: 12px; margin: 4px 0 0; width: 100%">
+            {{ t('不能修改当前登录账号的管理员角色') }}
+          </p>
         </n-form-item>
         <n-form-item v-if="editing" :label="t('禁用账号')">
           <n-switch
@@ -258,3 +327,13 @@ const columns = computed<DataTableColumns<any>>(() => [
     </n-modal>
   </div>
 </template>
+
+<style scoped>
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+}
+</style>

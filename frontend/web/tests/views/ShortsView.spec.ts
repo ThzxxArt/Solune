@@ -97,7 +97,7 @@ function defaultApi(overrides: {
       const itemId = options?.body?.itemId
       return overrides.decide ? overrides.decide(itemId) : decision(itemId)
     }
-    if (path.includes('/favorite')) {
+    if (path.startsWith('/items/') && path.includes('/favorite')) {
       return overrides.favorite ? overrides.favorite(options?.method) : {}
     }
     return {}
@@ -310,6 +310,52 @@ describe('ShortsView', () => {
     ctl.setPaused(false)
     await wrapper.find('video').trigger('pause')
     expect(wrapper.find('.shorts-bigplay').exists()).toBe(true)
+  })
+
+  it('shows an overlay when playback activation fails and retries successfully', async () => {
+    let failDecide = true
+    const { wrapper } = await mountView(
+      defaultApi({
+        decide: (itemId) => {
+          if (failDecide) {
+            failDecide = false
+            return Promise.reject(new Error('决策失败'))
+          }
+          return decision(itemId)
+        },
+      }),
+    )
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('.shorts-play-error').text()).toContain('决策失败')
+    await wrapper.find('.shorts-play-error button').trigger('click')
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('.shorts-play-error').exists()).toBe(false)
+    expect(wrapper.find('.shorts-title').text()).toBe('短视频一')
+  })
+
+  it('ignores duplicate favorite requests while a toggle is pending', async () => {
+    let resolveFavorite!: (v: any) => void
+    let calls = 0
+    const { wrapper } = await mountView(
+      defaultApi({
+        favorite: () => {
+          calls += 1
+          return new Promise((resolve) => (resolveFavorite = resolve))
+        },
+      }),
+    )
+    await flushPromises()
+    await flushPromises()
+    const likeBtn = wrapper.find('.rail-btn[aria-label="收藏"]')
+    await likeBtn.trigger('click')
+    await likeBtn.trigger('click')
+    expect(calls).toBe(1)
+    resolveFavorite({})
+    await flushPromises()
+    expect(calls).toBe(1)
+    expect(wrapper.find('.rail-btn[aria-label="取消收藏"]').exists()).toBe(true)
   })
 
   it('handles decide errors, load errors, retry and missing library states', async () => {

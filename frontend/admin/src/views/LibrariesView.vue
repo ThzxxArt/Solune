@@ -24,7 +24,6 @@ const items = ref<LibraryItem[]>([])
 const kinds = ref<any[]>([])
 const storages = ref<{ id: string; pluginId: string; name: string; enabled: boolean }[]>([])
 const users = ref<{ id: string; username: string; displayName?: string; role?: string }[]>([])
-const usersLoaded = ref(false)
 const loading = ref(true)
 const error = ref('')
 const modalOpen = ref(false)
@@ -33,13 +32,13 @@ const saving = ref(false)
 const form = reactive<{
   name: string
   kind: string
-  paths: { rootPath: string; storageId?: string; exclude?: string[] }[]
+  paths: { rootPath: string; storageId?: string; excludeText: string }[]
   visibility: string
   allowedUserIds: string[]
 }>({
   name: '',
   kind: 'movie',
-  paths: [{ rootPath: '' }],
+  paths: [{ rootPath: '', storageId: 'local', excludeText: '' }],
   visibility: 'public',
   allowedUserIds: [],
 })
@@ -47,10 +46,14 @@ let timer: number | undefined
 
 const kindOptions = computed(() => kinds.value.map((k) => ({ label: `${k.label} · ${k.description || k.kind}`, value: k.kind })))
 const storageOptions = computed(() =>
-  storages.value.map((s) => ({
-    label: s.pluginId === 'local' ? t('{name}（本地）', { name: s.name }) : `${s.name} · ${s.pluginId}`,
-    value: s.id,
-  })),
+  storages.value.map((s) => {
+    const base = s.pluginId === 'local' ? t('{name}（本地）', { name: s.name }) : `${s.name} · ${s.pluginId}`
+    return {
+      label: s.enabled === false ? t('{label}（已停用）', { label: base }) : base,
+      value: s.id,
+      disabled: s.enabled === false,
+    }
+  }),
 )
 const visibilityOptions = computed(() => [
   { label: t('公开 · 所有用户可见'), value: 'public' },
@@ -65,22 +68,24 @@ const userOptions = computed(() =>
 const modalTitle = computed(() => (editingId.value ? t('编辑媒体库') : t('新建媒体库')))
 
 async function loadUsers() {
-  if (usersLoaded.value) return
   try {
     const res = await api('/admin/users')
     users.value = res?.items || []
-    usersLoaded.value = true
   } catch (e) {
     message.error(errorText(e))
   }
 }
 
-watch(
-  () => form.visibility,
-  (value) => {
-    if (value === 'restricted' && modalOpen.value) void loadUsers()
-  },
-)
+watch([() => form.visibility, modalOpen], ([value, open]) => {
+  if (open && value === 'restricted') void loadUsers()
+})
+
+function splitPatterns(text: string): string[] {
+  return text
+    .split(/[,，\n]/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+}
 
 async function load(silent = false) {
   if (!silent) loading.value = true
@@ -91,7 +96,7 @@ async function load(silent = false) {
     storages.value = res.storages || []
     error.value = ''
   } catch (e) {
-    error.value = errorText(e)
+    if (!silent || !items.value.length) error.value = errorText(e)
   } finally {
     loading.value = false
   }
@@ -111,7 +116,7 @@ function openCreate() {
   editingId.value = null
   form.name = ''
   form.kind = kinds.value[0]?.kind || 'movie'
-  form.paths = [{ rootPath: '' }]
+  form.paths = [{ rootPath: '', storageId: 'local', excludeText: '' }]
   form.visibility = 'public'
   form.allowedUserIds = []
   modalOpen.value = true
@@ -126,15 +131,14 @@ function openEdit(lib: LibraryItem) {
   form.paths = (lib.paths || []).map((p) => ({
     rootPath: p.rootPath,
     storageId: p.storageId || 'local',
-    exclude: [...(p.exclude || [])],
+    excludeText: (p.exclude || []).join(', '),
   }))
-  if (!form.paths.length) form.paths = [{ rootPath: '', storageId: 'local' }]
-  if (form.visibility === 'restricted') void loadUsers()
+  if (!form.paths.length) form.paths = [{ rootPath: '', storageId: 'local', excludeText: '' }]
   modalOpen.value = true
 }
 
 function addPath() {
-  form.paths.push({ rootPath: '' })
+  form.paths.push({ rootPath: '', storageId: 'local', excludeText: '' })
 }
 function removePath(index: number) {
   if (form.paths.length > 1) form.paths.splice(index, 1)
@@ -148,7 +152,8 @@ async function save() {
         rootPath: p.rootPath.trim(),
       }
       if (p.storageId && p.storageId !== 'local') entry.storageId = p.storageId
-      if (p.exclude && p.exclude.length) entry.exclude = [...p.exclude]
+      const exclude = splitPatterns(p.excludeText || '')
+      if (exclude.length || editingId.value) entry.exclude = exclude
       return entry
     })
     .filter((p) => p.rootPath)
@@ -323,28 +328,38 @@ function scanPercent(job: any): number {
         </n-form-item>
         <n-form-item :label="t('媒体目录（服务器上的绝对路径）')">
           <div class="path-editor">
-            <div v-for="(path, index) in form.paths" :key="index" class="path-editor__row">
-              <n-select
-                v-if="storages.length > 1"
-                v-model:value="path.storageId"
-                :options="storageOptions"
-                style="width: 190px; flex: 0 0 auto"
-                size="small"
-              />
+            <div v-for="(path, index) in form.paths" :key="index" class="path-editor__item">
+              <div class="path-editor__row">
+                <n-select
+                  v-if="storages.length > 1"
+                  v-model:value="path.storageId"
+                  :options="storageOptions"
+                  :aria-label="t('存储')"
+                  style="width: 190px; flex: 0 0 auto"
+                  size="small"
+                />
+                <n-input
+                  v-model:value="path.rootPath"
+                  :placeholder="path.storageId && path.storageId !== 'local' ? t('/Movies 或 电影/2024') : t('/mnt/media/movies 或 D:\\Media\\Movies')"
+                  :input-props="{ 'aria-label': t('媒体目录') }"
+                />
+                <n-button
+                  quaternary
+                  circle
+                  :disabled="form.paths.length <= 1"
+                  :aria-label="t('移除目录')"
+                  @click="removePath(index)"
+                >
+                  <template #icon><X :size="15" /></template>
+                </n-button>
+              </div>
               <n-input
-                v-model:value="path.rootPath"
-                :placeholder="path.storageId && path.storageId !== 'local' ? t('/Movies 或 电影/2024') : t('/mnt/media/movies 或 D:\\Media\\Movies')"
-                :input-props="{ 'aria-label': t('媒体目录') }"
+                v-model:value="path.excludeText"
+                size="small"
+                class="path-editor__exclude"
+                :placeholder="t('排除目录（逗号分隔），例如 cache, @eaDir, *.tmp')"
+                :input-props="{ 'aria-label': t('排除目录（逗号分隔）') }"
               />
-              <n-button
-                quaternary
-                circle
-                :disabled="form.paths.length <= 1"
-                :aria-label="t('移除目录')"
-                @click="removePath(index)"
-              >
-                <template #icon><X :size="15" /></template>
-              </n-button>
             </div>
             <n-button dashed size="small" @click="addPath"><template #icon><Plus :size="14" /></template>{{ t('添加目录') }}</n-button>
           </div>
@@ -508,12 +523,19 @@ function scanPercent(job: any): number {
 .path-editor {
   width: 100%;
   display: grid;
-  gap: 8px;
+  gap: 10px;
+}
+.path-editor__item {
+  display: grid;
+  gap: 5px;
 }
 .path-editor__row {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+.path-editor__exclude {
+  width: 100%;
 }
 @media (max-width: 640px) {
   .lib-grid {

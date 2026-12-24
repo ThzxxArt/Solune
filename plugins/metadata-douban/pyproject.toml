@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-metadata-douban"
-version = "0.1.3"
+version = "0.1.4"
 description = "Experimental Douban metadata provider for Solune (ratings, summaries, posters)"
 requires-python = ">=3.13"
 license = "MIT"

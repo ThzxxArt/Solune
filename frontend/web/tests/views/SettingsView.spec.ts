@@ -37,8 +37,8 @@ const keys = [
     id: 'k2',
     name: '脚本',
     prefix: 'sl_def',
-    createdAt: null,
-    lastUsedAt: 'not-a-date',
+    createdAt: 'not-a-date',
+    lastUsedAt: null,
   },
 ]
 
@@ -93,7 +93,8 @@ describe('SettingsView', () => {
     expect(keyItems[0].text()).toContain('sl_abc')
     expect(keyItems[0].text()).not.toContain('从未使用')
     expect(keyItems[1].text()).toContain('从未使用')
-    expect(keyItems[1].text()).toContain('—')
+    expect(keyItems[1].text()).toContain('创建于 —')
+    expect(keyItems[1].text()).toContain('最近使用：从未使用')
     expect(wrapper.find('.created-key').exists()).toBe(false)
   })
 
@@ -321,16 +322,26 @@ describe('SettingsView', () => {
     expect(toastSpy).toHaveBeenCalledWith('复制失败，请手动选择密钥文本复制', 'error')
 
     // delete key success
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await wrapper.findAll('.key-item__delete')[0].trigger('click')
     await flushPromises()
+    expect(confirmSpy).toHaveBeenCalled()
     expect(mockedApi).toHaveBeenCalledWith('/auth/me/api-keys/k1', { method: 'DELETE' })
     expect(toastSpy).toHaveBeenCalledWith('API 密钥已删除', 'success')
+
+    // cancelled confirmation does not call the API
+    confirmSpy.mockReturnValueOnce(false)
+    const callsBeforeCancel = mockedApi.mock.calls.length
+    await wrapper.findAll('.key-item__delete')[0].trigger('click')
+    await flushPromises()
+    expect(mockedApi.mock.calls.length).toBe(callsBeforeCancel)
 
     // delete failure
     mockedApi.mockRejectedValueOnce(new Error('删除失败'))
     await wrapper.findAll('.key-item__delete')[0].trigger('click')
     await flushPromises()
     expect(toastSpy).toHaveBeenCalledWith('删除失败', 'error')
+    confirmSpy.mockRestore()
 
     // create failure
     vi.useRealTimers()

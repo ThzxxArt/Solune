@@ -12,7 +12,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/License-MIT-f6b64b?style=for-the-badge" alt="License: MIT" />
-    <img src="https://img.shields.io/badge/Version-0.1.3-5b8cff?style=for-the-badge" alt="Version 0.1.3" />
+    <img src="https://img.shields.io/badge/Version-0.1.4-5b8cff?style=for-the-badge" alt="Version 0.1.4" />
     <img src="https://img.shields.io/badge/Python-3.13%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.13+" />
     <img src="https://img.shields.io/badge/Vue-3-4FC08D?style=for-the-badge&logo=vuedotjs&logoColor=white" alt="Vue 3" />
   </p>
@@ -23,8 +23,8 @@
     <img src="https://img.shields.io/badge/PRs-Welcome-f08a4b?style=for-the-badge" alt="PRs welcome" />
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Tests-179%20backend%20%C2%B7%20541%20frontend%20%C2%B7%2066%20E2E-f6b64b?style=for-the-badge" alt="Tests: 179 backend, 541 frontend, 66 E2E" />
-    <img src="https://img.shields.io/badge/Coverage-Backend%2087.4%25%20%C2%B7%20Web%2097.9%25%20%C2%B7%20Admin%2099.2%25-3ecf8e?style=for-the-badge" alt="Coverage" />
+    <img src="https://img.shields.io/badge/Tests-181%20backend%20%C2%B7%20578%20frontend%20%C2%B7%2067%20E2E-f6b64b?style=for-the-badge" alt="Tests: 181 backend, 578 frontend, 67 E2E" />
+    <img src="https://img.shields.io/badge/Coverage-Backend%2087.3%25%20%C2%B7%20Web%2098.2%25%20%C2%B7%20Admin%2099.4%25-3ecf8e?style=for-the-badge" alt="Coverage" />
     <img src="https://img.shields.io/badge/E2E-Playwright%20%C2%B7%20Visual%20Baselines-2EAD33?style=for-the-badge&logo=playwright&logoColor=white" alt="Playwright E2E & visual baselines" />
   </p>
 
@@ -206,6 +206,13 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 - **Granian 运行时**：`solune serve --server granian`（或 `SOLUNE_SERVER=granian`）以 Granian 2 ASGI 运行时启动，`solune.cli:granian_app` 工厂复用全部配置；默认仍为 uvicorn；真实系统测试脚本会额外启动一个 Granian 实例验证健康检查、认证与 API。
 - **插件可配置 API 地址与出站权限**：`ai.openai`、`metadata.tmdb`、`metadata.douban`、`metadata.bangumi`、`danmaku.dandanplay`、`subtitle.opensubtitles`、`subtitle.assrt` 支持自定义 `base_url`（TMDB 另支持 `image_base_url`）；插件可通过 `[permissions].net.outbound_config` 显式声明允许按配置值放行的主机，管理员在插件中心填写的镜像 / 自建端点不会被白名单误拦。
 
+### 🧭 v0.1.4 管理侧与用户侧体验增强与缺陷修复
+
+- **管理后台**：总览与媒体库自动轮询失败改为保留旧数据并显示可重试的刷新警告；待确认队列加载失败不再误报“全部确认”，并补齐无刮削源结果提示；系统页系统信息与审计日志、内容管理、用户管理、任务中心均提供加载失败重试，刷新失败保留旧数据；任务中心活跃任务 2 秒 / 空闲 10 秒轮询并防重复操作；用户管理新增搜索、角色 / 状态筛选并禁止修改当前登录管理员角色；媒体库路径可编辑 / 清空排除目录，停用存储在下拉中禁用标记；插件中心新增搜索与状态筛选、仅放行 `http(s)` 主页链接；插件市场刷新失败保留旧列表，卸载增加二次确认；总览最近入库可点击进入内容检索，卡片支持键盘操作；会话失效统一清理并跳转登录页。
+- **用户侧与播放器**：搜索页丢弃过期分页结果、AI 切换重置类型筛选；短视频播放失败显示带重试遮罩、收藏防连点；设置页主题保存失败真正回退本地主题，API 密钥删除增加确认并区分创建时间 / 从未使用；详情页片单创建后加入失败仍刷新列表、追更查询忽略过期响应、Escape 关闭片单与海报弹窗；片单导入严格校验 JSON 对象与字段类型；各分页在空页 / 重复页时正确停止加载；音乐播放器切换曲目前暂停旧音频并提示加载错误；认证 bootstrap 并发去重。
+- **播放器与字幕竞态**：切换条目立即清理旧跳过标记，在线字幕搜索 / 下载 / 翻译与片尾探测忽略过期响应；AI 已翻译字幕不重复请求；重复下载同一字幕复用轨道；片单队列下一项在条目不属于片单时从首项开始；一起看房间条目晚到自动跳转、断线禁用聊天、离开清理 `?party=`；离场与切条目先上报进度再立即销毁播放器。
+- **登录与国际化**：管理侧登录页读取服务端真实版本号；两侧登录页支持登录前语言切换；运行时配置注入版本并传给 `window.Solune.version`；补齐缺失的英文词条与控件可访问名称。
+
 ### 🔧 v0.1.3 官方内置插件优化与缺陷修复
 
 - **远程存储插件**：115 网盘下载改用官方 `GET /files/download?pickcode=…` 并兼容 JSON 下载地址与直链流；云盘根路径存在性校验执行真实鉴权请求；115 兼容 `data.list` 分页，夸克校验业务 `code`；WebDAV 校验响应 `href` 与配置同源并拒绝 `..`/反斜杠/控制字符路径；目录遍历上限提高至 2000 并补齐配置校验。
@@ -234,14 +241,15 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 
 ### 🛠️ 现代化的管理侧
 
-- **总览**：条目/文件/容量/用户/待确认统计、媒体库分布条、系统健康自检（ffmpeg、磁盘、插件状态）、最近入库、活跃播放会话、后台任务。
-- **媒体库**：向导式创建、多路径、扫描进度实时刷新、编辑（变更路径自动标记缺失文件）、删除（不触碰原始文件）。
-- **内容管理**：全库检索与状态筛选、编辑元数据、字段锁、重新刮削、直达用户侧条目页。
-- **待确认队列**：并列候选卡片（评分/年份/简介/海报）、一键应用、手动编辑、重新刮削、忽略。
-- **用户管理**：角色、禁用、重置密码、最后一名管理员保护。
-- **插件中心**：运行状态、能力与权限标签、配置 Schema 自动表单、热启停/重启、重新扫描插件源、扩展点注册表。
-- **任务中心**：2 秒自动刷新、进度条、取消与重试、结果摘要。
-- **系统**：版本、ffmpeg、数据目录、硬件转码编码器与探测结果、扩展点、任务类型与审计日志。
+- **总览**：条目/文件/容量/用户/待确认统计、媒体库分布条、系统健康自检（ffmpeg、磁盘、插件状态）、可点击搜索的最近入库、活跃播放会话、后台任务；轮询失败保留旧数据并提示重试。
+- **媒体库**：向导式创建、多路径与排除目录、扫描进度实时刷新、编辑（变更路径自动标记缺失文件、停用存储标记）、删除（不触碰原始文件）。
+- **内容管理**：全库检索与状态筛选、编辑元数据、字段锁、重新刮削、直达用户侧条目页；支持从链接 `?q=` 带入检索词，失败保留旧列表并重试。
+- **待确认队列**：并列候选卡片（评分/年份/简介/海报）、一键应用、手动编辑、重新刮削、忽略；加载失败与重试、无刮削源提示。
+- **用户管理**：角色、禁用、重置密码、最后一名管理员与自身角色保护、用户名 / 昵称 / ID 搜索与角色 / 状态筛选。
+- **插件中心**：运行状态、名称 / ID / 描述搜索与状态筛选、能力与权限标签、配置 Schema 自动表单、热启停/重启、重新扫描插件源、扩展点注册表。
+- **插件市场**：签名状态、可见版本、安装 / 更新 / 需确认的卸载，刷新失败保留旧列表。
+- **任务中心**：活跃任务 2 秒、空闲 10 秒自动刷新、进度条、取消与重试、失败重试入口。
+- **系统**：版本、ffmpeg、数据目录、硬件转码编码器与探测结果、扩展点、任务类型与带重试的审计日志。
 
 ### 🚀 开箱即用 · 安全 · 可控
 
@@ -261,7 +269,7 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 ```bash
 docker run -d --name solune --restart unless-stopped \
   -p 8000:8000 -v solune-data:/data \
-  ghcr.io/thzxxart/solune:0.1.3
+  ghcr.io/thzxxart/solune:0.1.4
 ```
 
 打开 <http://服务器IP:8000> → 创建管理员 → 进入管理侧 `/admin/` → 新建媒体库 → 自动扫描。
@@ -330,7 +338,7 @@ GitHub Releases 提供桌面与移动安装包（正式版由 `release.yml` 构�
 - **桌面端签名**：配置 Apple / Windows 证书时自动签名与公证；未配置时 Windows / macOS 安装包为未签名构建（SmartScreen / Gatekeeper 会提示）
 - 原生壳是自托管服务端的 WebView 客户端，首次启动填写自己的服务器地址（支持 HTTPS 与局域网 HTTP）
 
-版本发布流程与所需 GitHub Secrets 见 [`docs/发布指南.md`](docs/发布指南.md)。企业内网或自建分发可执行 `scripts/verify_release.py --tag v0.1.3` 与 `.github/workflows/release.yml` 进行 dry-run。
+版本发布流程与所需 GitHub Secrets 见 [`docs/发布指南.md`](docs/发布指南.md)。企业内网或自建分发可执行 `scripts/verify_release.py --tag v0.1.4` 与 `.github/workflows/release.yml` 进行 dry-run。
 
 ---
 
@@ -342,7 +350,7 @@ GitHub Releases 提供桌面与移动安装包（正式版由 `release.yml` 构�
 
 #### 1. Docker Compose（推荐，无需拉取源码）
 
-前置：Docker 24+ 与 Docker Compose v2。镜像 `ghcr.io/thzxxart/solune:0.1.3` 内置 ffmpeg、用户侧 Web 与管理后台，以非 root 用户 UID `10001` 运行。**不需要 `git clone` 仓库**，把下面的 `compose.yaml` 保存到服务器即可。
+前置：Docker 24+ 与 Docker Compose v2。镜像 `ghcr.io/thzxxart/solune:0.1.4` 内置 ffmpeg、用户侧 Web 与管理后台，以非 root 用户 UID `10001` 运行。**不需要 `git clone` 仓库**，把下面的 `compose.yaml` 保存到服务器即可。
 
 ```bash
 # 1. 创建部署目录，并写入可直接使用的 compose.yaml
@@ -351,7 +359,7 @@ cd /opt/solune
 cat > compose.yaml <<'YAML'
 services:
   solune:
-    image: ${SOLUNE_IMAGE:-ghcr.io/thzxxart/solune:0.1.3}
+    image: ${SOLUNE_IMAGE:-ghcr.io/thzxxart/solune:0.1.4}
     container_name: solune
     restart: unless-stopped
     init: true
@@ -497,13 +505,13 @@ uv run solune serve --host 127.0.0.1 --port 8000 --data-dir /var/lib/solune
 
 | 平台 | 安装包与安装方式 |
 |---|---|
-| Linux | `Solune_0.1.3_amd64.deb`：`sudo apt install ./Solune_0.1.3_amd64.deb`；`.rpm`：`sudo dnf install ./Solune-0.1.3-1.x86_64.rpm`；AppImage：`chmod +x Solune_0.1.3_amd64.AppImage && ./Solune_0.1.3_amd64.AppImage`（如无 FUSE 可加 `--appimage-extract-and-run`） |
-| Windows | `Solune_0.1.3_x64-setup.exe`（NSIS，推荐）或 `.msi`，双击按向导安装 |
-| macOS | `Solune_0.1.3_universal.dmg`，打开后拖入「应用程序」（Universal，支持 Intel 与 Apple Silicon） |
-| Android | `Solune-0.1.3-android.apk`（正式 keystore 签名），允许安装未知来源后安装；`.aab` 用于应用商店分发 |
-| iOS | v0.1.3 **不提供签名 IPA**（无 Apple Developer 签名凭据）；可使用 iOS Safari 添加到主屏幕作为 PWA 访问 |
+| Linux | `Solune_0.1.4_amd64.deb`：`sudo apt install ./Solune_0.1.4_amd64.deb`；`.rpm`：`sudo dnf install ./Solune-0.1.4-1.x86_64.rpm`；AppImage：`chmod +x Solune_0.1.4_amd64.AppImage && ./Solune_0.1.4_amd64.AppImage`（如无 FUSE 可加 `--appimage-extract-and-run`） |
+| Windows | `Solune_0.1.4_x64-setup.exe`（NSIS，推荐）或 `.msi`，双击按向导安装 |
+| macOS | `Solune_0.1.4_universal.dmg`，打开后拖入「应用程序」（Universal，支持 Intel 与 Apple Silicon） |
+| Android | `Solune-0.1.4-android.apk`（正式 keystore 签名），允许安装未知来源后安装；`.aab` 用于应用商店分发 |
+| iOS | v0.1.4 **不提供签名 IPA**（无 Apple Developer 签名凭据）；可使用 iOS Safari 添加到主屏幕作为 PWA 访问 |
 
-> v0.1.3 说明：Windows 与 macOS 安装包目前为**未签名构建**，系统可能显示 SmartScreen / Gatekeeper 提示；请仅从官方 GitHub Release 下载并核对 `SHA256SUMS.txt`。后续配置对应签名证书后会自动发布签名安装包。
+> v0.1.4 说明：Windows 与 macOS 安装包目前为**未签名构建**，系统可能显示 SmartScreen / Gatekeeper 提示；请仅从官方 GitHub Release 下载并核对 `SHA256SUMS.txt`。后续配置对应签名证书后会自动发布签名安装包。
 >
 > 桌面 / 移动端首次启动会显示服务器设置页：填写 `https://你的域名` 或局域网 `http://服务器IP:8000`（需先在服务器放行端口），应用会探测 `/healthz`（8 秒超时）后进入；地址保存在本机，可在应用设置页「客户端服务器 → 切换服务器」修改，或使用 `?setup=1` / `?url=https://...` 强制重新配置。
 
@@ -559,7 +567,7 @@ cd /opt/solune
 
 # 1. 备份（见上）
 # 2. 修改 compose.yaml 中的镜像标签，或临时指定目标版本（compose 使用了 ${SOLUNE_IMAGE:-...}）：
-export SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.3
+export SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.4
 # 3. 拉取新镜像并重建容器（保留 /data 卷与媒体挂载）
 docker compose pull
 docker compose up -d
@@ -591,7 +599,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 cd /opt/Solune
 # 1. 备份数据（见上）
 git fetch --tags
-git checkout <目标版本 tag，例如 v0.1.3>
+git checkout <目标版本 tag，例如 v0.1.4>
 uv sync --all-packages
 corepack enable
 pnpm --dir frontend install --frozen-lockfile
@@ -627,7 +635,7 @@ sudo systemctl restart solune
 | `http://服务器IP:8000/` | 用户侧（浏览、搜索、播放、片单、一起看、设置） |
 | `http://服务器IP:8000/admin/` | 管理后台（媒体库、内容、插件、市场、存储、用户、任务、系统） |
 | `http://服务器IP:8000/api/docs` | Swagger API 文档 |
-| `http://服务器IP:8000/healthz` | 健康检查（返回 `{"status":"ok","version":"0.1.3"}`） |
+| `http://服务器IP:8000/healthz` | 健康检查（返回 `{"status":"ok","version":"0.1.4"}`） |
 
 4. **插件与扩展**：管理后台「插件」中配置 TMDB / 豆瓣 / Bangumi、字幕、弹幕、AI、通知等官方插件；「存储」中添加 WebDAV / SMB / 云盘；「插件市场」需按 [`docs/部署指南.md`](docs/部署指南.md) 配置签名索引。
 5. **常用运维命令**：
@@ -666,7 +674,7 @@ docker volume rm solune_solune-data
 # 或者一步删除容器 + 数据卷：docker compose down -v
 
 # 可选：删除镜像、部署目录与反向代理配置
-docker image rm ghcr.io/thzxxart/solune:0.1.3
+docker image rm ghcr.io/thzxxart/solune:0.1.4
 sudo rm -rf /opt/solune
 ```
 
@@ -827,14 +835,14 @@ export default {
 
 ```
 Solune/
-├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 179 项 pytest 测试）
+├── backend/                    # 内核 + FastAPI 服务（包 solune，Alembic 迁移 + 181 项 pytest 测试）
 ├── packages/sdk-python/        # solune-plugin-sdk：插件稳定契约源码，构建发布包时自动打入 solune wheel
 ├── plugins/                    # 21 个官方插件源码（声明式 TOML + Python + 远程 ESM UI），构建时自动打入 solune wheel
 ├── frontend/
 │   ├── tokens/tokens.css       # 「日月拾光」设计令牌（用户侧与管理侧共用，含宣纸白浅色覆盖）
 │   ├── web/                    # 用户侧 SPA（Vue 3 + Pinia + Vue Query + Artplayer + hls.js）+ Vitest 测试
 │   └── admin/                  # 管理侧 SPA（Vue 3 + Naive UI）+ Vitest 测试
-├── e2e/                        # Playwright E2E、视觉回归基线与文档截图生成（独立 npm 工程，66 项测试）
+├── e2e/                        # Playwright E2E、视觉回归基线与文档截图生成（独立 npm 工程，67 项测试）
 ├── native/shell/               # 桌面 / 移动壳共用连接设置页与离线错误页（严格 CSP + /healthz 探测）
 ├── desktop/tauri/              # Tauri 2 桌面壳（Rust 菜单/托盘、导航边界、5 项单元测试、全平台图标）
 ├── mobile/capacitor/           # Capacitor 6 移动壳（已提交 Android / iOS 工程，动态服务器配置 + 5 项 JVM 单测）
@@ -860,7 +868,7 @@ Solune/
 | 工具链 | uv workspace、pnpm workspace、ruff、vue-tsc、pytest + pytest-cov（thread + greenlet）、Vitest + @vue/test-utils + jsdom、Playwright（E2E + 视觉基线）、GitHub Actions、Docker 多阶段构建 |
 | 部署 | Docker 多阶段构建、docker compose、Caddy / Nginx 示例、子路径 `SOLUNE_BASE_PATH`、Tauri 2 桌面壳 / Capacitor 6 移动壳 |
 
-**代码规模速览**（v0.1.3 · 官方内置插件优化与缺陷修复）：后端、插件 SDK 与 21 个官方插件合计约 2.0 万行 Python；用户侧约 1.9 万行、管理侧约 0.6 万行 Vue/TS；原生壳含 Tauri 2 + Rust 托盘/菜单与 Capacitor 6 Android/iOS 工程；测试侧包含 179 项后端 pytest（17 个测试文件）、541 项前端 Vitest（Web 389 + Admin 152，64 个测试文件）、66 项 Playwright E2E / 视觉 / 质量 / 验收 / 原生壳测试（42 张视觉基线截图 + 43 张文档截图）、5 项 Rust 单测、5 项 Android JVM 单测，以及 455–456 项真实服务器全量系统检查（106/106 OpenAPI 操作、RBAC、并发负载、备份恢复、Granian 运行时）。
+**代码规模速览**（v0.1.4 · 管理侧与用户侧体验增强与缺陷修复）：后端、插件 SDK 与 21 个官方插件合计约 2.0 万行 Python；用户侧约 1.9 万行、管理侧约 0.6 万行 Vue/TS；原生壳含 Tauri 2 + Rust 托盘/菜单与 Capacitor 6 Android/iOS 工程；测试侧包含 181 项后端 pytest（18 个测试文件）、578 项前端 Vitest（Web 407 + Admin 171，65 个测试文件）、67 项 Playwright E2E / 视觉 / 质量 / 验收 / 原生壳测试（42 张视觉基线截图 + 43 张文档截图）、5 项 Rust 单测、5 项 Android JVM 单测，以及 454 项真实服务器全量系统检查（106/106 OpenAPI 操作、RBAC、并发负载、备份恢复、Granian 运行时）。
 
 ---
 
@@ -870,24 +878,24 @@ Solune/
 
 | 层级 | 工具与位置 | 规模 | 覆盖率 / 视觉基线 |
 |---|---|---|---|
-| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 179 项 / 17 个测试文件 | **87.35%（87.4%）**（语句 + 分支，`--cov-fail-under=85`） |
-| 用户侧 Web | Vitest + @vue/test-utils + jsdom · `frontend/web/tests/` | 389 项 / 46 个文件 | 语句 97.85% · 分支 90.28% · 函数 98.26%（阈值 85%） |
-| 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 152 项 / 18 个文件 | 语句 99.21% · 分支 92.63% · 函数 91.16%（阈值 85%） |
-| E2E 与视觉回归 | Playwright · `e2e/` | 66 项（用户侧 9、管理侧 7、移动端 2、一起看 1、视觉 25、全页面质量巡检 6、子路径真实部署 1、全链路验收 6、原生壳 9） | **42 张** `toHaveScreenshot` 基线（桌面 + 平板 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页） |
-| 原生桌面壳 | Tauri 2 · `desktop/tauri/` | 5 项 Rust 单测 | `cargo fmt` / `clippy -D warnings` / `cargo test` 通过，release 二进制 12 MB，Linux `.deb` 3.31 MiB / `.rpm` 3.32 MiB 打包成功；发布工作流覆盖 Linux / Windows / macOS |
-| 原生移动壳 | Capacitor 6 · `mobile/capacitor/` | 5 项 Android JVM 单测 | `testDebugUnitTest` 通过；签名 release APK 3.58 MiB / AAB 3.37 MiB（`versionName 0.1.3`，`versionCode 4`，minSdk 22 / targetSdk 34），CI 增加 iOS 模拟器编译 |
+| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 181 项 / 18 个测试文件 | **87.35%（87.4%）**（语句 + 分支，`--cov-fail-under=85`） |
+| 用户侧 Web | Vitest + @vue/test-utils + jsdom · `frontend/web/tests/` | 407 项 / 46 个文件 | 语句 98.15% · 分支 90.26% · 函数 98.46%（阈值 85%） |
+| 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 171 项 / 19 个文件 | 语句 99.35% · 分支 93.09% · 函数 91.63%（阈值 85%） |
+| E2E 与视觉回归 | Playwright · `e2e/` | 67 项（用户侧 9、管理侧 8、移动端 2、一起看 1、视觉 25、全页面质量巡检 6、子路径真实部署 1、全链路验收 6、原生壳 9） | **42 张** `toHaveScreenshot` 基线（桌面 + 平板 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页） |
+| 原生桌面壳 | Tauri 2 · `desktop/tauri/` | 5 项 Rust 单测 | `cargo fmt` / `clippy -D warnings` / `cargo test` 通过，release 二进制 12 MB，Linux `.deb` / `.rpm` 打包成功；发布工作流覆盖 Linux / Windows / macOS |
+| 原生移动壳 | Capacitor 6 · `mobile/capacitor/` | 5 项 Android JVM 单测 | `testDebugUnitTest` 通过；签名 release APK / AAB 构建结果见 Release 记录（`versionName 0.1.4`，`versionCode 5`，minSdk 22 / targetSdk 34），CI 增加 iOS 模拟器编译 |
 | Python 分发包 | `uv build --package solune` + `scripts/verify_python_dist.py` / `smoke_python_dist.py` | 1 个 sdist + 1 个 wheel（内置 SDK、21 个官方插件与双前端） | **单包 2 个分发文件**元数据/内置资源/入口点校验通过，`twine check` 通过；干净虚拟环境安装后真实启动、双前端与 21 个插件发现冒烟通过 |
-| 真实服务器全量系统测试 | `scripts/system_test.py` | 455–456 项检查 / 106 个 OpenAPI 操作 | **106/106** 操作覆盖、36 个管理操作 RBAC 回放 122 次、20 并发 140 请求、真实 WebSocket / 插件链路、备份恢复与 Granian 运行时验证 | 后端 CI Job 执行 |
+| 真实服务器全量系统测试 | `scripts/system_test.py` | 454 项检查 / 106 个 OpenAPI 操作 | **106/106** 操作覆盖、36 个管理操作 RBAC 回放 122 次、20 并发 140 请求、真实 WebSocket / 插件链路、备份恢复与 Granian 运行时验证 | 后端 CI Job 执行 |
 | CI | GitHub Actions · `.github/workflows/ci.yml` | 8 个 Job | 后端 lint/format/覆盖率/系统测试、前端 typecheck/单测覆盖率/构建、Python 分发包构建与 wheel 冒烟、Playwright E2E + 视觉基线、Tauri fmt/clippy/test/Linux `.deb`、Android 单测 + debug APK、iOS 模拟器编译、Docker 构建与非 root 容器冒烟 |
 | Release | GitHub Actions · `.github/workflows/release.yml` | 11 个 Job | tag 触发：复用 CI 门禁、PyPI Trusted Publishing/Token、多架构 GHCR、Linux / Windows / macOS 桌面安装包、Android 签名 APK/AAB、iOS 签名 IPA、GitHub Release + `SHA256SUMS.txt`；支持手动 dry-run |
 
-- 后端测试真实运行 ffmpeg / ffprobe 合成媒体（非 mock），并包含独立回归测试 `test_acceptance_fixes.py`、`test_v012_improvements.py` 与 v0.1.3 的 `test_v013_plugin_improvements.py`：覆盖认证与权限、扫描 / 移动追踪 / 刮削（TMDB / 豆瓣 / Bangumi / NFO 假 HTTP）、待确认队列、播放决策与 HLS、字幕转换与内封提取、ASS 原始字幕、搜索（FTS5 / PostgreSQL 方言 / 拼音 / 繁简）、片单（含分享 / 协作 / 导入导出）、一起看 WebSocket、跳过标记 / 社区建议 / 自动探测算法、硬件编码探测（VA-API 参数与回退）、转码并发槽位与负载统计、海报四模板、远程存储插件（WebDAV / SMB / 云盘假客户端与完整远程扫描/播放链路）、插件运行时权限网关（含配置 URL 白名单）、SPA 托管与 `base_path` 子路径、CLI（含 Granian 运行时分派）、弹幕聚合、在线字幕搜索与翻译、AI 自然语言搜索与分块翻译、插件市场（签名 / 镜像 / 安装更新卸载 / 安全解压）、进程外插件 JSON-RPC 与 OS 沙箱规格、DLNA 投屏、家长分级（含媒体文件 / 海报 / 跳过标记 / 计数）。
+- 后端测试真实运行 ffmpeg / ffprobe 合成媒体（非 mock），并包含独立回归测试 `test_acceptance_fixes.py`、`test_v012_improvements.py`、v0.1.3 的 `test_v013_plugin_improvements.py` 与 v0.1.4 的 `test_v014_interface_improvements.py`：覆盖认证与权限、扫描 / 移动追踪 / 刮削（TMDB / 豆瓣 / Bangumi / NFO 假 HTTP）、待确认队列、播放决策与 HLS、字幕转换与内封提取、ASS 原始字幕、搜索（FTS5 / PostgreSQL 方言 / 拼音 / 繁简）、片单（含分享 / 协作 / 导入导出）、一起看 WebSocket、跳过标记 / 社区建议 / 自动探测算法、硬件编码探测（VA-API 参数与回退）、转码并发槽位与负载统计、海报四模板、远程存储插件（WebDAV / SMB / 云盘假客户端与完整远程扫描/播放链路）、插件运行时权限网关（含配置 URL 白名单）、SPA 托管与 `base_path` 子路径、CLI（含 Granian 运行时分派）、弹幕聚合、在线字幕搜索与翻译、AI 自然语言搜索与分块翻译、插件市场（签名 / 镜像 / 安装更新卸载 / 安全解压）、进程外插件 JSON-RPC 与 OS 沙箱规格、DLNA 投屏、家长分级（含媒体文件 / 海报 / 跳过标记 / 计数）。
 - 覆盖率配置为 `concurrency = ["thread", "greenlet"]`，以正确追踪 SQLAlchemy 异步会话跨越 greenlet 的代码行。
 - 前端测试覆盖全部 `src/**/*.ts` 与 `.vue`（lib、stores、components、views、router、main），mock `@/lib/api`、Artplayer、hls.js、Naive UI 等外部依赖。
 - E2E 使用 `e2e/scripts/start-server.mjs` 启动真实 `solune serve`（独立临时数据目录 + 已构建的两个前端），`e2e/scripts/seed.mjs` 仅通过公开 HTTP API 生成 7 个媒体库、观看进度、收藏、片单、跳过标记、第二个用户与插件配置；`prefers-reduced-motion` + 固定时钟 + 动态区域遮罩保证视觉基线稳定。
 - **全页面质量巡检**（`e2e/tests/quality.spec.ts`）：中文与 English 双语言、桌面 / 平板 768×1024 / 移动端 390×844 三档视口，遍历用户侧 15 个页面与管理侧 10 个页面，并打开搜索面板、管理侧全部主要弹窗 / 配置抽屉与移动端播放器及弹幕菜单，检查运行时 `pageerror`、页面内容、横向溢出、交互控件可访问名称、图片 `alt` 与表单控件关联标签（已借此修复设置页开关、管理端搜索框、插件启停开关、播放器移动端按钮与全部管理侧弹窗表单缺失的可访问名称，以及后台任务页 6px 溢出）。
 - **真实子路径部署 × E2E**（`e2e/tests/basepath.spec.ts`）：启动 `SOLUNE_BASE_PATH=/solune` 真实服务器，验证重定向、HTML `<base>` / 运行时配置注入、PWA manifest、Cookie Path、深链接/资产加载、管理后台全部返回用户侧链接与条目链接、登录页返回链接与 WebSocket 全链路。
-- **全链路验收 × E2E**（`e2e/tests/web-acceptance.spec.ts`）：新用户首次引导 / 重看引导与账号偏好跨设备同步（用户侧 + 管理侧语言 / 主题 / TV 模式）、家长控制分级设置与超龄内容过滤、片单编辑 / 队列播放 / 导出文件下载 / 文件导入 / 海报模板切换、曲目与照片独立详情、播放器画质档位与 TV 遥控器媒体键、投屏暂停 / 继续 / 停止控制、管理后台媒体库（含受限库用户多选）/ 存储 / 用户 / 插件配置真实创建编辑删除。
+- **全链路验收 × E2E**（`e2e/tests/web-acceptance.spec.ts`）：新用户首次引导 / 重看引导与账号偏好跨设备同步（用户侧 + 管理侧语言 / 主题 / TV 模式）、家长控制分级设置与超龄内容过滤、片单编辑 / 队列播放 / 导出文件下载 / 文件导入 / 海报模板切换、曲目与照片独立详情、播放器画质档位与 TV 遥控器媒体键、投屏暂停 / 继续 / 停止控制、管理后台媒体库（含受限库用户多选与排除目录）/ 存储 / 用户 / 插件配置真实创建编辑删除，以及管理侧登录页版本与登录前语言切换、插件中心搜索筛选。
 - **真实服务器全量系统测试**（`scripts/system_test.py`）：与 OpenAPI 自动对账实现 106/106 操作实测覆盖；完整管理操作匿名 401 / 普通用户 403 权限矩阵回放；受限媒体库、家长分级（含媒体流 / 海报 / 跳过标记 / 弹幕 / 字幕 / 一起看 / 片单与计数）、API Key、刷新令牌轮换、路径穿越；真实 WebSocket 一起看房间控制 / 聊天 / 权限；基于本地假 HTTP 服务的真实插件运行时链路（WebDAV 远程扫描与播放、Bangumi / TMDB / 豆瓣刮削与待确认、OpenAI 搜索与字幕翻译、弹弹play 弹幕、OpenSubtitles 下载、Webhook 追更通知、签名市场安装 / 更新 / 卸载 + 进程外插件）；在线备份恢复与重启；Granian 运行时实例验证。
 - **原生壳 × E2E**（`e2e/tests/native-shell.spec.ts`）：通过真实静态服务器加载 `native/shell` 设置页并连接真实 Solune 服务器（含 `/solune` 子路径部署），覆盖地址校验 / 协议与凭据拒绝 / 归一化、不可达探测失败与重试、成功保存与自动连接、`?setup=1` / `?url=`、清除已保存地址、已保存服务器不可达恢复、`SoluneNative` 原生桥接（不跳转 WebView）、离线错误页重试 / 切换服务器与窄屏无溢出可访问性；共 9 项。
 - **原生桌面 / 移动壳构建**：Tauri 2 桌面壳通过 `cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings`、5 项 Rust 单元测试（本地设置页 URL / origin 锁定 / 外部链接分类 / 重置地址）与 `tauri build --bundles deb,rpm` Linux 打包（release 二进制与 3.31 MiB `.deb` / 3.32 MiB `.rpm`）；Capacitor 6 移动壳通过 5 项 Android JVM 单测（4 项 `ServerUrlPolicy` URL 策略 + 1 项 Capacitor 模板）、`assembleDebug` 4.4 MB debug APK 与正式 keystore 的 `assembleRelease bundleRelease` 签名 APK 3.6 MB / AAB 3.4 MB（`apksigner verify` 与 `jarsigner -verify` 通过，缺签名时 release 构建快速失败）；CI 增加 iOS 模拟器编译；发布工作流覆盖 Linux / Windows / macOS 桌面安装包与 Android / iOS 签名包。
@@ -911,11 +919,11 @@ cd desktop/tauri && npm ci && (cd src-tauri && cargo fmt -- --check && cargo cli
 cd ../../mobile/capacitor && npm ci && npx cap sync android && cd android && ./gradlew testDebugUnitTest assembleDebug assembleRelease bundleRelease --no-daemon
 
 # 发布工程：版本一致性 / Python 分发包 / wheel 冒烟 / 资产聚合
-python3 scripts/verify_release.py --tag v0.1.3
+python3 scripts/verify_release.py --tag v0.1.4
 python3 scripts/prepare_python_dist.py && uv build --package solune --out-dir dist/python
-python3 scripts/verify_python_dist.py --dist dist/python --version 0.1.3
-python3 scripts/smoke_python_dist.py --dist dist/python --version 0.1.3
-python3 scripts/assemble_release_assets.py --input dist --output release --version 0.1.3
+python3 scripts/verify_python_dist.py --dist dist/python --version 0.1.4
+python3 scripts/smoke_python_dist.py --dist dist/python --version 0.1.4
+python3 scripts/assemble_release_assets.py --input dist --output release --version 0.1.4
 python3 scripts/prepare_python_dist.py --clean
 
 # E2E + 视觉回归（需先构建前端；首次会自动生成 demo-media 并初始化数据）
@@ -975,8 +983,9 @@ cd e2e && npm run test:update
 - [x] M4 · TMDB / 豆瓣更多字段：演职员头像、Logo、季海报、keywords / networks / companies / languages、tagline / homepage / 预算票房、年龄分级映射、IMDb / 语言 / 集数 / 季数 / 投票数
 - [x] M4 · 子路径部署：`SOLUNE_BASE_PATH` 贯通后端中间件、Cookie、HTML `<base>` 注入、manifest、Service Worker、Vite 相对资源、前端 Router / API / 分享 / 隐藏链接
 - [x] M4 · 进程外插件 OS 沙箱：bubblewrap 命名空间 / 只读挂载 / 网络权限隔离 + POSIX rlimits / `no_new_privs` 回退与可配置资源限额
-- [x] 工程化：Dockerfile/compose、反向代理示例、CI 8 个 Job（后端 lint/format/覆盖率/全量系统测试 + 前端 typecheck/单测覆盖率/构建 + Python 分发包构建与 wheel 冒烟 + Playwright E2E/视觉基线 + Tauri 桌面 fmt/clippy/test/build + Android 单测/debug APK + iOS 模拟器编译 + Docker 构建/非 root 容器冒烟）、tag 驱动的 Release 工作流（PyPI / GHCR / Linux·Windows·macOS 桌面安装包 / Android·iOS 签名包 / GitHub Release + 校验和）、179 项后端测试、541 项前端 Vitest、66 项 Playwright 测试与 42 张视觉基线、5 项 Rust 单测、5 项 Android JVM 单测、455–456 项真实服务器系统检查、品牌资产、演示媒体生成器
+- [x] 工程化：Dockerfile/compose、反向代理示例、CI 8 个 Job（后端 lint/format/覆盖率/全量系统测试 + 前端 typecheck/单测覆盖率/构建 + Python 分发包构建与 wheel 冒烟 + Playwright E2E/视觉基线 + Tauri 桌面 fmt/clippy/test/build + Android 单测/debug APK + iOS 模拟器编译 + Docker 构建/非 root 容器冒烟）、tag 驱动的 Release 工作流（PyPI / GHCR / Linux·Windows·macOS 桌面安装包 / Android·iOS 签名包 / GitHub Release + 校验和）、181 项后端测试、578 项前端 Vitest、67 项 Playwright 测试与 42 张视觉基线、5 项 Rust 单测、5 项 Android JVM 单测、454 项真实服务器系统检查、品牌资产、演示媒体生成器
 - [x] v0.1.2 · 内核与官方插件加固：媒体库路径移除按库隔离、存储后端实例缓存与生命周期关闭、`path_for` 防穿越、远程缓存原子写入；云盘分页 / 令牌自动刷新 / 轻量存在性检查；外部 ID 归一化迁移与电影 / 剧集字幕上下文；PostgreSQL JSON 搜索兜底；插件失败清理 / 市场更新保留配置 / 生效配置合并 / 进程 RPC 协议容错；有界弹幕缓存、片头探测 6 集上限与季条目支持、字幕大小限制与原子缓存、刷新令牌清理、一起看广播超时、全局 WS 管理员事件过滤
+- [x] v0.1.4 · 管理侧与用户侧体验增强与缺陷修复：管理后台轮询失败保留旧数据/加载失败重试、待确认错误态与 `no_provider` 提示、系统日志独立重试、任务中心活跃/空闲动态轮询与操作防抖、用户搜索/筛选/自身角色保护/用户名校验、媒体库排除目录编辑与清空、停用存储禁用标记、插件搜索筛选与安全主页校验、市场卸载确认与刷新保留、总览最近入库检索与键盘操作、会话失效统一跳转；用户侧搜索过期分页丢弃、短视频错误遮罩与收藏防抖、设置主题回滚与 API 密钥删除确认、详情追更/片单容错与 Escape 关闭、片单导入校验、分页空页停止、音乐播放器暂停旧音频与错误提示；播放器切换清理旧跳过标记、在线字幕搜索/下载/翻译与探测过期响应丢弃、AI 字幕防重复翻译、在线字幕复用、片单队列首项修复、一起看晚到条目跳转/断线禁用聊天/离场清理 `?party=`、离场先上报进度；登录页版本与语言切换、运行时注入版本号、英文词条与可访问性补齐
 - [x] v0.1.3 · 官方内置插件优化与缺陷修复：115 下载改用 `pickcode` 查询并兼容 JSON/直链流、云盘根路径鉴权校验与分页/错误码校验；WebDAV 同源与路径穿越校验；远程缓存目录排除修复与 manifest 提前落盘；`Storage.enabled` 真正生效、远程枚举失败不误标缺失、刷新文件保留字幕轨道；NFO 坏候选回退/分集 NFO/大小与实体限制；TMDB 超 12 季分集与缓存键、豆瓣类型过滤与解析、Bangumi 分集分页与缓存；OpenSubtitles 外部 ID/多文件/语言归一化与伪射手字段修复，两插件保留原始字幕编码；AI 分块翻译与解析缓存；弹弹play 集数提示与弹幕清洗；通知插件通配符具名投递/错误码校验；解析规则与媒体扩展名补全；插件配置抽屉、插件市场、UI 插件宿主竞态/主题/错误边界/样式清理与 HTTP 安全加固
 - [x] M4+ · 交互式新手引导：首次登录 4 步导览、可跳过 / 重看、完成状态同步到账号
 - [x] M4+ · TV 标准遥控器键值映射：返回 / 确认 / 媒体播放暂停 / 上一首 / 下一首，播放器与音乐播放器响应媒体键
@@ -991,7 +1000,7 @@ cd e2e && npm run test:update
 - [ ] **实体遥控器硬件验证**：标准键盘 / HID 遥控器键值映射已实现并通过单测、E2E 与 `lib/tv` 测试，但尚未在实体电视 / 红外 / 蓝牙遥控器硬件上实测；品牌专有配对由操作系统或电视盒子完成
 - [ ] **真实环境复测**：PostgreSQL 端到端、VAAPI / QSV / NVENC 硬件编码实测、bubblewrap 在目标 Linux 主机的命名空间边界在当前开发环境缺少真实服务或硬件，已通过方言/参数/命令构造单测、CI runner bwrap 路径与自动回退覆盖，部署前建议在目标环境复测
 - [ ] 官方云盘 / SMB / TMDB / 豆瓣 / 在线字幕 / AI 等依赖第三方接口与部署者凭据的真实互联网服务：已通过本地假 HTTP 服务的真实插件运行时链路 + 协议级单测覆盖，部署前请用自有凭据复测；DLNA 投屏仅通过协议解析 / SOAP 构造单测与播放器面板 E2E 覆盖，未连接真实局域网设备
-- [ ] **原生安装包与真机验证**：发布工作流已配置 PyPI / GHCR / Linux `.deb/.rpm/.AppImage` / Windows NSIS+MSI / macOS Universal DMG / Android 签名 APK+AAB 与 `SHA256SUMS.txt`；Android 正式签名需要仓库配置 `ANDROID_KEYSTORE_*` Secrets（配置方法见 `docs/发布指南.md`）；当前没有 Apple 账号与 Windows 代码签名证书，因此 v0.1.3 不产出 iOS 签名 IPA（仅保留 iOS 模拟器编译），Windows / macOS 桌面安装包为未签名构建；配置对应签名凭据后发布流程会自动启用签名 IPA 与桌面签名。Android / iOS 真机上的局域网连接、系统返回键、锁屏媒体键、后台音频与托盘行为仍需在实体设备上复测
+- [ ] **原生安装包与真机验证**：发布工作流已配置 PyPI / GHCR / Linux `.deb/.rpm/.AppImage` / Windows NSIS+MSI / macOS Universal DMG / Android 签名 APK+AAB 与 `SHA256SUMS.txt`；Android 正式签名需要仓库配置 `ANDROID_KEYSTORE_*` Secrets（配置方法见 `docs/发布指南.md`）；当前没有 Apple 账号与 Windows 代码签名证书，因此 v0.1.4 不产出 iOS 签名 IPA（仅保留 iOS 模拟器编译），Windows / macOS 桌面安装包为未签名构建；配置对应签名凭据后发布流程会自动启用签名 IPA 与桌面签名。Android / iOS 真机上的局域网连接、系统返回键、锁屏媒体键、后台音频与托盘行为仍需在实体设备上复测
 
 > 路线图会根据反馈调整；欢迎在 Issues / Discussions 里投票与提需求。
 

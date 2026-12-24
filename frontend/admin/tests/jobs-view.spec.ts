@@ -147,13 +147,13 @@ describe('JobsView.vue', () => {
     await flushPromises()
     expect(message.error).toHaveBeenCalledWith('加载任务失败')
     expect(message.error).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.n-data-table').exists()).toBe(false)
 
     mockApi.mockRejectedValueOnce(new Error('后台刷新失败'))
-    await vi.advanceTimersByTimeAsync(2000)
+    await vi.advanceTimersByTimeAsync(10000)
     await flushPromises()
     expect(message.error).toHaveBeenCalledTimes(1)
-
-    expect(wrapper.find('.n-data-table').attributes('data-loading')).toBeUndefined()
+    expect(wrapper.find('.n-data-table').exists()).toBe(false)
   })
 
   it('polls every two seconds silently and refreshes manually', async () => {
@@ -169,6 +169,35 @@ describe('JobsView.vue', () => {
     await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
     await flushPromises()
     expect(mockApi).toHaveBeenCalledTimes(3)
+  })
+
+  it('slows polling while idle jobs are shown', async () => {
+    const finished = jobs.filter((job) => !['pending', 'running'].includes(job.status))
+    mockApi.mockResolvedValue({ items: finished, total: 4 })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(4)
+    await vi.advanceTimersByTimeAsync(9000)
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows an error panel for initial failures and retries', async () => {
+    let rejectFirst!: (e: any) => void
+    mockApi
+      .mockImplementationOnce(() => new Promise((_, reject) => (rejectFirst = reject)))
+      .mockResolvedValue({ items: jobs, total: 6 })
+    const wrapper = mountView()
+    await flushPromises()
+    rejectFirst(new Error('初始失败'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('初始失败')
+    await buttonWithText(wrapper.find('.panel'), '重试').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(6)
   })
 
   it('cancels active jobs with success and error handling', async () => {

@@ -233,6 +233,19 @@ describe('lib/api', () => {
       })
     })
 
+    it('clears the session and notifies the shell when refresh fails', async () => {
+      tokenStore.set('old')
+      const listener = vi.fn()
+      window.addEventListener('solune:admin-unauthorized', listener)
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(401, {}, false))
+        .mockResolvedValueOnce({ ok: false, status: 401 } as any)
+      await expect(api('/admin/overview')).rejects.toMatchObject({ status: 401 })
+      expect(tokenStore.get()).toBe('')
+      expect(listener).toHaveBeenCalledTimes(1)
+      window.removeEventListener('solune:admin-unauthorized', listener)
+    })
+
     it('retries once after a successful refresh on 401', async () => {
       tokenStore.set('old')
       fetchMock

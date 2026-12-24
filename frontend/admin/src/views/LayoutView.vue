@@ -60,13 +60,20 @@ async function refreshBadges() {
 
 let badgeTimer: number | undefined
 
+function handleUnauthorized() {
+  auth.clearSession()
+  void router.replace('/login')
+}
+
 onMounted(() => {
   void refreshBadges()
+  window.addEventListener('solune:admin-unauthorized', handleUnauthorized)
   badgeTimer = window.setInterval(refreshBadges, 15000)
 })
 onBeforeUnmount(() => {
   if (badgeTimer) window.clearInterval(badgeTimer)
   badgeTimer = undefined
+  window.removeEventListener('solune:admin-unauthorized', handleUnauthorized)
 })
 watch(
   () => route.name,

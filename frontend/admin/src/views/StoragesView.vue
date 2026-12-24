@@ -147,6 +147,7 @@ function resetConfig(pluginId: string) {
   form.config = {}
   for (const field of FIELD_DEFS.value[pluginId] || []) {
     if (field.default !== undefined) form.config[field.key] = field.default
+    else if (field.type === 'boolean') form.config[field.key] = false
   }
   form.rawConfig = '{}'
 }
@@ -193,7 +194,7 @@ function buildConfig(): Record<string, any> | null {
   for (const field of fieldDefs.value) {
     const value = form.config[field.key]
     if (field.type === 'boolean') {
-      out[field.key] = value !== false
+      out[field.key] = value === undefined ? field.default !== false : Boolean(value)
       continue
     }
     if (field.type === 'number') {

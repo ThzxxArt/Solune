@@ -90,6 +90,45 @@ describe('SearchView', () => {
     expect(wrapper.find('.search-more').exists()).toBe(false)
   })
 
+  it('ignores a stale load-more response after the query changes', async () => {
+    let resolveMore!: (v: any) => void
+    let searchCalls = 0
+    const { wrapper, router } = await mountView('/search?q=first', async (path, options) => {
+      if (path === '/search') {
+        searchCalls += 1
+        if (options?.query?.offset === undefined && searchCalls === 1) {
+          return { items: [mixedItems[0]], total: 3 }
+        }
+        if (options?.query?.offset !== undefined) {
+          return new Promise((r) => (resolveMore = r))
+        }
+        return { items: [mixedItems[1]], total: 1 }
+      }
+      return {}
+    })
+    await wrapper.find('.search-more button').trigger('click')
+    expect(wrapper.find('.search-more button').text()).toContain('加载中')
+    await router.push({ path: '/search', query: { q: 'second' } })
+    await flushPromises()
+    expect(wrapper.find('.search-grid .pcard').text()).toContain('电影二')
+    resolveMore({ items: [mixedItems[2]], total: 3 })
+    await flushPromises()
+    expect(wrapper.find('.search-grid .pcard').text()).not.toContain('歌曲一')
+    expect(wrapper.findAll('.search-grid .pcard')).toHaveLength(1)
+  })
+
+  it('resets the selected kind filter when AI mode changes the result set', async () => {
+    mockedApi.mockResolvedValueOnce({ items: mixedItems })
+    const { wrapper } = await mountView('/search?q=mix')
+    await wrapper.findAll('.search-filters .chip')[2].trigger('click')
+    expect(wrapper.findAll('.pcard')).toHaveLength(1)
+    mockedApi.mockResolvedValueOnce({ items: [mixedItems[0]], total: 1, interpretation: { provider: 'local', explanation: 'ok', keywords: [] } })
+    await wrapper.find('.ai-chip').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.pcard')).toHaveLength(1)
+    expect(wrapper.find('.ai-chip').classes()).toContain('is-active')
+  })
+
   it('shows skeleton while loading and renders results with filters and aspect variants', async () => {
     let resolveSearch!: (v: any) => void
     mockedApi.mockImplementationOnce(() => new Promise((r) => (resolveSearch = r)))

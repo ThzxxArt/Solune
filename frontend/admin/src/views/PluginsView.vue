@@ -9,6 +9,7 @@ import {
   NFormItem,
   NInput,
   NInputNumber,
+  NSelect,
   NSwitch,
   NTag,
   type DataTableColumns,
@@ -23,6 +24,26 @@ const extensions = ref<any[]>([])
 const kernelApi = ref('')
 const loading = ref(true)
 const toggling = ref('')
+const search = ref('')
+const statusFilter = ref('all')
+
+const filteredPlugins = computed(() => {
+  const needle = search.value.trim().toLowerCase()
+  return items.value.filter((plugin) => {
+    if (statusFilter.value !== 'all' && plugin.status !== statusFilter.value) return false
+    if (!needle) return true
+    return [plugin.name, plugin.id, plugin.description]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(needle))
+  })
+})
+
+const statusOptions = computed(() => [
+  { label: t('全部状态'), value: 'all' },
+  { label: t('运行中'), value: 'running' },
+  { label: t('已停用'), value: 'disabled' },
+  { label: t('异常'), value: 'error' },
+])
 
 const drawerOpen = ref(false)
 const configPlugin = ref<any>(null)
@@ -30,6 +51,10 @@ const configForm = reactive<Record<string, any>>({})
 const configRaw = ref('{}')
 const useRaw = ref(false)
 const savingConfig = ref(false)
+const configHomepage = computed(() => {
+  const value = configPlugin.value?.homepage
+  return typeof value === 'string' && /^https?:\/\//i.test(value) ? value : ''
+})
 
 const POINT_LABELS = computed<Record<string, string>>(() => ({
   'media.kind': t('媒体类型'),
@@ -239,8 +264,29 @@ const extColumns = computed<DataTableColumns<any>>(() => [
       </div>
     </div>
 
+    <div class="filters panel">
+      <n-input
+        v-model:value="search"
+        :placeholder="t('搜索插件名称、ID 或描述…')"
+        :input-props="{ 'aria-label': t('搜索插件名称、ID 或描述…') }"
+        clearable
+        style="max-width: 300px"
+      />
+      <n-select
+        v-model:value="statusFilter"
+        :options="statusOptions"
+        style="width: 150px"
+        :input-props="{ 'aria-label': t('状态') }"
+      />
+      <span class="muted" style="margin-left: auto; font-size: 12.5px">{{ t('显示 {shown} / {total} 个插件', { shown: filteredPlugins.length, total: items.length }) }}</span>
+    </div>
+
+    <div v-if="!filteredPlugins.length && items.length" class="panel" style="text-align: center; padding: 34px">
+      <p class="muted">{{ t('没有匹配的插件') }}</p>
+    </div>
+
     <div class="plugin-grid">
-      <article v-for="plugin in items" :key="plugin.id" class="plugin-card" :class="{ error: plugin.status === 'error', disabled: !plugin.enabled }">
+      <article v-for="plugin in filteredPlugins" :key="plugin.id" class="plugin-card" :class="{ error: plugin.status === 'error', disabled: !plugin.enabled }">
         <header class="plugin-card__head">
           <span class="plugin-card__icon">{{ plugin.icon || '🧩' }}</span>
           <div class="plugin-card__title">
@@ -333,8 +379,8 @@ const extColumns = computed<DataTableColumns<any>>(() => [
               class="mono"
             />
           </template>
-          <div v-if="configPlugin.homepage" style="margin-top: 16px; font-size: 12.5px">
-            <span class="muted">{{ t('主页：') }}</span><a :href="configPlugin.homepage" target="_blank" rel="noreferrer" style="color: var(--sol-gold-soft)">{{ configPlugin.homepage }}</a>
+          <div v-if="configHomepage" style="margin-top: 16px; font-size: 12.5px">
+            <span class="muted">{{ t('主页：') }}</span><a :href="configHomepage" target="_blank" rel="noreferrer" style="color: var(--sol-gold-soft)">{{ configHomepage }}</a>
           </div>
         </template>
         <template #footer>
@@ -349,6 +395,13 @@ const extColumns = computed<DataTableColumns<any>>(() => [
 </template>
 
 <style scoped>
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+}
 .plugin-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));

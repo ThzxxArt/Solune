@@ -294,6 +294,18 @@ describe('CollectionsView', () => {
     await flushPromises()
     expect(toastSpy).toHaveBeenCalledWith('无法解析片单文件，请选择由拾光导出的 JSON', 'error')
 
+    // Non-object JSON payloads and invalid field types are rejected before calling the API.
+    for (const invalid of ['[]', 'null', '{"items":"oops"}', '{"name":123}']) {
+      Object.defineProperty(inputEl, 'files', {
+        configurable: true,
+        value: [{ name: 'shape.json', text: vi.fn(async () => invalid) }],
+      })
+      await input.trigger('change')
+      await flushPromises()
+    }
+    expect(toastSpy.mock.calls.filter(([message]) => message === '无法解析片单文件，请选择由拾光导出的 JSON')).toHaveLength(6)
+    expect(mockedApi).not.toHaveBeenCalledWith('/me/collections/import', expect.anything())
+
     // Valid JSON but import endpoint failure
     Object.defineProperty(inputEl, 'files', {
       configurable: true,

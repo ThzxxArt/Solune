@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { NButton, NTag } from 'naive-ui'
+import { NButton, NPopconfirm, NTag } from 'naive-ui'
 import { Download, PackageCheck, RefreshCw, ShieldAlert, ShieldCheck, Store, Trash2, UploadCloud } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
 import { t } from '@/lib/i18n'
@@ -12,6 +12,7 @@ const sources = ref<string[]>([])
 const loading = ref(true)
 const busy = ref('')
 const error = ref('')
+const refreshError = ref('')
 const loaded = ref(false)
 
 const installedCount = computed(() => plugins.value.filter((plugin) => plugin.installed).length)
@@ -25,10 +26,15 @@ async function load(refresh = false) {
     marketName.value = res.name || ''
     sources.value = res.sources || []
     plugins.value = res.plugins || []
+    refreshError.value = ''
     loaded.value = true
   } catch (e) {
-    error.value = errorText(e)
-    loaded.value = true
+    const text = errorText(e)
+    if (plugins.value.length) refreshError.value = text
+    else {
+      error.value = text
+      loaded.value = true
+    }
   } finally {
     loading.value = false
   }
@@ -107,6 +113,11 @@ async function uninstall(plugin: any) {
         <code v-for="source in sources" :key="source">{{ source }}</code>
       </div>
     </section>
+
+    <div v-if="refreshError" class="refresh-warning" role="status">
+      <span>{{ t('刷新失败：{error}', { error: refreshError }) }}</span>
+      <button class="link-btn" type="button" @click="load(true)">{{ t('重试') }}</button>
+    </div>
 
     <section v-if="loading && !plugins.length" class="panel market-state">
       <span class="spinner"></span>
@@ -191,16 +202,21 @@ async function uninstall(plugin: any) {
               >
                 <template #icon><PackageCheck :size="14" /></template>{{ t('已是最新') }}
               </n-button>
-              <n-button
-                size="small"
-                quaternary
-                type="error"
-                :loading="busy === `uninstall:${plugin.id}`"
-                :disabled="plugin.installedSource !== 'data-dir'"
-                @click="uninstall(plugin)"
-              >
-                <template #icon><Trash2 :size="14" /></template>{{ t('卸载') }}
-              </n-button>
+              <n-popconfirm @positive-click="uninstall(plugin)">
+                <template #trigger>
+                  <n-button
+                    size="small"
+                    quaternary
+                    type="error"
+                    :loading="busy === `uninstall:${plugin.id}`"
+                    :disabled="plugin.installedSource !== 'data-dir'"
+                    :title="plugin.installedSource !== 'data-dir' ? t('内置插件随 Solune 版本更新') : undefined"
+                  >
+                    <template #icon><Trash2 :size="14" /></template>{{ t('卸载') }}
+                  </n-button>
+                </template>
+                {{ t('确定卸载「{name}」吗？卸载后可按需重新安装。', { name: plugin.name || plugin.id }) }}
+              </n-popconfirm>
             </template>
           </div>
         </footer>
@@ -210,6 +226,19 @@ async function uninstall(plugin: any) {
 </template>
 
 <style scoped>
+.refresh-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 13px;
+  font-size: 12.5px;
+  color: #ffd98f;
+  background: rgba(246, 182, 75, 0.08);
+  border: 1px solid rgba(246, 182, 75, 0.24);
+}
 .market-meta {
   padding: 16px 18px;
   margin-bottom: 16px;

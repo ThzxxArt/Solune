@@ -4,8 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowRight, Clapperboard, Eye, EyeOff, Globe2, Loader2, Puzzle, Sparkles, Zap } from 'lucide-vue-next'
 import AuroraBg from '@/components/AuroraBg.vue'
 import { api, errorMessage } from '@/lib/api'
-import { t } from '@/lib/i18n'
-import { withBase } from '@/lib/runtime'
+import { locale, setLocale, t } from '@/lib/i18n'
+import { APP_VERSION, withBase } from '@/lib/runtime'
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
 import { useUiStore } from '@/stores/ui'
@@ -18,7 +18,7 @@ const router = useRouter()
 
 const checking = ref(true)
 const setupRequired = ref(false)
-const version = ref('0.1.3')
+const version = ref(APP_VERSION)
 const siteName = ref('拾光')
 const submitting = ref(false)
 const error = ref('')
@@ -53,7 +53,7 @@ onMounted(async () => {
   try {
     const status = await api('/auth/status', { auth: false })
     setupRequired.value = !!status.setupRequired
-    version.value = status.version || '0.1.3'
+    version.value = status.version || APP_VERSION
     siteName.value = status.siteName || '拾光'
   } catch (e) {
     error.value = errorMessage(e)
@@ -61,6 +61,10 @@ onMounted(async () => {
     checking.value = false
   }
 })
+
+function switchLanguage() {
+  setLocale(locale.value === 'en' ? 'zh-CN' : 'en')
+}
 
 const heading = computed(() => (setupRequired.value ? t('欢迎回家，先创建一个管理员') : t('欢迎回来')))
 
@@ -108,6 +112,9 @@ async function submit() {
     <AuroraBg />
     <div class="login__glow login__glow--gold"></div>
     <div class="login__glow login__glow--blue"></div>
+    <button class="login__lang" type="button" :aria-label="t('切换语言')" @click="switchLanguage">
+      {{ locale === 'en' ? '中文' : 'EN' }}
+    </button>
 
     <div class="login__wrap">
       <section class="showcase">
@@ -244,6 +251,27 @@ async function submit() {
   right: -180px;
   bottom: -200px;
   background: rgba(91, 140, 255, 0.24);
+}
+.login__lang {
+  position: absolute;
+  top: max(16px, env(safe-area-inset-top));
+  right: 18px;
+  z-index: 4;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--sol-border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--sol-text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    color 0.2s,
+    border-color 0.2s;
+}
+.login__lang:hover {
+  color: var(--sol-gold-soft);
+  border-color: rgba(246, 182, 75, 0.4);
 }
 .login__wrap {
   display: grid;

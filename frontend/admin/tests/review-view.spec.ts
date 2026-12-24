@@ -169,10 +169,37 @@ describe('ReviewView.vue', () => {
     const wrapper = mountView()
     await flushPromises()
     expect(message.error).toHaveBeenCalledWith('队列加载失败')
+    expect(wrapper.text()).toContain('队列加载失败')
+    expect(wrapper.find('.empty-review').exists()).toBe(false)
     await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
     await flushPromises()
     expect(wrapper.find('.empty-review').exists()).toBe(true)
     expect(mockApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries from the error panel and shows a loading state before entries arrive', async () => {
+    let resolveRetry!: (v: any) => void
+    mockApi.mockRejectedValueOnce(new Error('暂时不可用')).mockImplementationOnce(() => new Promise((r) => (resolveRetry = r)))
+    const wrapper = mountView()
+    await flushPromises()
+    await buttonWithText(wrapper.find('.panel'), '重试').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('正在加载…')
+    resolveRetry({ items: entries, total: 2 })
+    await flushPromises()
+    expect(wrapper.findAll('.review-card')).toHaveLength(2)
+  })
+
+  it('keeps existing entries when a later refresh fails', async () => {
+    mockApi
+      .mockResolvedValueOnce({ items: entries, total: 2 })
+      .mockRejectedValueOnce(new Error('刷新失败'))
+    const wrapper = mountView()
+    await flushPromises()
+    await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
+    await flushPromises()
+    expect(message.error).toHaveBeenCalledWith('刷新失败')
+    expect(wrapper.findAll('.review-card')).toHaveLength(2)
   })
 
   it('applies candidates, shows busy state and handles outcomes and errors', async () => {
@@ -245,7 +272,7 @@ describe('ReviewView.vue', () => {
   })
 
   it('re-enriches entries with all outcome messages and error handling', async () => {
-    const outcomes = ['applied', 'needs_review', 'nothing_new']
+    const outcomes = ['applied', 'needs_review', 'nothing_new', 'no_provider']
     let failEnrich = false
     mockApi.mockImplementation(async (path: string, options: any = {}) => {
       if (path === '/admin/review') return { items: entries, total: 2 }
@@ -270,6 +297,8 @@ describe('ReviewView.vue', () => {
     expect(message.success).toHaveBeenLastCalledWith('重新刮削完成，仍需你确认')
     await clickEnrich()
     expect(message.success).toHaveBeenLastCalledWith('没有找到新的候选')
+    await clickEnrich()
+    expect(message.success).toHaveBeenLastCalledWith('当前没有可用的刮削源')
 
     failEnrich = true
     await clickEnrich()

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, onErrorCaptured, ref, type PropType } from 'vue'
+import { t } from '@/lib/i18n'
 import { pluginUi } from '@/lib/plugins'
 
 const props = defineProps<{ name: string }>()
@@ -19,7 +20,7 @@ const SlotBoundary = defineComponent({
     })
     return () =>
       failed.value
-        ? h('div', { class: 'plugin-slot-error', role: 'status' }, '插件内容暂不可用')
+        ? h('div', { class: 'plugin-slot-error', role: 'status' }, t('插件内容暂不可用'))
         : slots.default?.()
   },
 })

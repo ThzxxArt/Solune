@@ -35,13 +35,15 @@ const LOCK_OPTIONS = computed(() => [
   { label: t('评分'), value: 'ratings' },
 ])
 
+const initialQuery = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('q') || '' : ''
 const items = ref<any[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(15)
-const query = ref('')
+const query = ref(initialQuery)
 const status = ref<string | null>(null)
 const loading = ref(true)
+const error = ref('')
 const busy = ref('')
 
 const editOpen = ref(false)
@@ -68,6 +70,7 @@ const statusOptions = computed(() => [
 
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     const res = await api('/admin/items', {
       query: {
@@ -80,7 +83,9 @@ async function load() {
     items.value = res.items
     total.value = res.total
   } catch (e) {
-    message.error(errorText(e))
+    const text = errorText(e)
+    if (!items.value.length) error.value = text
+    message.error(text)
   } finally {
     loading.value = false
   }
@@ -233,35 +238,42 @@ const columns = computed<DataTableColumns<any>>(() => [
       </div>
     </div>
 
-    <div class="filters panel">
-      <n-input
-        v-model:value="query"
-        :placeholder="t('按标题或原始标题搜索…')"
-        :input-props="{ 'aria-label': t('按标题或原始标题搜索…') }"
-        clearable
-        style="max-width: 320px"
-        @keyup.enter="search"
-      />
-      <n-select
-        v-model:value="status"
-        :options="statusOptions"
-        style="width: 150px"
-        :input-props="{ 'aria-label': t('状态') }"
-        @update:value="search"
-      />
-      <n-button type="primary" @click="search">{{ t('搜索') }}</n-button>
-      <n-button quaternary @click="resetFilters">{{ t('重置') }}</n-button>
-      <span class="muted" style="margin-left: auto; font-size: 12.5px">{{ t('共 {total} 个条目', { total }) }}</span>
+    <div v-if="error" class="panel" style="text-align: center">
+      <p style="margin-bottom: 10px">{{ error }}</p>
+      <n-button @click="load">{{ t('重试') }}</n-button>
     </div>
 
-    <div class="panel" style="padding: 8px 6px 12px">
-      <n-data-table :columns="columns" :data="items" :loading="loading" :bordered="false" :row-key="(row: any) => row.id" :scroll-x="900" />
-      <div class="pager">
-        <n-button size="small" secondary :disabled="page <= 1" @click="page--; load()">{{ t('上一页') }}</n-button>
-        <span class="muted">{{ t('第 {page} / {pages} 页', { page, pages: Math.max(1, Math.ceil(total / pageSize)) }) }}</span>
-        <n-button size="small" secondary :disabled="page >= Math.ceil(total / pageSize)" @click="page++; load()">{{ t('下一页') }}</n-button>
+    <template v-else>
+      <div class="filters panel">
+        <n-input
+          v-model:value="query"
+          :placeholder="t('按标题或原始标题搜索…')"
+          :input-props="{ 'aria-label': t('按标题或原始标题搜索…') }"
+          clearable
+          style="max-width: 320px"
+          @keyup.enter="search"
+        />
+        <n-select
+          v-model:value="status"
+          :options="statusOptions"
+          style="width: 150px"
+          :input-props="{ 'aria-label': t('状态') }"
+          @update:value="search"
+        />
+        <n-button type="primary" @click="search">{{ t('搜索') }}</n-button>
+        <n-button quaternary @click="resetFilters">{{ t('重置') }}</n-button>
+        <span class="muted" style="margin-left: auto; font-size: 12.5px">{{ t('共 {total} 个条目', { total }) }}</span>
       </div>
-    </div>
+
+      <div class="panel" style="padding: 8px 6px 12px">
+        <n-data-table :columns="columns" :data="items" :loading="loading" :bordered="false" :row-key="(row: any) => row.id" :scroll-x="900" />
+        <div class="pager">
+          <n-button size="small" secondary :disabled="page <= 1" @click="page--; load()">{{ t('上一页') }}</n-button>
+          <span class="muted">{{ t('第 {page} / {pages} 页', { page, pages: Math.max(1, Math.ceil(total / pageSize)) }) }}</span>
+          <n-button size="small" secondary :disabled="page >= Math.ceil(total / pageSize)" @click="page++; load()">{{ t('下一页') }}</n-button>
+        </div>
+      </div>
+    </template>
 
     <n-modal v-model:show="editOpen" preset="card" :title="t('编辑条目 · {title}', { title: editing?.title || '' })" style="width: min(600px, 94vw)" :bordered="false">
       <n-form label-placement="top">

@@ -14,7 +14,10 @@ const status = ref<string | null>(null)
 const type = ref<string | null>(null)
 const jobTypes = ref<string[]>(['scan.library'])
 const loading = ref(true)
-let timer: number | undefined
+const error = ref('')
+const actionBusy = ref('')
+let pollTimer: number | undefined
+let loadSeq = 0
 
 const statusOptions = computed(() => [
   { label: t('全部状态'), value: '' },
@@ -33,27 +36,45 @@ const typeOptions = computed(() => [
 ])
 
 async function load(silent = false) {
+  const seq = ++loadSeq
   if (!silent) loading.value = true
   try {
     const res = await api('/admin/jobs', {
       query: { status: status.value || undefined, type: type.value || undefined, page: page.value, page_size: pageSize },
     })
+    if (seq !== loadSeq) return
     items.value = res.items
     total.value = res.total
+    error.value = ''
     if (Array.isArray(res.types) && res.types.length) jobTypes.value = res.types
   } catch (e) {
-    if (!silent) message.error(errorText(e))
+    if (seq !== loadSeq) return
+    const text = errorText(e)
+    if (!silent && !items.value.length) error.value = text
+    if (!silent) message.error(text)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
+function hasActiveJobs(): boolean {
+  return items.value.some((job) => ['pending', 'running'].includes(job.status))
+}
+
+function schedulePoll() {
+  if (pollTimer) window.clearTimeout(pollTimer)
+  pollTimer = window.setTimeout(async () => {
+    await load(true)
+    schedulePoll()
+  }, hasActiveJobs() ? 2000 : 10000)
+}
+
 onMounted(() => {
-  void load()
-  timer = window.setInterval(() => void load(true), 2000)
+  void load().finally(schedulePoll)
 })
 onBeforeUnmount(() => {
-  if (timer) window.clearInterval(timer)
+  if (pollTimer) window.clearTimeout(pollTimer)
+  pollTimer = undefined
 })
 
 function fmt(value?: string | null): string {
@@ -70,21 +91,29 @@ function statusLabel(value: string): string {
 }
 
 async function cancel(job: any) {
+  if (actionBusy.value) return
+  actionBusy.value = `cancel:${job.id}`
   try {
     await api(`/admin/jobs/${job.id}/cancel`, { method: 'POST' })
     message.success(t('已请求取消任务'))
     await load(true)
   } catch (e) {
     message.error(errorText(e))
+  } finally {
+    actionBusy.value = ''
   }
 }
 async function retry(job: any) {
+  if (actionBusy.value) return
+  actionBusy.value = `retry:${job.id}`
   try {
     await api(`/admin/jobs/${job.id}/retry`, { method: 'POST' })
     message.success(t('任务已重新排队'))
     await load(true)
   } catch (e) {
     message.error(errorText(e))
+  } finally {
+    actionBusy.value = ''
   }
 }
 
@@ -138,8 +167,31 @@ const columns = computed<DataTableColumns<any>>(() => [
     key: 'actions',
     width: 110,
     render: (row) => {
-      if (['pending', 'running'].includes(row.status)) return h(NButton, { size: 'small', secondary: true, type: 'error', onClick: () => cancel(row) }, { default: () => t('取消') })
-      if (['failed', 'cancelled'].includes(row.status)) return h(NButton, { size: 'small', secondary: true, onClick: () => retry(row) }, { default: () => t('重试') })
+      if (['pending', 'running'].includes(row.status))
+        return h(
+          NButton,
+          {
+            size: 'small',
+            secondary: true,
+            type: 'error',
+            loading: actionBusy.value === `cancel:${row.id}`,
+            disabled: !!actionBusy.value && actionBusy.value !== `cancel:${row.id}`,
+            onClick: () => cancel(row),
+          },
+          { default: () => t('取消') },
+        )
+      if (['failed', 'cancelled'].includes(row.status))
+        return h(
+          NButton,
+          {
+            size: 'small',
+            secondary: true,
+            loading: actionBusy.value === `retry:${row.id}`,
+            disabled: !!actionBusy.value && actionBusy.value !== `retry:${row.id}`,
+            onClick: () => retry(row),
+          },
+          { default: () => t('重试') },
+        )
       return h('span', { style: 'color:rgba(244,245,248,.35)' }, '—')
     },
   },
@@ -151,27 +203,46 @@ const columns = computed<DataTableColumns<any>>(() => [
     <div class="page-head">
       <div>
         <h1>{{ t('任务中心') }}</h1>
-        <p>{{ t('扫描、刮削与后台作业都通过持久化队列执行：重启可恢复、失败可重试、运行中可取消。每 2 秒自动刷新。') }}</p>
+        <p>{{ t('扫描、刮削与后台作业都通过持久化队列执行：重启可恢复、失败可重试、运行中可取消。活跃任务每 2 秒自动刷新，空闲时降低刷新频率。') }}</p>
       </div>
       <div class="page-head__actions">
         <n-button secondary :loading="loading" @click="load()"><template #icon><RefreshCw :size="15" /></template>{{ t('刷新') }}</n-button>
       </div>
     </div>
 
-    <div class="filters">
-      <n-select v-model:value="status" :options="statusOptions" style="width: 160px" @update:value="page = 1; load()" />
-      <n-select v-model:value="type" :options="typeOptions" style="width: 260px" @update:value="page = 1; load()" />
-      <span class="muted" style="font-size: 12.5px; margin-left: auto">{{ t('共 {total} 个任务', { total }) }}</span>
+    <div v-if="error && !items.length" class="panel" style="text-align: center">
+      <p style="margin-bottom: 10px">{{ error }}</p>
+      <n-button @click="load()">{{ t('重试') }}</n-button>
     </div>
 
-    <div class="panel" style="padding: 8px 6px 12px">
-      <n-data-table :columns="columns" :data="items" :loading="loading" :bordered="false" :row-key="(row: any) => row.id" :scroll-x="1080" />
-      <div class="pager">
-        <n-button size="small" secondary :disabled="page <= 1" @click="page--; load()">{{ t('上一页') }}</n-button>
-        <span class="muted">{{ t('第 {page} / {pages} 页', { page, pages: Math.max(1, Math.ceil(total / pageSize)) }) }}</span>
-        <n-button size="small" secondary :disabled="page >= Math.ceil(total / pageSize)" @click="page++; load()">{{ t('下一页') }}</n-button>
+    <template v-else>
+      <div class="filters">
+        <n-select
+          v-model:value="status"
+          :options="statusOptions"
+          style="width: 160px"
+          :input-props="{ 'aria-label': t('状态') }"
+          @update:value="page = 1; load()"
+        />
+        <n-select
+          v-model:value="type"
+          :options="typeOptions"
+          style="width: 260px"
+          :input-props="{ 'aria-label': t('类型') }"
+          @update:value="page = 1; load()"
+        />
+        <span class="muted" style="font-size: 12.5px; margin-left: auto">{{ t('共 {total} 个任务', { total }) }}</span>
       </div>
-    </div>
+
+      <div class="panel" style="padding: 8px 6px 12px">
+        <n-data-table :columns="columns" :data="items" :loading="loading" :bordered="false" :row-key="(row: any) => row.id" :scroll-x="1080" />
+        <div class="pager">
+          <n-button size="small" secondary :disabled="page <= 1" @click="page--; load()">{{ t('上一页') }}</n-button>
+          <span class="muted">{{ t('第 {page} / {pages} 页', { page, pages: Math.max(1, Math.ceil(total / pageSize)) }) }}</span>
+          <n-button size="small" secondary :disabled="page >= Math.ceil(total / pageSize)" @click="page++; load()">{{ t('下一页') }}</n-button>
+        </div>
+      </div>
+    </template>
   </div>
 </template>
 

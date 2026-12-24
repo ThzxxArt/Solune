@@ -85,8 +85,15 @@ async function fetchItems(reset = true) {
       },
     })
     if (seq !== fetchSeq || libraryId.value !== id) return
-    items.value = reset ? res.items : [...items.value, ...res.items]
-    total.value = res.total
+    if (reset) {
+      items.value = res.items
+      total.value = res.total
+    } else {
+      const existing = new Set(items.value.map((item) => item.id))
+      const incoming = (res.items || []).filter((item: Item) => !existing.has(item.id))
+      items.value = [...items.value, ...incoming]
+      total.value = incoming.length ? (res.total ?? items.value.length) : items.value.length
+    }
     page.value = targetPage
     if (res.library && !library.value) library.value = res.library
   } catch (e) {

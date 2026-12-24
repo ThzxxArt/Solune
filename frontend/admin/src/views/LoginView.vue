@@ -3,8 +3,8 @@ import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { NAlert, NButton, NForm, NFormItem, NInput, NSpin } from 'naive-ui'
 import { api, errorText } from '@/lib/api'
-import { t } from '@/lib/i18n'
-import { withBase } from '@/lib/runtime'
+import { locale, setLocale, t } from '@/lib/i18n'
+import { APP_VERSION, withBase } from '@/lib/runtime'
 import { useAuthStore } from '@/stores/auth'
 import logoMark from '@/assets/logo-mark.svg'
 
@@ -13,6 +13,7 @@ const router = useRouter()
 
 const checking = ref(true)
 const setupRequired = ref(false)
+const version = ref(APP_VERSION)
 const submitting = ref(false)
 const error = ref('')
 const form = reactive({ username: '', displayName: '', password: '', confirm: '' })
@@ -21,12 +22,17 @@ onMounted(async () => {
   try {
     const status = await api('/auth/status', { auth: false })
     setupRequired.value = !!status.setupRequired
+    if (status.version) version.value = String(status.version)
   } catch (e) {
     error.value = errorText(e)
   } finally {
     checking.value = false
   }
 })
+
+function switchLanguage() {
+  setLocale(locale.value === 'en' ? 'zh-CN' : 'en')
+}
 
 async function submit() {
   error.value = ''
@@ -102,7 +108,12 @@ async function submit() {
         </n-form>
         <p class="login-foot">
           <a :href="withBase('/')">{{ t('← 返回用户侧') }}</a>
-          <span>v0.1.3 · MIT</span>
+          <span class="login-foot__meta">
+            <button type="button" class="login-lang" :aria-label="t('切换语言')" @click="switchLanguage">
+              {{ locale === 'en' ? '中文' : 'EN' }}
+            </button>
+            <span>v{{ version }} · MIT</span>
+          </span>
         </p>
       </template>
     </div>
@@ -185,5 +196,24 @@ h1 {
 }
 .login-foot a:hover {
   color: var(--sol-gold);
+}
+.login-foot__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.login-lang {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--sol-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--sol-text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.login-lang:hover {
+  color: var(--sol-gold-soft);
+  border-color: rgba(246, 182, 75, 0.4);
 }
 </style>

@@ -12,6 +12,7 @@ export const useAuthStore = defineStore('auth', () => {
   const ready = ref(false)
   const isAdmin = computed(() => user.value?.role === 'admin')
   const ui = useUiStore()
+  let bootstrapping: Promise<void> | null = null
 
   function syncPreferences(preferences?: Record<string, any> | null) {
     ui.syncPreferences(preferences)
@@ -26,21 +27,12 @@ export const useAuthStore = defineStore('auth', () => {
     syncPreferences(payload.user?.preferences)
   }
 
-  async function bootstrap() {
-    if (ready.value) return
-    try {
-      if (tokenStore.get()) {
-        try {
-          const me = await api('/auth/me')
-          user.value = me.user
-        } catch {
-          tokenStore.clear()
-        }
-      }
-      if (!user.value) {
-        const data = await refreshSession()
-        if (data?.user) user.value = data.user
-        else if (data?.accessToken || tokenStore.get()) {
+  function bootstrap(): Promise<void> {
+    if (ready.value) return Promise.resolve()
+    if (bootstrapping) return bootstrapping
+    bootstrapping = (async () => {
+      try {
+        if (tokenStore.get()) {
           try {
             const me = await api('/auth/me')
             user.value = me.user
@@ -48,11 +40,25 @@ export const useAuthStore = defineStore('auth', () => {
             tokenStore.clear()
           }
         }
+        if (!user.value) {
+          const data = await refreshSession()
+          if (data?.user) user.value = data.user
+          else if (data?.accessToken || tokenStore.get()) {
+            try {
+              const me = await api('/auth/me')
+              user.value = me.user
+            } catch {
+              tokenStore.clear()
+            }
+          }
+        }
+        syncPreferences(user.value?.preferences)
+      } finally {
+        ready.value = true
+        bootstrapping = null
       }
-      syncPreferences(user.value?.preferences)
-    } finally {
-      ready.value = true
-    }
+    })()
+    return bootstrapping
   }
 
   async function login(username: string, password: string) {

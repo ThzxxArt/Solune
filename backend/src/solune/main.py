@@ -128,7 +128,7 @@ class BasePathMiddleware:
 
 def _inject_runtime(html: str, *, base_path: str, admin: bool) -> str:
     root = f"{base_path}/admin/" if admin else f"{base_path}/"
-    config = json.dumps({"basePath": base_path, "adminPath": f"{base_path}/admin/"})
+    config = json.dumps({"basePath": base_path, "adminPath": f"{base_path}/admin/", "version": __version__})
     snippet = f'<base href="{root}" />\n    <script>window.__SOLUNE_CONFIG__ = {config};</script>'
     if "<head>" in html:
         return html.replace("<head>", f"<head>\n    {snippet}", 1)

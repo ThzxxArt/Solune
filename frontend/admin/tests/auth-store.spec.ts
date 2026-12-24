@@ -111,6 +111,28 @@ describe('stores/auth', () => {
     expect(auth.ready).toBe(true)
   })
 
+  it('deduplicates concurrent bootstrap calls', async () => {
+    let resolveRefresh!: (value: any) => void
+    mocks.refreshSession.mockImplementationOnce(() => new Promise((resolve) => (resolveRefresh = resolve)))
+    const auth = useAuthStore()
+    const p1 = auth.bootstrap()
+    const p2 = auth.bootstrap()
+    expect(mocks.refreshSession).toHaveBeenCalledTimes(1)
+    resolveRefresh({ user: adminUser, accessToken: 'tok' })
+    await Promise.all([p1, p2])
+    expect(auth.user).toEqual(adminUser)
+    expect(auth.ready).toBe(true)
+  })
+
+  it('clearSession clears token and user without an API call', () => {
+    const auth = useAuthStore()
+    auth.user = adminUser
+    auth.clearSession()
+    expect(mocks.tokenStore.clear).toHaveBeenCalled()
+    expect(auth.user).toBeNull()
+    expect(mocks.api).not.toHaveBeenCalled()
+  })
+
   it('login posts credentials and applies token/user', async () => {
     mocks.api.mockResolvedValue({ accessToken: 'tok-login', user: adminUser })
     const auth = useAuthStore()

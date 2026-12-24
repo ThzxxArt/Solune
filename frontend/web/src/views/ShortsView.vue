@@ -29,6 +29,8 @@ const paused = ref(false)
 const liked = ref<Set<string>>(new Set())
 const progress = ref(0)
 const decision = ref<PlaybackDecision | null>(null)
+const playError = ref('')
+const likeBusy = ref(false)
 
 let hls: Hls | null = null
 let lastNav = 0
@@ -87,6 +89,7 @@ async function activate(target: number) {
   index.value = target
   progress.value = 0
   paused.value = false
+  playError.value = ''
   decision.value = null
   const item = items.value[target]
   try {
@@ -121,7 +124,10 @@ async function activate(target: number) {
       paused.value = true
     }
   } catch (e) {
-    if (seq === requestSeq) ui.toast(errorMessage(e), 'error')
+    if (seq === requestSeq) {
+      playError.value = errorMessage(e)
+      ui.toast(playError.value, 'error')
+    }
   }
 }
 
@@ -242,7 +248,8 @@ function onTime() {
   if (el && el.duration > 0) progress.value = Math.min(1, el.currentTime / el.duration)
 }
 async function like(item: Item | null) {
-  if (!item) return
+  if (!item || likeBusy.value) return
+  likeBusy.value = true
   const active = liked.value.has(item.id)
   const nextSet = new Set(liked.value)
   try {
@@ -253,6 +260,8 @@ async function like(item: Item | null) {
     ui.toast(active ? t('已取消收藏') : t('已收藏'), 'success', 1600)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
+  } finally {
+    likeBusy.value = false
   }
 }
 
@@ -399,6 +408,11 @@ function retry() {
         </div>
 
         <div class="shorts-progress"><span :style="{ width: `${progress * 100}%` }"></span></div>
+        <div v-if="playError" class="shorts-play-error glass" role="alert">
+          <strong>{{ t('无法播放') }}</strong>
+          <span>{{ playError }}</span>
+          <button class="btn btn-primary btn-sm" type="button" @click="activate(index)">{{ t('重试') }}</button>
+        </div>
       </div>
 
       <div class="shorts-nav">
@@ -660,6 +674,31 @@ function retry() {
   font-size: 11.5px;
   color: var(--sol-text-3);
   letter-spacing: 0.03em;
+}
+.shorts-play-error {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 6;
+  transform: translate(-50%, -50%);
+  width: min(82%, 300px);
+  padding: 18px 16px;
+  border-radius: 18px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+  color: var(--sol-text);
+  background: rgba(12, 15, 28, 0.9);
+}
+.shorts-play-error strong {
+  font-size: 15px;
+}
+.shorts-play-error span {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--sol-text-2);
+  word-break: break-word;
 }
 
 @media (max-width: 1023px) {

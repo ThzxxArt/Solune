@@ -60,8 +60,9 @@ async function loadMore() {
       query: { sort: 'recent', page: next, page_size: 100 },
     })
     const existing = new Set(albums.value.map((album) => album.id))
-    albums.value = [...albums.value, ...(res.items || []).filter((album: Item) => !existing.has(album.id))]
-    total.value = res.total ?? albums.value.length
+    const incoming = (res.items || []).filter((album: Item) => !existing.has(album.id))
+    albums.value = [...albums.value, ...incoming]
+    total.value = incoming.length ? (res.total ?? albums.value.length) : albums.value.length
     page.value = next
   } catch (e) {
     ui.toast(errorMessage(e), 'error')

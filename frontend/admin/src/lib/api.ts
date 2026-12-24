@@ -104,6 +104,8 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
   if (res.status === 401 && auth && retry && !path.startsWith('/auth/')) {
     const refreshed = await refreshSession()
     if (refreshed) return api<T>(path, { ...options, retry: false })
+    tokenStore.clear()
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('solune:admin-unauthorized'))
   }
   if (!res.ok) {
     let code = 'error'

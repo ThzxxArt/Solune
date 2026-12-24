@@ -33,7 +33,7 @@ function fullOverview(overrides: Record<string, any> = {}) {
       ...(overrides.stats || {}),
     },
     system: {
-      version: '0.1.3',
+      version: '0.1.4',
       uptimeSeconds: 3660,
       ffmpeg: true,
       dataDir: '/data/solune',
@@ -257,7 +257,7 @@ describe('DashboardView.vue', () => {
     expect(wrapper.text()).toContain('加载失败：加载失败')
   })
 
-  it('polls silently every six seconds and updates failure state', async () => {
+  it('polls silently every six seconds and keeps stale data with a warning on failure', async () => {
     mockApi.mockResolvedValueOnce(fullOverview()).mockRejectedValueOnce(new Error('离线'))
     const wrapper = mountDashboard()
     await flushPromises()
@@ -266,7 +266,26 @@ describe('DashboardView.vue', () => {
     await vi.advanceTimersByTimeAsync(6000)
     await flushPromises()
     expect(mockApi).toHaveBeenCalledTimes(2)
-    expect(wrapper.text()).toContain('加载失败：离线')
+    expect(wrapper.text()).toContain('自动刷新失败：离线')
+    expect(wrapper.text()).toContain('条目总数')
+
+    mockApi.mockResolvedValueOnce(fullOverview())
+    await wrapper.find('.refresh-warning button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.refresh-warning').exists()).toBe(false)
+  })
+
+  it('opens recent items in content management and supports keyboard activation', async () => {
+    mockApi.mockResolvedValue(fullOverview())
+    const wrapper = mountDashboard()
+    await flushPromises()
+    await wrapper.find('.recent-item').trigger('click')
+    expect(push).toHaveBeenLastCalledWith({ path: '/items', query: { q: '让子弹飞' } })
+    await wrapper.find('.review-banner').trigger('keydown.enter')
+    expect(push).toHaveBeenLastCalledWith('/review')
+    await wrapper.findAll('.stat-card')[4].trigger('keydown.space')
+    expect(push).toHaveBeenCalledTimes(3)
+    await wrapper.find('.stat-card[role="button"]').trigger('keydown.enter')
   })
 
   it('handles empty stats and system objects', async () => {

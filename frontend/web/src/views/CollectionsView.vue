@@ -95,9 +95,24 @@ async function onImportFile(event: Event) {
       ui.toast(t('无法解析片单文件，请选择由拾光导出的 JSON'), 'error')
       return
     }
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      Array.isArray(payload) ||
+      (payload.items !== undefined && !Array.isArray(payload.items)) ||
+      (payload.name !== undefined && typeof payload.name !== 'string') ||
+      (payload.description !== undefined && typeof payload.description !== 'string')
+    ) {
+      ui.toast(t('无法解析片单文件，请选择由拾光导出的 JSON'), 'error')
+      return
+    }
     const res = await api<{ collection: Collection; matched: number; itemsTotal: number }>('/me/collections/import', {
       method: 'POST',
-      body: { name: payload.name || file.name.replace(/\.json$/i, ''), description: payload.description || '', items: payload.items || [] },
+      body: {
+        name: payload.name || file.name.replace(/\.json$/i, ''),
+        description: payload.description || '',
+        items: payload.items || [],
+      },
     })
     items.value = [res.collection, ...items.value]
     ui.toast(

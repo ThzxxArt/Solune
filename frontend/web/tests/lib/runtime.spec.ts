@@ -34,11 +34,18 @@ describe('runtime base path helpers', () => {
     expect(runtime.withBase('/api/v1')).toBe('/api/v1')
   })
 
-  it('honours a custom adminPath from runtime config', async () => {
-    window.__SOLUNE_CONFIG__ = { basePath: '/solune', adminPath: 'console/admin' }
+  it('honours a custom adminPath and version from runtime config', async () => {
+    window.__SOLUNE_CONFIG__ = { basePath: '/solune', adminPath: 'console/admin', version: '8.8.8' }
     vi.resetModules()
     const runtime = await import('@/lib/runtime')
     expect(runtime.BASE_PATH).toBe('/solune')
     expect(runtime.ADMIN_PATH).toBe('/console/admin/')
+    expect(runtime.APP_VERSION).toBe('8.8.8')
+  })
+
+  it('falls back to the bundled app version when version is not injected', async () => {
+    vi.resetModules()
+    const runtime = await import('@/lib/runtime')
+    expect(runtime.APP_VERSION).toBe('0.1.4')
   })
 })

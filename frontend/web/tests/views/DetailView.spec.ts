@@ -1060,4 +1060,101 @@ describe('DetailView', () => {
     await wrapper.find('.modal-mask').trigger('mousedown')
     expect(wrapper.find('.poster-modal').exists()).toBe(false)
   })
+
+  it('closes collection and poster modals with Escape', async () => {
+    const { wrapper } = await mountDetail(async (path: string) => {
+      if (path === '/items/it1') return { item: movieItem }
+      if (path === '/items/it1/similar') return { items: [] }
+      if (path === '/me/collections') return { items: [] }
+      return {}
+    })
+    await wrapper.find('.detail__fav[aria-label="加入片单"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.modal-card').exists()).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    expect(wrapper.find('.modal-card').exists()).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('.modal-card').exists()).toBe(false)
+
+    await wrapper.find('[aria-label="分享海报"]').trigger('click')
+    expect(wrapper.find('.poster-modal').exists()).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('.poster-modal').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('refreshes the collections list when creating a collection succeeds but adding the item fails', async () => {
+    let created = false
+    let patchList: any[] = []
+    const apiImpl = async (path: string, options?: any) => {
+      if (path === '/items/it1') return { item: movieItem }
+      if (path === '/items/it1/similar') return { items: [] }
+      if (path === '/me/collections' && !options?.method) {
+        return {
+          items: created
+            ? [{ id: 'c9', name: '半成品片单', description: '', isPublic: false, itemCount: 0, items: [], contains: false }]
+            : patchList,
+        }
+      }
+      if (path === '/me/collections' && options?.method === 'POST') {
+        created = true
+        return { collection: { id: 'c9', name: options.body.name } }
+      }
+      if (path === '/me/collections/c9/items' && options?.method === 'POST') throw new Error('加入条目失败')
+      return {}
+    }
+    const { wrapper } = await mountDetail(apiImpl)
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    await wrapper.find('.detail__fav[aria-label="加入片单"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.modal-card__empty').exists()).toBe(true)
+    await wrapper.find('.collection-create input').setValue('半成品片单')
+    await wrapper.find('.collection-create').trigger('submit')
+    await flushPromises()
+    expect(toastSpy).toHaveBeenCalledWith('加入条目失败', 'error')
+    expect(toastSpy).not.toHaveBeenCalledWith('已创建片单「半成品片单」并加入', 'success')
+    expect((wrapper.find('.collection-create input').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.find('.collection-option').text()).toContain('半成品片单')
+  })
+
+  it('ignores stale subscription lookups after navigating to another series', async () => {
+    let resolveFirst!: (v: any) => void
+    const seriesKind = makeKind({
+      kind: 'series',
+      label: '剧集',
+      icon: 'tv',
+      structure: 'series',
+      episodeLabel: '集',
+      nav: true,
+    } as any)
+    const seriesA: Item = {
+      id: 'sa',
+      kind: 'series',
+      title: '剧集A',
+      playable: false,
+      libraryId: 'lib-s',
+      library: { id: 'lib-s', name: '剧集库', kind: 'series', kindInfo: seriesKind },
+    }
+    const seriesB: Item = { ...seriesA, id: 'sb', title: '剧集B' }
+    const apiImpl = async (path: string) => {
+      if (path === '/items/sa') return { item: seriesA }
+      if (path === '/items/sb') return { item: seriesB }
+      if (path === '/me/subscriptions/sa') return new Promise((r) => (resolveFirst = r))
+      if (path === '/me/subscriptions/sb') return { subscribed: false }
+      return { items: [] }
+    }
+    const { wrapper, router, push } = await mountDetail(apiImpl, '/item/sa')
+    expect(wrapper.find('[aria-label="追更"]').exists()).toBe(true)
+    push.mockRestore()
+    await router.push('/item/sb')
+    await flushPromises()
+    expect(wrapper.find('.detail__title').text()).toBe('剧集B')
+    resolveFirst({ subscribed: true })
+    await flushPromises()
+    expect(wrapper.find('[aria-label="追更"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="取消追更"]').exists()).toBe(false)
+  })
 })

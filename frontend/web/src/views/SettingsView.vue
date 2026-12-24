@@ -58,6 +58,7 @@ const apiKeys = ref<any[]>([])
 const newKeyName = ref('')
 const createdKey = ref('')
 const creatingKey = ref(false)
+const deletingKey = ref('')
 const copied = ref(false)
 
 const THEMES = computed<{ id: ThemeName; label: string; desc: string; icon: typeof Moon }[]>(() => [
@@ -83,9 +84,10 @@ async function savePreferences(patch: Record<string, any>, message = t('偏好�
 
 async function chooseTheme(theme: ThemeName) {
   if (ui.theme === theme) return
+  const previous = ui.theme
   ui.setTheme(theme)
   const ok = await savePreferences({ theme }, theme === 'light' ? t('已切换到宣纸白主题') : t('已切换到墨夜主题'))
-  if (!ok) ui.syncPreferences(auth.user?.preferences)
+  if (!ok) ui.setTheme(previous)
 }
 
 async function saveAutoplay() {
@@ -238,17 +240,27 @@ async function copyKey() {
 }
 
 async function deleteKey(key: any) {
+  if (deletingKey.value) return
+  if (!window.confirm(t('确定删除 API 密钥「{name}」吗？删除后使用它的脚本会立即失效。', { name: key.name }))) return
+  deletingKey.value = key.id
   try {
     await api(`/auth/me/api-keys/${key.id}`, { method: 'DELETE' })
     ui.toast(t('API 密钥已删除'), 'success')
     await loadKeys()
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
+  } finally {
+    deletingKey.value = ''
   }
 }
 
-function fmtDate(value?: string | null): string {
+function fmtLastUsed(value?: string | null): string {
   if (!value) return t('从未使用')
+  return localizedDate(value) || '—'
+}
+
+function fmtCreated(value?: string | null): string {
+  if (!value) return '—'
   return localizedDate(value) || '—'
 }
 
@@ -483,9 +495,16 @@ async function restartOnboarding() {
           <span class="key-item__icon"><KeyRound :size="16" /></span>
           <div class="key-item__text">
             <strong class="clamp-1">{{ key.name }}</strong>
-            <small><code>{{ key.prefix }}…</code> · {{ t('创建于 {date}', { date: fmtDate(key.createdAt) }) }} · {{ t('最近使用：{date}', { date: fmtDate(key.lastUsedAt) }) }}</small>
+            <small><code>{{ key.prefix }}…</code> · {{ t('创建于 {date}', { date: fmtCreated(key.createdAt) }) }} · {{ t('最近使用：{date}', { date: fmtLastUsed(key.lastUsedAt) }) }}</small>
           </div>
-          <button class="btn-icon key-item__delete" type="button" :aria-label="t('删除密钥 {name}', { name: key.name })" :title="t('删除密钥')" @click="deleteKey(key)">
+          <button
+            class="btn-icon key-item__delete"
+            type="button"
+            :disabled="deletingKey === key.id"
+            :aria-label="t('删除密钥 {name}', { name: key.name })"
+            :title="t('删除密钥')"
+            @click="deleteKey(key)"
+          >
             <Trash2 :size="15" />
           </button>
         </li>

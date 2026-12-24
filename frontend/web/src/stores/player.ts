@@ -152,6 +152,7 @@ export const usePlayerStore = defineStore('player', () => {
         playing.value = false
         loading.value = false
         setMediaPlaybackState('none')
+        useUiStore().toast(t('无法播放这首歌'), 'error')
       }
     })
     audio = el
@@ -220,6 +221,7 @@ export const usePlayerStore = defineStore('player', () => {
     ensureMediaActions()
     syncMediaMetadata(track)
     const el = ensureAudio()
+    if (el.getAttribute('src')) el.pause()
     try {
       const decision = await api('/playback/decide', {
         method: 'POST',
