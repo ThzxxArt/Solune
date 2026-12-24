@@ -68,9 +68,22 @@ def is_excluded(rel_path: str, name: str, patterns: list[re.Pattern[str]] | None
         return True
     if patterns:
         for pattern in patterns:
-            if pattern.search(rel_path):
+            if pattern.search(rel_path) or pattern.search(name):
                 return True
     return False
+
+
+def _segment_glob_regex(item: str) -> re.Pattern[str]:
+    """Compile a no-slash glob/literal so it excludes matching path segments at any depth."""
+
+    translated = fnmatch.translate(item)
+    inner = translated
+    if inner.startswith("(?s:") and inner.endswith(r")\Z"):
+        inner = inner[4:-3]
+    try:
+        return re.compile(rf"(?:^|.*/)(?:{inner})(?:/.*)?\Z", re.IGNORECASE)
+    except re.error:
+        return re.compile(re.escape(item), re.IGNORECASE)
 
 
 def compile_excludes(excludes: list[str] | None) -> list[re.Pattern[str]]:
@@ -82,8 +95,12 @@ def compile_excludes(excludes: list[str] | None) -> list[re.Pattern[str]]:
         try:
             # Treat entries without regex metacharacters as glob patterns.
             if not any(ch in item for ch in "[]()^$|\\+?{}"):
-                item = fnmatch.translate(item)
-            compiled.append(re.compile(item, re.IGNORECASE))
+                if "/" in item:
+                    compiled.append(re.compile(fnmatch.translate(item), re.IGNORECASE))
+                else:
+                    compiled.append(_segment_glob_regex(item))
+            else:
+                compiled.append(re.compile(item, re.IGNORECASE))
         except re.error:
             compiled.append(re.compile(re.escape(item), re.IGNORECASE))
     return compiled
@@ -119,9 +136,11 @@ class RemoteCacheBackend:
     def _load_manifest(self) -> dict[str, dict]:
         try:
             data = json.loads(self._manifest_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(key): value for key, value in data.items() if isinstance(value, dict)}
 
     def _save_manifest(self) -> None:
         try:
@@ -202,58 +221,64 @@ class RemoteCacheBackend:
         allowed = set(extensions) | SIDECAR_EXTS
         root_hash = self._root_hash(root_path)
         dirty = False
-        for remote in self.list_remote(root_path):
-            if should_cancel is not None and callable(should_cancel) and should_cancel():
-                return
-            rel = remote.rel_path.strip("/")
-            if not rel:
-                continue
-            parts = PurePosixPath(rel).parts
-            if any(part.startswith(".") or part in DEFAULT_EXCLUDES for part in parts):
-                continue
-            if patterns and any(pattern.search(rel) for pattern in patterns):
-                continue
-            ext = rel.rsplit(".", 1)[-1].lower() if "." in rel else ""
-            if ext not in allowed:
-                continue
-            local = self._cache_path(root_path, rel)
-            entry_key = f"{root_hash}:{rel}"
-            cached = self._manifest.get(entry_key)
-            if (
-                not local.is_file()
-                or not cached
-                or cached.get("size") != remote.size
-                or abs(float(cached.get("mtime") or 0) - remote.mtime) >= 0.005
-            ):
-                tmp: Path | None = None
-                try:
-                    local.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = self._part_path(local)
-                    self.download_remote(remote.remote_id, root_path, rel, tmp)
-                    tmp.replace(local)
-                except Exception as exc:
-                    if tmp is not None:
-                        tmp.unlink(missing_ok=True)
-                    logger.warning(
-                        "remote file download failed (%s) %s: %s",
-                        self.storage_id,
-                        remote.rel_path,
-                        exc,
-                    )
+        seen_rel: set[str] = set()
+        try:
+            for remote in self.list_remote(root_path):
+                if should_cancel is not None and callable(should_cancel) and should_cancel():
+                    return
+                rel = remote.rel_path.strip("/")
+                if not rel or rel in seen_rel:
                     continue
-                with self._manifest_lock:
-                    self._manifest[entry_key] = {
-                        "size": remote.size,
-                        "mtime": remote.mtime,
-                        "remote_id": remote.remote_id,
-                    }
-                    dirty = True
-            if ext in extensions:
-                yield FoundFile(
-                    rel_path=rel,
-                    abs_path=str(local),
-                    size=remote.size,
-                    mtime=remote.mtime,
-                )
-        if dirty:
-            self._save_manifest()
+                seen_rel.add(rel)
+                parts = PurePosixPath(rel).parts
+                if any(part.startswith(".") or part in DEFAULT_EXCLUDES for part in parts):
+                    continue
+                if patterns and any(
+                    pattern.search(rel) or any(pattern.search(part) for part in parts) for pattern in patterns
+                ):
+                    continue
+                ext = rel.rsplit(".", 1)[-1].lower() if "." in rel else ""
+                if ext not in allowed:
+                    continue
+                local = self._cache_path(root_path, rel)
+                entry_key = f"{root_hash}:{rel}"
+                cached = self._manifest.get(entry_key)
+                if (
+                    not local.is_file()
+                    or not cached
+                    or cached.get("size") != remote.size
+                    or abs(float(cached.get("mtime") or 0) - remote.mtime) >= 0.005
+                ):
+                    tmp: Path | None = None
+                    try:
+                        local.parent.mkdir(parents=True, exist_ok=True)
+                        tmp = self._part_path(local)
+                        self.download_remote(remote.remote_id, root_path, rel, tmp)
+                        tmp.replace(local)
+                    except Exception as exc:
+                        if tmp is not None:
+                            tmp.unlink(missing_ok=True)
+                        logger.warning(
+                            "remote file download failed (%s) %s: %s",
+                            self.storage_id,
+                            remote.rel_path,
+                            exc,
+                        )
+                        continue
+                    with self._manifest_lock:
+                        self._manifest[entry_key] = {
+                            "size": remote.size,
+                            "mtime": remote.mtime,
+                            "remote_id": remote.remote_id,
+                        }
+                        dirty = True
+                if ext in extensions:
+                    yield FoundFile(
+                        rel_path=rel,
+                        abs_path=str(local),
+                        size=remote.size,
+                        mtime=remote.mtime,
+                    )
+        finally:
+            if dirty:
+                self._save_manifest()

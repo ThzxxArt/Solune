@@ -9,15 +9,29 @@ from solune_plugin_sdk import Plugin, PluginContext
 
 DEFAULT_EVENTS = "watchlist.new_episode,library.scanned"
 ALLOWED_EVENTS = {"watchlist.new_episode", "item.imported", "library.scanned", "item.metadata.updated", "*"}
+KNOWN_EVENTS = ("watchlist.new_episode", "item.imported", "library.scanned", "item.metadata.updated")
 
 
 def parse_events(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        parts = [str(part) for part in value]
+    else:
+        parts = str(value or DEFAULT_EVENTS).split(",")
     events: list[str] = []
-    for part in str(value or DEFAULT_EVENTS).split(","):
+    for part in parts:
         name = part.strip()
+        if name == "*":
+            return list(KNOWN_EVENTS)
         if name in ALLOWED_EVENTS and name not in events:
             events.append(name)
     return events or ["watchlist.new_episode"]
+
+
+def _truncate_utf8(text: str, limit: int = 3800) -> str:
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return text
+    return data[: limit - 3].decode("utf-8", errors="ignore") + "…"
 
 
 def format_markdown(event_type: str, payload: dict[str, Any]) -> str:
@@ -45,11 +59,26 @@ class WecomChannel:
         url = str(self.ctx.config.get("webhook_url") or "").strip()
         if not url:
             return False
-        body = {"msgtype": "markdown", "markdown": {"content": format_markdown(event_type, payload)}}
+        body = {
+            "msgtype": "markdown",
+            "markdown": {"content": _truncate_utf8(format_markdown(event_type, payload))},
+        }
         try:
             response = await self.ctx.http.post(url, json=body, timeout=8.0)
+            if not 200 <= response.status_code < 300:
+                self.deliveries += 1
+                return False
+            try:
+                data = response.json()
+            except Exception:
+                data = None
             self.deliveries += 1
-            return 200 <= response.status_code < 300
+            if isinstance(data, dict) and data.get("errcode") not in (None, 0):
+                self.ctx.logger.warning(
+                    "wecom delivery rejected", errcode=data.get("errcode"), errmsg=data.get("errmsg")
+                )
+                return False
+            return True
         except Exception as exc:
             self.ctx.logger.warning("wecom delivery failed", event_type=event_type, error=str(exc))
             return False

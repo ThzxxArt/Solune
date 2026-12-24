@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import difflib
+import hashlib
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
@@ -20,6 +21,7 @@ from solune_plugin_sdk import EpisodeInfo, MetadataCandidate, MetadataQuery, Met
 from .kinds import episode_kind
 from .models import (
     ExternalId,
+    Library,
     MediaCredit,
     MediaFile,
     MediaItem,
@@ -187,7 +189,9 @@ class MetadataService:
             except Exception:
                 logger.exception("metadata provider search failed", provider=name, title=query.title)
                 continue
-            for raw in raw_list or []:
+            if not isinstance(raw_list, (list, tuple)):
+                continue
+            for raw in raw_list:
                 try:
                     cand = self._normalize_candidate(name, raw, query)
                 except Exception:
@@ -258,11 +262,16 @@ class MetadataService:
             if directory not in dirs:
                 dirs.append(directory)
         extra = {**(item.extra or {}), "_files": paths, "_dirs": dirs}
+        library_kind = str((item.extra or {}).get("_library_kind", ""))
+        if not library_kind and item.library_id:
+            library = await session.get(Library, item.library_id)
+            if library is not None:
+                library_kind = str(library.kind or "")
         return MetadataQuery(
             title=item.title,
             kind=item.kind,
             year=item.year,
-            library_kind=str((item.extra or {}).get("_library_kind", "")),
+            library_kind=library_kind,
             extra=extra,
         )
 
@@ -285,8 +294,10 @@ class MetadataService:
             except Exception:
                 logger.exception("metadata provider search failed", provider=name, item=item.title)
                 continue
+            if not isinstance(raw_list, (list, tuple)):
+                continue
             scored: list[MetadataCandidate] = []
-            for raw in raw_list or []:
+            for raw in raw_list:
                 try:
                     cand = self._normalize_candidate(name, raw, query)
                 except Exception:
@@ -457,7 +468,7 @@ class MetadataService:
                     timeout=httpx.Timeout(20.0, connect=8.0),
                     follow_redirects=True,
                     headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.2; +https://github.com/ThzxxArt/Solune)"
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.3; +https://github.com/ThzxxArt/Solune)"
                     },
                 ) as client,
                 client.stream("GET", url) as response,
@@ -679,8 +690,14 @@ class MetadataService:
 
     # -- provider cache helpers (used by providers via ctx.kv) --------------------------
 
+    @staticmethod
+    def _cache_storage_key(key: str) -> str:
+        if len(key) <= 250:
+            return key
+        return "h:" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+
     async def cache_get(self, session: AsyncSession, key: str) -> Any | None:
-        row = await session.get(MetadataCache, key)
+        row = await session.get(MetadataCache, self._cache_storage_key(key))
         if row is None:
             return None
         if row.expires_at is not None and as_utc(row.expires_at) <= utcnow():
@@ -691,9 +708,12 @@ class MetadataService:
         self, session: AsyncSession, key: str, provider: str, payload: Any, ttl_days: int = 7
     ) -> None:
         expires = utcnow() + timedelta(days=ttl_days)
-        row = await session.get(MetadataCache, key[:250])
+        storage_key = self._cache_storage_key(key)
+        row = await session.get(MetadataCache, storage_key)
         if row is None:
-            session.add(MetadataCache(key=key[:250], provider=provider, payload=payload, expires_at=expires))
+            session.add(
+                MetadataCache(key=storage_key, provider=provider, payload=payload, expires_at=expires)
+            )
         else:
             row.payload = payload
             row.expires_at = expires

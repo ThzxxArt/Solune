@@ -2,13 +2,52 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune v0.1.2"
+USER_AGENT = "Solune v0.1.3"
+MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
+_LANGUAGE_ALIASES = {
+    "zh": "zh-cn",
+    "zh-hans": "zh-cn",
+    "zh-cn": "zh-cn",
+    "zh_cn": "zh-cn",
+    "chs": "zh-cn",
+    "zh-hant": "zh-tw",
+    "zh-tw": "zh-tw",
+    "zh_tw": "zh-tw",
+    "cht": "zh-tw",
+}
+
+
+def _normalize_language(value: Any, fallback: str = "zh-cn,en") -> str:
+    raw = str(value or "").strip() or fallback
+    languages: list[str] = []
+    for part in raw.split(","):
+        code = part.strip().lower()
+        if not code:
+            continue
+        code = _LANGUAGE_ALIASES.get(code, code)
+        if code not in languages:
+            languages.append(code)
+    return ",".join(languages) or "zh-cn,en"
+
+
+def _numeric_id(value: Any) -> str:
+    digits = re.sub(r"\D", "", str(value or ""))
+    return digits.lstrip("0")
+
+
+def _positive_int(value: Any) -> int | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
 
 
 def normalize_search(payload: Any, context: dict[str, Any]) -> list[dict[str, Any]]:
@@ -17,6 +56,7 @@ def normalize_search(payload: Any, context: dict[str, Any]) -> list[dict[str, An
     rows = payload.get("data")
     if not isinstance(rows, list):
         return []
+    context_title = str(context.get("title") or "")
     out: list[dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
@@ -25,27 +65,35 @@ def normalize_search(payload: Any, context: dict[str, Any]) -> list[dict[str, An
         if not isinstance(attributes, dict):
             continue
         files = attributes.get("files") or []
-        file_row = files[0] if isinstance(files, list) and files and isinstance(files[0], dict) else {}
-        file_id = file_row.get("file_id")
-        if not file_id:
+        if not isinstance(files, list):
             continue
-        file_name = str(file_row.get("file_name") or "")
         features = attributes.get("feature_details") or {}
         title = ""
         if isinstance(features, dict):
             title = str(features.get("title") or features.get("movie_name") or "")
         language = str(attributes.get("language") or "")
-        out.append(
-            {
-                "id": str(file_id),
-                "title": title or str(context.get("title") or ""),
-                "language": language,
-                "release": str(attributes.get("release") or file_name),
-                "format": file_name.rsplit(".", 1)[-1].lower() if "." in file_name else "",
-                "downloads": int(attributes.get("download_count") or 0),
-                "payload": {"file_id": file_id, "file_name": file_name, "language": language},
-            }
-        )
+        try:
+            downloads = int(attributes.get("download_count") or 0)
+        except (TypeError, ValueError):
+            downloads = 0
+        for file_row in files:
+            if not isinstance(file_row, dict):
+                continue
+            file_id = file_row.get("file_id")
+            if not file_id:
+                continue
+            file_name = str(file_row.get("file_name") or "")
+            out.append(
+                {
+                    "id": str(file_id),
+                    "title": title or context_title,
+                    "language": language,
+                    "release": str(attributes.get("release") or file_name),
+                    "format": file_name.rsplit(".", 1)[-1].lower() if "." in file_name else "",
+                    "downloads": downloads,
+                    "payload": {"file_id": file_id, "file_name": file_name, "language": language},
+                }
+            )
     return out
 
 
@@ -61,7 +109,7 @@ class OpenSubtitlesProvider:
 
     def _headers(self) -> dict[str, str]:
         return {
-            "Api-Key": str(self.ctx.config.get("api_key") or ""),
+            "Api-Key": str(self.ctx.config.get("api_key") or "").strip(),
             "User-Agent": USER_AGENT,
             "Accept": "application/json",
         }
@@ -77,23 +125,45 @@ class OpenSubtitlesProvider:
         query = str(context.get("query") or context.get("title") or "").strip()
         if not query:
             return []
-        params: dict[str, Any] = {
-            "query": query,
-            "languages": str(context.get("language") or self.ctx.config.get("languages") or "zh-cn,en"),
-        }
-        episode = context.get("episodeNumber")
-        if isinstance(episode, int) and episode > 0:
+        languages = _normalize_language(
+            context.get("language") or self.ctx.config.get("languages"), "zh-cn,en"
+        )
+        params: dict[str, Any] = {"languages": languages}
+        episode = _positive_int(context.get("episodeNumber"))
+        season = (
+            _positive_int(context.get("seasonNumber")) if context.get("seasonNumber") is not None else None
+        )
+        imdb_id = _numeric_id(context.get("imdbId"))
+        tmdb_id = _numeric_id(context.get("tmdbId"))
+        used_id = False
+        if episode is not None:
             params["type"] = "episode"
             params["episode_number"] = episode
-            if context.get("seasonNumber"):
-                params["season_number"] = int(context["seasonNumber"])
-        elif context.get("year"):
-            params["year"] = int(context["year"])
+            if season is not None:
+                params["season_number"] = season
+            if imdb_id:
+                params["parent_imdb_id"] = imdb_id
+                used_id = True
+            elif tmdb_id:
+                params["parent_tmdb_id"] = tmdb_id
+                used_id = True
+        else:
+            if imdb_id:
+                params["imdb_id"] = imdb_id
+                used_id = True
+            elif tmdb_id:
+                params["tmdb_id"] = tmdb_id
+                used_id = True
+            year = _positive_int(context.get("year"))
+            if year is not None:
+                params["year"] = year
+        if not used_id:
+            params["query"] = query
         try:
             response = await self.ctx.http.get(
                 f"{self.base_url}/subtitles", params=params, headers=self._headers()
             )
-            if response.status_code >= 400:
+            if response.status_code != 200:
                 return []
             return normalize_search(response.json(), context)
         except Exception as exc:
@@ -103,9 +173,9 @@ class OpenSubtitlesProvider:
     async def download(self, result_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not self._ready():
             raise RuntimeError("OpenSubtitles 未启用或未配置 API Key")
-        file_id = payload.get("file_id") or result_id
+        file_id_raw = payload.get("file_id") or result_id
         try:
-            file_id = int(file_id)
+            file_id = int(file_id_raw)
         except (TypeError, ValueError):
             raise RuntimeError("无效的 OpenSubtitles 文件 ID") from None
         response = await self.ctx.http.post(
@@ -113,7 +183,7 @@ class OpenSubtitlesProvider:
             headers={**self._headers(), "Content-Type": "application/json"},
             json={"file_id": file_id},
         )
-        if response.status_code >= 400:
+        if response.status_code != 200:
             raise RuntimeError(f"OpenSubtitles 下载被拒绝（HTTP {response.status_code}）")
         data = response.json()
         link = data.get("link") if isinstance(data, dict) else None
@@ -121,15 +191,18 @@ class OpenSubtitlesProvider:
             raise RuntimeError("OpenSubtitles 未返回下载地址")
         download_url = urljoin(self.base_url + "/", str(link))
         file_response = await self.ctx.http.get(download_url, headers={"User-Agent": USER_AGENT})
-        if file_response.status_code >= 400:
+        if file_response.status_code != 200:
             raise RuntimeError("OpenSubtitles 字幕文件下载失败")
         content = file_response.content
-        if isinstance(content, bytes):
-            content = content.decode("utf-8-sig", errors="replace")
+        size = len(content) if isinstance(content, bytes) else len(str(content).encode("utf-8"))
+        if size > MAX_SUBTITLE_BYTES:
+            raise RuntimeError("OpenSubtitles 字幕文件超过 2 MiB 大小限制")
         return {
-            "content": str(content),
+            "content": content,
             "filename": str(
-                data.get("file_name") or payload.get("file_name") or f"opensubtitles_{file_id}.srt"
+                (data.get("file_name") if isinstance(data, dict) else None)
+                or payload.get("file_name")
+                or f"opensubtitles_{file_id}.srt"
             ),
             "language": str(payload.get("language") or ""),
             "title": str(payload.get("release") or ""),

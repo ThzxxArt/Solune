@@ -343,7 +343,6 @@ describe('PluginsView.vue', () => {
       config: {
         enabled: false,
         count: 5,
-        emptyNumber: undefined,
         token: 'secret-token',
         endpoint: 'http://localhost',
         extra: 'value',
@@ -408,6 +407,13 @@ describe('PluginsView.vue', () => {
     expect(savedBody).toBeUndefined()
     expect(wrapper.find('.n-drawer').exists()).toBe(true)
 
+    await textarea.setValue('[]')
+    await buttonWithText(wrapper.find('.n-drawer-footer'), '保存配置').trigger('click')
+    await flushPromises()
+    expect(message.error).toHaveBeenCalledWith('配置必须是合法的 JSON 对象')
+    expect(savedBody).toBeUndefined()
+    expect(wrapper.find('.n-drawer').exists()).toBe(true)
+
     await textarea.setValue('{"foo":"baz"}')
     await buttonWithText(wrapper.find('.n-drawer-footer'), '保存配置').trigger('click')
     await flushPromises()
@@ -422,6 +428,29 @@ describe('PluginsView.vue', () => {
 
     await buttonWithText(cardByName(wrapper, '无 Schema 插件'), '配置').trigger('click')
     await wrapper.find('.n-drawer-footer').findAll('button')[0].trigger('click')
+    expect(wrapper.find('.n-drawer').exists()).toBe(false)
+  })
+
+  it('reports config saved but restart failed and skips cleared numbers', async () => {
+    let savedBody: any
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path === '/admin/plugins') return { items: plugins, extensions, kernelApi: '2.0' }
+      if (path.endsWith('/config') && options.method === 'PUT') {
+        savedBody = options.body
+        return { item: { status: 'error', error: '启动崩溃' } }
+      }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await buttonWithText(cardByName(wrapper, '媒体类型'), '配置').trigger('click')
+    const numberInputs = wrapper.findAll('.n-drawer input[type="number"]')
+    await numberInputs[0].setValue('')
+    await buttonWithText(wrapper.find('.n-drawer-footer'), '保存配置').trigger('click')
+    await flushPromises()
+    expect(savedBody.config).not.toHaveProperty('count')
+    expect(savedBody.config).not.toHaveProperty('emptyNumber')
+    expect(message.error).toHaveBeenCalledWith('配置已保存，但插件重启失败：启动崩溃')
     expect(wrapper.find('.n-drawer').exists()).toBe(false)
   })
 

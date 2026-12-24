@@ -136,7 +136,12 @@ function openConfig(plugin: any) {
   for (const key of keys) {
     const type = schema[key]?.type
     const value = plugin.config?.[key]
-    configForm[key] = value !== undefined ? value : schema[key]?.default ?? (type === 'boolean' ? false : '')
+    configForm[key] =
+      value !== undefined && value !== null
+        ? value
+        : type === 'number'
+          ? null
+          : (schema[key]?.default ?? (type === 'boolean' ? false : ''))
   }
   useRaw.value = Object.keys(schema).length === 0
   configRaw.value = JSON.stringify(plugin.config || {}, null, 2)
@@ -148,24 +153,42 @@ async function saveConfig() {
   if (!plugin) return
   let config: Record<string, any>
   if (useRaw.value) {
+    let parsed: any
     try {
-      config = JSON.parse(configRaw.value || '{}')
+      parsed = JSON.parse(configRaw.value || '{}')
     } catch {
       message.error(t('JSON 格式不正确'))
       return
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      message.error(t('配置必须是合法的 JSON 对象'))
+      return
+    }
+    config = parsed
   } else {
     config = {}
     for (const field of configFields.value) {
-      let value = configForm[field.key]
-      if (field.type === 'number' && value === '') value = undefined
+      const value = configForm[field.key]
+      if (value === undefined) continue
+      if (
+        field.type === 'number' &&
+        (value === '' || value === null || value === undefined || Number.isNaN(value))
+      ) {
+        continue
+      }
       config[field.key] = value
     }
   }
   savingConfig.value = true
   try {
     const res = await api(`/admin/plugins/${plugin.id}/config`, { method: 'PUT', body: { config } })
-    message.success(res.item?.status === 'running' ? t('配置已保存，插件已热重启') : t('配置已保存'))
+    if (res.item?.status === 'error') {
+      message.error(
+        t('配置已保存，但插件重启失败：{error}', { error: res.item.error || t('未知错误') }),
+      )
+    } else {
+      message.success(res.item?.status === 'running' ? t('配置已保存，插件已热重启') : t('配置已保存'))
+    }
     drawerOpen.value = false
     await load(true)
   } catch (e) {

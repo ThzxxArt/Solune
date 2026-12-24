@@ -323,6 +323,10 @@ def test_cloud_storage_adapters_and_plugin(tmp_path: Path):
             return self._payload
 
     class _Stream(_Resp):
+        def __init__(self):
+            self.status_code = 200
+            self.headers = {}
+
         def __enter__(self):
             return self
 
@@ -345,8 +349,8 @@ def test_cloud_storage_adapters_and_plugin(tmp_path: Path):
             self.calls.append(("GET", url, kwargs))
             return self.handler("GET", url, kwargs)
 
-        def stream(self, method, url, headers=None):
-            self.calls.append((method, url, {"headers": headers}))
+        def stream(self, method, url, **kwargs):
+            self.calls.append((method, url, kwargs))
             return _Stream()
 
         def close(self):
@@ -550,6 +554,18 @@ def test_admin_storage_api_and_remote_library_scan(admin_client, tmp_path: Path)
     _ = local
 
     # Remote path validation + full scan/stream through a fake remote backend.
+    # A disabled storage cannot be used by new library paths; re-enable it for the scan flow.
+    disabled_lib = tc.post(
+        "/api/v1/admin/libraries",
+        json={
+            "name": "停用库",
+            "kind": "movie",
+            "paths": [{"rootPath": "/ok", "storageId": storage_id}],
+        },
+    )
+    assert disabled_lib.status_code == 422 and "停用" in disabled_lib.json()["error"]["message"]
+    re_enabled = tc.patch(f"/api/v1/admin/storages/{storage_id}", json={"enabled": True})
+    assert re_enabled.status_code == 200 and re_enabled.json()["storage"]["enabled"] is True
     ctx = tc.app.state.ctx
     root = tmp_path / "remote-src"
     video = root / "电影 (2024)" / "远程电影.mp4"

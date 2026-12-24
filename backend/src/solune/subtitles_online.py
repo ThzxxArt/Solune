@@ -116,15 +116,19 @@ class SubtitleSearchService:
             for entry in found or []:
                 if not isinstance(entry, dict):
                     continue
+                try:
+                    downloads = int(entry.get("downloads") or 0)
+                except (TypeError, ValueError):
+                    downloads = 0
                 result = {
                     "provider": name,
                     "id": str(entry.get("id") or ""),
-                    "title": str(entry.get("title") or context["title"]),
-                    "language": str(entry.get("language") or ""),
-                    "release": str(entry.get("release") or ""),
-                    "format": str(entry.get("format") or ""),
-                    "downloads": int(entry.get("downloads") or 0),
-                    "payload": entry.get("payload") or {},
+                    "title": str(entry.get("title") or context["title"])[:255],
+                    "language": str(entry.get("language") or "")[:32],
+                    "release": str(entry.get("release") or "")[:255],
+                    "format": str(entry.get("format") or "")[:16],
+                    "downloads": downloads,
+                    "payload": entry.get("payload") if isinstance(entry.get("payload"), dict) else {},
                 }
                 if result["id"]:
                     results.append(result)
@@ -164,10 +168,10 @@ class SubtitleSearchService:
         text = decode_subtitle_bytes(raw) if isinstance(raw, bytes) else str(raw or "")
         if not text.strip():
             raise RuntimeError("字幕内容为空")
-        filename = str(downloaded.get("filename") or f"{provider}_{result_id}.srt")
+        filename = str(downloaded.get("filename") or f"{provider}_{result_id}.srt")[:255]
         fmt = _guess_format(filename, text)
-        language = str(downloaded.get("language") or "")
-        label = str(downloaded.get("title") or language or provider)
+        language = str(downloaded.get("language") or "")[:32]
+        label = str(downloaded.get("title") or language or provider)[:255]
         encoded = text.encode("utf-8")
         if len(encoded) > MAX_SUBTITLE_BYTES:
             raise RuntimeError("字幕内容超过 2 MiB 大小限制")

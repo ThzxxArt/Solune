@@ -38,14 +38,19 @@ def srt_to_vtt(content: str) -> str:
     return "WEBVTT\n\n" + "\n".join(normalized) + "\n"
 
 
-def _ass_time_to_vtt(value: str) -> str:
+def _ass_time_to_vtt(value: str) -> str | None:
     # 0:00:01.50 → 00:00:01.500
     parts = value.strip().split(":")
     if len(parts) != 3:
-        return "00:00:00.000"
-    hours = int(float(parts[0]))
-    minutes = int(float(parts[1]))
-    seconds = float(parts[2])
+        return None
+    try:
+        hours = int(float(parts[0]))
+        minutes = int(float(parts[1]))
+        seconds = float(parts[2])
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if hours < 0 or minutes < 0 or seconds < 0:
+        return None
     total_ms = round((hours * 3600 + minutes * 60 + seconds) * 1000)
     ms = total_ms % 1000
     secs = (total_ms // 1000) % 60
@@ -100,6 +105,8 @@ def ass_to_vtt(content: str) -> str:
             row = dict(zip(fields, parts, strict=False))
             start = _ass_time_to_vtt(row.get("start", ""))
             end = _ass_time_to_vtt(row.get("end", ""))
+            if start is None or end is None or end <= start:
+                continue
             text = _clean_ass_text(row.get("text", ""))
             if text:
                 cues.append((start, end, text))

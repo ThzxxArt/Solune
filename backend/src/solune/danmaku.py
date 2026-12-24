@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
@@ -32,7 +33,7 @@ def normalize_comment(raw: Any) -> dict[str, Any] | None:
         when = float(raw.get("time") if raw.get("time") is not None else raw.get("t", 0))
     except (TypeError, ValueError):
         return None
-    if when < 0 or when > 24 * 3600:
+    if not math.isfinite(when) or when < 0 or when > 24 * 3600:
         return None
     try:
         mode = int(raw.get("mode") or raw.get("m") or 1)
@@ -97,7 +98,7 @@ class DanmakuService:
     async def fetch(self, db: Any, item: MediaItem, *, refresh: bool = False) -> dict[str, Any]:
         now = time.monotonic()
         providers = self.providers()
-        signature = tuple(name for name, _impl in providers)
+        signature = tuple((name, id(impl)) for name, impl in providers)
         cache_key = (item.id, signature)
         cached = self._cache.get(cache_key)
         if cached is not None and not refresh and now - cached[0] < CACHE_TTL:

@@ -1,11 +1,11 @@
 [plugin]
 id = "metadata.douban"
 name = "豆瓣刮削源（实验性）"
-version = "0.1.2"
+version = "0.1.3"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 entry = "solune_metadata_douban:plugin"
-description = "从豆瓣公开页面获取评分、简介、类型、地区与海报。豆瓣没有公开官方 API，解析可能随页面调整而失效；结果会缓存 7 天并限速请求，请遵守豆瓣的使用条款。"
+description = "从豆瓣公开页面获取评分、简介、类型、地区与海报。豆瓣没有公开官方 API，解析可能随页面调整而失效；结果会缓存 7 天以减少请求频率并遵守豆瓣的使用条款。"
 authors = ["Solune Team"]
 license = "MIT"
 icon = "🟢"

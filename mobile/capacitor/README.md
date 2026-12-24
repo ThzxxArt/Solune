@@ -8,7 +8,7 @@
 - **iOS 配置页**：内置配置页通过严格 CSP 与 `/healthz` 探测连接自托管服务；`server.allowNavigation: ['*']` 允许动态服务器 origin 在 WebView 内加载，并且 Web 端会把外部链接通过 `@capacitor/browser` 交给 `SFSafariViewController`。
 - **离线错误恢复**：`server.errorPath: 'error.html'` 在服务器不可达或 HTTP 错误时显示本地错误页，展示当前服务器、一键重试或返回配置页切换服务器；Android 的本地 `localhost` 始终在白名单内。
 - **原生体验**：Android 处理系统返回键（WebView 后退 → 否则最小化任务）、状态栏 / 导航栏墨夜配色、启动页与品牌图标（由 `assets/branding/icon-512.png` 生成）、屏幕安全区域适配；iOS 开启后台音频能力（`UIBackgroundModes: audio`）、深色状态栏与启动图 / 图标；Web 端提供 Media Session 锁屏 / 媒体键控制与离线提示。
-- **安全设置**：Android `allowBackup=false`；Android 默认仅白名单本地 `localhost`（外部链接走系统浏览器）；为支持用户填写的局域网 HTTP 自托管地址，Android `usesCleartextTraffic=true` 与 iOS `NSAllowsArbitraryLoads=true` 均为全局生效，公网部署强烈建议使用 HTTPS。应用版本 `0.1.2`，包名 `com.thzxxart.solune`，minSdk 22（Android 5.1）、targetSdk 34、iOS 部署目标 13.0。
+- **安全设置**：Android `allowBackup=false`；Android 默认仅白名单本地 `localhost`（外部链接走系统浏览器）；为支持用户填写的局域网 HTTP 自托管地址，Android `usesCleartextTraffic=true` 与 iOS `NSAllowsArbitraryLoads=true` 均为全局生效，公网部署强烈建议使用 HTTPS。应用版本 `0.1.3`，包名 `com.thzxxart.solune`，minSdk 22（Android 5.1）、targetSdk 34、iOS 部署目标 13.0。
 - **前台日志**：`loggingBehavior: 'debug'`（仅 debug 构建输出 Capacitor 日志）。
 
 ## 目录

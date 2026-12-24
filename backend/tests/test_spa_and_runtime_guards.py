@@ -40,7 +40,7 @@ def test_spa_mounting_static_assets_health_and_security_headers(tmp_path: Path):
 
     with TestClient(app) as tc:
         health = tc.get("/healthz")
-        assert health.status_code == 200 and health.json() == {"status": "ok", "version": "0.1.2"}
+        assert health.status_code == 200 and health.json() == {"status": "ok", "version": "0.1.3"}
         assert health.headers["access-control-allow-origin"] == "*"
         assert health.headers["cache-control"] == "no-store"
         assert health.headers["x-content-type-options"] == "nosniff"
@@ -275,7 +275,10 @@ def test_guarded_http_allowlist_and_requests():
 @pytest.mark.asyncio
 async def test_plugin_kv_set_get_expiry_and_overwrite(bare_ctx):
     kv = PluginKV("demo.plugin", bare_ctx.sessionmaker)
-    assert kv._key("k" * 400) == ("demo.plugin:" + "k" * 400)[:250]
+    long_key = kv._key("k" * 400)
+    assert len(long_key) <= 250 and long_key.startswith("demo.plugin:")
+    assert long_key != ("demo.plugin:" + "k" * 400)[:250]
+    assert long_key == kv._key("k" * 400)
     assert await kv.get("missing") is None
     assert await kv.get("missing", "fallback") == "fallback"
     await kv.set("name", "拾光")

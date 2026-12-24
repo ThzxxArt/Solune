@@ -31,10 +31,13 @@ declare global {
 }
 
 let loading: Promise<void> | null = null
+let loadEpoch = 0
 const appliedThemeTokens = new Set<string>()
 
 function removePluginStyles(): void {
-  document.head.querySelectorAll('link[data-solune-plugin]').forEach((node) => node.remove())
+  document.head
+    .querySelectorAll('link[data-solune-plugin], style[data-solune-plugin-style]')
+    .forEach((node) => node.remove())
 }
 
 function clearThemeTokens(): void {
@@ -46,31 +49,42 @@ function clearThemeTokens(): void {
 
 /** Remove all plugin UI artifacts (used on logout/account switch). */
 export function resetPluginUi(): void {
+  loadEpoch += 1
+  loading = null
   for (const key of Object.keys(pluginUi.slots)) delete pluginUi.slots[key]
   pluginUi.slots = {}
   pluginUi.manifest = { plugins: [], themes: [] }
   pluginUi.loaded = false
-  loading = null
   removePluginStyles()
   clearThemeTokens()
   if (typeof window !== 'undefined' && window.Solune) delete window.Solune
 }
 
+function importUrl(entry: string, force: boolean, version: string): string {
+  const resolved = withBase(entry)
+  if (!force || !/^(?:https?:)?\//.test(resolved)) return resolved
+  return `${resolved}${resolved.includes('?') ? '&' : '?'}v=${encodeURIComponent(version || 'reload')}`
+}
+
 export async function loadUiPlugins(force = false): Promise<void> {
   if (pluginUi.loaded && !force) return
   if (loading) return loading
-  loading = (async () => {
+  const epoch = loadEpoch
+  let request: Promise<void> | null = null
+  request = (async () => {
     try {
       const manifest = await api<PluginUiManifest>('/plugins/ui')
+      if (epoch !== loadEpoch) return
       if (force) {
         removePluginStyles()
         clearThemeTokens()
       }
       pluginUi.manifest = manifest
-      window.Solune = { vue: Vue, version: '0.1.2' }
+      window.Solune = { vue: Vue, version: '0.1.3' }
       // Reset slot registry on (re)load.
       for (const key of Object.keys(pluginUi.slots)) delete pluginUi.slots[key]
       for (const plugin of manifest.plugins) {
+        if (epoch !== loadEpoch) return
         for (const href of plugin.styles || []) {
           const resolved = withBase(href)
           const exists = Array.from(document.head.querySelectorAll('link[data-solune-plugin]')).some(
@@ -85,14 +99,18 @@ export async function loadUiPlugins(force = false): Promise<void> {
           link.dataset.solunePlugin = plugin.id
           document.head.appendChild(link)
         }
+        const stylesBefore = new Set(Array.from(document.head.querySelectorAll('style')))
         try {
-          const mod: any = await import(/* @vite-ignore */ withBase(plugin.entry))
+          const mod: any = await import(
+            /* @vite-ignore */ importUrl(plugin.entry, force, String(plugin.version || ''))
+          )
+          if (epoch !== loadEpoch) return
           const activate = mod?.default?.activate
           if (typeof activate !== 'function') continue
           activate({
             pluginId: plugin.id,
             registerSlot(slot: string, entry: { id?: string; order?: number; component: Component }) {
-              if (!entry?.component) return
+              if (epoch !== loadEpoch || !entry?.component) return
               const list = pluginUi.slots[slot] || (pluginUi.slots[slot] = [])
               const id = `${plugin.id}:${entry.id || list.length}`
               const filtered = list.filter((item) => item.id !== id)
@@ -107,22 +125,32 @@ export async function loadUiPlugins(force = false): Promise<void> {
             },
           })
         } catch (error) {
-          console.warn(`[solune] UI plugin ${plugin.id} failed to load`, error)
+          if (epoch === loadEpoch) console.warn(`[solune] UI plugin ${plugin.id} failed to load`, error)
+        } finally {
+          for (const node of Array.from(document.head.querySelectorAll('style'))) {
+            if (!stylesBefore.has(node)) {
+              ;(node as HTMLStyleElement).dataset.solunePluginStyle = plugin.id
+            }
+          }
         }
       }
+      if (epoch !== loadEpoch) return
       pluginUi.loaded = true
     } catch (error) {
-      console.warn('[solune] failed to load UI plugins', error)
+      if (epoch === loadEpoch) console.warn('[solune] failed to load UI plugins', error)
     } finally {
-      loading = null
+      if (loading === request) loading = null
     }
   })()
-  return loading
+  loading = request
+  return request as Promise<void>
 }
 
 /** Apply the token bundle of the first enabled theme plugin to the document root. */
 export function applyThemeTokens(): void {
   clearThemeTokens()
+  // The bundled light theme owns its palette; don't let dark plugin inline tokens override it.
+  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light') return
   const theme = pluginUi.manifest.themes?.[0]
   if (!theme?.tokens) return
   for (const [key, value] of Object.entries(theme.tokens)) {

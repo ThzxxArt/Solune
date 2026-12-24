@@ -37,14 +37,41 @@ def parse_http_date(value: str | None) -> float:
         return 0.0
 
 
+def _origin(parsed: Any) -> tuple[str, str, int | None]:
+    scheme = str(parsed.scheme or "").lower()
+    host = str(parsed.hostname or "").lower().rstrip(".")
+    port = parsed.port
+    if port is None:
+        port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    return scheme, host, port
+
+
+def _safe_rel_path(value: str) -> str | None:
+    if not value or "\x00" in value or "\r" in value or "\n" in value:
+        return None
+    text = value.replace("\\", "/")
+    parts = [part for part in text.split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." or part.startswith(".") for part in parts):
+        return None
+    return "/".join(parts)
+
+
 def parse_multistatus(
     xml_text: str, base_url: str, root_path: str
 ) -> list[tuple[str, str, bool, int, float]]:
     """Parse a WebDAV multistatus response into ``(href_url, rel_path, is_collection, size, mtime)``."""
 
-    root = ET.fromstring(xml_text)
-    root_prefix = root_path.rstrip("/")
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"WebDAV 返回了无效的 XML：{exc}") from exc
+    base_parsed = urlparse(base_url)
+    base_origin = _origin(base_parsed)
+    root_prefix = (
+        unquote(urlparse(root_path).path).rstrip("/") if "://" in root_path else root_path.rstrip("/")
+    )
     out: list[tuple[str, str, bool, int, float]] = []
+    seen_rels: set[str] = set()
     for response in root.iter():
         if _local(response.tag) != "response":
             continue
@@ -53,14 +80,21 @@ def parse_multistatus(
             continue
         href = (href_el.text or "").strip()
         absolute = urljoin(base_url, href)
-        parsed_path = unquote(urlparse(absolute).path)
+        parsed_url = urlparse(absolute)
+        if _origin(parsed_url) != base_origin:
+            continue
+        parsed_path = unquote(parsed_url.path)
+        if "\\" in parsed_path or "\x00" in parsed_path:
+            continue
         if parsed_path.rstrip("/") == root_prefix.rstrip("/"):
             continue
         if root_prefix and not parsed_path.startswith(root_prefix.rstrip("/") + "/"):
             continue
-        rel = parsed_path[len(root_prefix.rstrip("/")) :].lstrip("/")
-        if not rel:
+        rel_raw = parsed_path[len(root_prefix.rstrip("/")) :].lstrip("/")
+        rel = _safe_rel_path(rel_raw)
+        if not rel or rel in seen_rels:
             continue
+        seen_rels.add(rel)
         is_collection = False
         size = 0
         mtime = 0.0
@@ -70,7 +104,7 @@ def parse_multistatus(
                 is_collection = any(_local(child.tag) == "collection" for child in element)
             elif name == "getcontentlength":
                 try:
-                    size = int((element.text or "0").strip() or 0)
+                    size = max(0, int((element.text or "0").strip() or 0))
                 except ValueError:
                     size = 0
             elif name == "getlastmodified":
@@ -94,17 +128,30 @@ class WebdavBackend(RemoteCacheBackend):
         url = str(self.config.get("url") or "").strip().rstrip("/")
         if not url:
             raise ValueError("WebDAV 存储缺少 url 配置")
+        parsed_url = urlparse(url)
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
+            raise ValueError("WebDAV 存储 url 必须是有效的 http(s) 地址")
         self.url = url
         self.base_url = url + "/"
+        self._origin = _origin(parsed_url)
         if client is not None:
             self.client = client
         else:
             username = str(self.config.get("username") or "")
             password = str(self.config.get("password") or "")
-            verify = bool(self.config.get("verify_tls", True))
+            raw_verify = self.config.get("verify_tls", True)
+            if isinstance(raw_verify, str):
+                verify = raw_verify.strip().lower() not in {"0", "false", "no", "off"}
+            else:
+                verify = bool(raw_verify)
+            try:
+                timeout_seconds = float(self.config.get("timeout_seconds") or 30.0)
+            except (TypeError, ValueError):
+                timeout_seconds = 30.0
+            timeout_seconds = max(1.0, min(300.0, timeout_seconds))
             self.client = httpx.Client(
                 auth=(username, password) if username else None,
-                timeout=httpx.Timeout(float(self.config.get("timeout_seconds") or 30.0)),
+                timeout=httpx.Timeout(timeout_seconds),
                 follow_redirects=True,
                 verify=verify,
             )
@@ -112,6 +159,9 @@ class WebdavBackend(RemoteCacheBackend):
     def _root_url(self, root_path: str) -> str:
         raw = root_path.strip()
         if raw.startswith("http://") or raw.startswith("https://"):
+            parsed = urlparse(raw)
+            if _origin(parsed) != self._origin:
+                raise ValueError("WebDAV 路径不能指向其它主机")
             return raw.rstrip("/") + "/"
         return f"{self.url}/{raw.lstrip('/')}" if raw.strip("/") else f"{self.url}/"
 
@@ -135,26 +185,34 @@ class WebdavBackend(RemoteCacheBackend):
         root_path_part = unquote(urlparse(root_url).path)
         collected: list[RemoteFile] = []
         visited: set[str] = set()
+        seen_files: set[str] = set()
         queue = [root_url]
         while queue:
             current = queue.pop(0)
-            if current in visited or len(visited) > 200:
+            if current in visited or len(visited) > 2000:
                 continue
             visited.add(current)
             response = self._propfind(current, depth="1")
             if response.status_code not in (200, 207):
                 raise RuntimeError(f"WebDAV PROPFIND 失败（HTTP {response.status_code}）")
-            for absolute, rel, is_collection, size, mtime in parse_multistatus(
-                response.text, current, root_path_part
-            ):
+            try:
+                entries = parse_multistatus(response.text, current, root_path_part)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from exc
+            for absolute, rel, is_collection, size, mtime in entries:
                 if is_collection:
                     directory_url = absolute if absolute.endswith("/") else absolute + "/"
-                    queue.append(directory_url)
-                else:
+                    if directory_url not in visited:
+                        queue.append(directory_url)
+                elif rel not in seen_files:
+                    seen_files.add(rel)
                     collected.append(RemoteFile(rel_path=rel, remote_id=absolute, size=size, mtime=mtime))
         return collected
 
     def download_remote(self, remote_id: str, root_path: str, rel_path: str, local_path: Path) -> None:
+        parsed = urlparse(remote_id)
+        if parsed.scheme not in {"http", "https"} or _origin(parsed) != self._origin:
+            raise RuntimeError("WebDAV 下载地址不在当前服务器范围内")
         with self.client.stream("GET", remote_id) as response:
             if response.status_code != 200:
                 raise RuntimeError(f"WebDAV 下载失败（HTTP {response.status_code}）")

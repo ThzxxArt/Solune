@@ -230,10 +230,17 @@ class StorageManager:
         storage_id = str(getattr(file, "storage_id", "local") or "local")
         if storage_id in ("", "local"):
             try:
+                from .models import Storage
+
+                local_storage = await db.get(Storage, "local")  # type: ignore[attr-defined]
+                if local_storage is not None and not getattr(local_storage, "enabled", True):
+                    return self._unavailable_path(rel_path)
+            except Exception:
+                pass
+            try:
                 return safe_join(Path(root_path).expanduser(), rel_path)
             except ValueError:
                 return self._unavailable_path(rel_path)
-        fallback = Path(root_path).expanduser() / rel_path
         try:
             from .models import Storage
 
@@ -242,8 +249,13 @@ class StorageManager:
             storage = None
         if storage is None:
             return self._unavailable_path(rel_path)
+        if not getattr(storage, "enabled", True):
+            return self._unavailable_path(rel_path)
         if getattr(storage, "plugin_id", "local") in ("", "local"):
-            return fallback
+            try:
+                return safe_join(Path(root_path).expanduser(), rel_path)
+            except ValueError:
+                return self._unavailable_path(rel_path)
         backend = self.backend_for(
             str(storage.plugin_id), dict(getattr(storage, "config", {}) or {}), storage_id=storage_id
         )

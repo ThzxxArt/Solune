@@ -634,7 +634,12 @@ async def test_notify_webhook_plugin_delivers_events():
         "item.imported",
         "library.scanned",
     ]
-    assert parse_events("*") == ["*"]
+    assert parse_events("*") == [
+        "item.imported",
+        "item.metadata.updated",
+        "library.scanned",
+        "watchlist.new_episode",
+    ]
 
     plugin = NotifyWebhookPlugin()
     ctx, events, registry, http = _fake_ctx(

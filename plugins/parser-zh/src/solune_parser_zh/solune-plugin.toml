@@ -1,7 +1,7 @@
 [plugin]
 id = "parser.zh"
 name = "中文文件名解析规则包"
-version = "0.1.2"
+version = "0.1.3"
 solune_api = ">=1.0,<2.0"
 type = ["capability"]
 description = "识别字幕组发布格式、国产剧 SxxExx、综艺日期/期数、短剧合集、电影年份等中文常见命名。纯声明式，无需写代码。"
@@ -40,11 +40,18 @@ id = "fansub-bracket"
 example = "[桜都字幕组][葬送的芙莉莲][01][1080p][简繁日内封]"
 pattern = '''^\[(?P<group>[^\]]{2,24})\]\s*\[(?P<title>[^\]]{1,80})\](?:\s*\[(?P<episode>\d{1,3})(?:v\d)?\])?'''
 
-# 字幕组格式变体：【字幕组】剧名 - 01 [1080P]
+# 字幕组格式变体：【字幕组】葬送的芙莉莲 - 01 [1080P] / [字幕组] 葬送的芙莉莲 - 01 [1080P]
 [[capabilities.meta.rules]]
 id = "fansub-dash"
 example = "【幻月字幕组】葬送的芙莉莲 - 01 [1080P]"
-pattern = '''^【(?P<group>[^】]{2,24})】\s*(?P<title>.+?)\s*[-–—]\s*(?P<episode>\d{1,3})\b'''
+pattern = '''^[\[【](?P<group>[^\]】]{2,24})[\]】]\s*(?P<title>.+?)\s*[-–—]\s*(?P<episode>\d{1,3})(?:v\d)?\b'''
+
+# 裸剧名连集数：葬送的芙莉莲 - 03 [1080P] / 某剧 - E12（仅剧集/综艺/短剧）
+[[capabilities.meta.rules]]
+id = "plain-dash-episode"
+example = "葬送的芙莉莲 - 03 [1080P]"
+kinds = ["series", "variety", "short_drama"]
+pattern = '''^(?P<title>.+?)\s*[-–—]\s*(?:E|EP)?(?P<episode>\d{1,3})(?:v\d)?\s*(?:[\[\(].*)?$'''
 
 # 综艺：名称.20240512 / 名称 2024-05-12
 [[capabilities.meta.rules]]
@@ -56,7 +63,7 @@ pattern = '''^(?P<title>.+?)[.\s_-]+(?P<air_date>(?:19|20)\d{2}[-._]?(?:0[1-9]|1
 [[capabilities.meta.rules]]
 id = "variety-episode"
 example = "奔跑吧 第12期"
-pattern = '''^(?P<title>.+?)[.\s_-]*第\s*(?P<episode>[0-9零一二三四五六七八九十百千两]+)\s*期'''
+pattern = '''^(?P<title>.+?)[.\s_-]*第\s*(?P<episode_cn>[0-9零一二三四五六七八九十百千两]+)\s*期'''
 
 # 短剧合集：《剧名》1-80集全 / 剧名(1-100集)
 [[capabilities.meta.rules]]

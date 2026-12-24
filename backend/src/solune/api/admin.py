@@ -173,10 +173,15 @@ async def _validate_paths(
                 raise api_error(422, "invalid_path", f"路径不存在或不是目录：{raw}")
             resolved = str(expanded.resolve())
         else:
+            if not getattr(storage, "enabled", True):
+                raise api_error(422, "invalid_path", f"存储已停用：{storage.name}")
             remote_path = raw if raw.startswith("/") else f"/{raw}"
-            backend = ctx.storages.backend_for(
-                storage.plugin_id, dict(storage.config or {}), storage_id=storage.id
-            )
+            try:
+                backend = ctx.storages.backend_for(
+                    storage.plugin_id, dict(storage.config or {}), storage_id=storage.id
+                )
+            except Exception as exc:
+                raise api_error(422, "storage_unavailable", f"存储配置无效：{exc}") from None
             if backend is None:
                 raise api_error(422, "storage_unavailable", f"存储插件不可用：{storage.plugin_id}")
             try:
@@ -623,7 +628,7 @@ def _storage_public(row: Storage) -> dict[str, Any]:
         "name": row.name,
         "config": row.config or {},
         "enabled": bool(row.enabled),
-        "builtin": row.plugin_id == "local",
+        "builtin": row.id == "local",
     }
 
 
@@ -702,7 +707,7 @@ async def admin_delete_storage(
     row = await db.get(Storage, storage_id)
     if row is None:
         raise api_error(404, "storage_not_found", "存储不存在")
-    if row.plugin_id == "local":
+    if row.id == "local":
         raise api_error(422, "local_storage_protected", "内置本地存储不可删除")
     used = int(
         (

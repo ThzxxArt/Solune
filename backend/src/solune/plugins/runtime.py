@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import inspect
 import re
 from dataclasses import dataclass, field
@@ -319,11 +320,14 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.2 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.3 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:
-        host = (urlparse(str(url)).hostname or "").lower().rstrip(".")
+        parsed = urlparse(str(url))
+        if parsed.scheme not in {"http", "https"}:
+            return False
+        host = (parsed.hostname or "").lower().rstrip(".")
         if not host:
             return False
         for pattern in self._allowed:
@@ -337,8 +341,11 @@ class GuardedHttp:
         return False
 
     def _guard(self, url: str) -> None:
+        parsed = urlparse(str(url))
+        if parsed.scheme not in {"http", "https"}:
+            raise PermissionError(f"plugin {self.plugin_id!r} may only access http(s) URLs")
         if not self.is_allowed(url):
-            host = urlparse(str(url)).hostname or str(url)
+            host = parsed.hostname or str(url)
             raise PermissionError(
                 f"plugin {self.plugin_id!r} is not permitted to access {host!r} "
                 "(declare it under [permissions].net.outbound)"
@@ -375,7 +382,15 @@ class GuardedHttp:
                     request_kwargs["headers"] = {
                         key: value
                         for key, value in headers.items()
-                        if key.lower() not in {"authorization", "cookie"}
+                        if key.lower()
+                        not in {
+                            "authorization",
+                            "cookie",
+                            "api-key",
+                            "x-api-key",
+                            "x-auth-token",
+                            "proxy-authorization",
+                        }
                     }
             with contextlib.suppress(Exception):
                 await last_response.aclose()
@@ -400,7 +415,11 @@ class PluginKV:
         self._sessionmaker = sessionmaker
 
     def _key(self, key: str) -> str:
-        return f"{self.plugin_id}:{key}"[:250]
+        value = f"{self.plugin_id}:{key}"
+        if len(value) <= 250:
+            return value
+        digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+        return f"{self.plugin_id}:{digest}"[:250]
 
     async def get(self, key: str, default: Any = None) -> Any:
         async with self._sessionmaker() as session:

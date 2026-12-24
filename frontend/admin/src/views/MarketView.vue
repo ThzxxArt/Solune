@@ -97,7 +97,9 @@ async function uninstall(plugin: any) {
         <span class="market-meta__icon"><Store :size="18" /></span>
         <div>
           <strong>{{ marketName || t('插件市场') }}</strong>
-          <small v-if="sources.length">{{ t('{sources} 个索引源 · 已安装 {installed} · 可更新 {updates}', { sources: sources.length, installed: installedCount, updates: updatesCount }) }}</small>
+          <small v-if="loading">{{ t('正在读取市场信息…') }}</small>
+          <small v-else-if="error">{{ t('索引源不可用') }}</small>
+          <small v-else-if="sources.length">{{ t('{sources} 个索引源 · 已安装 {installed} · 可更新 {updates}', { sources: sources.length, installed: installedCount, updates: updatesCount }) }}</small>
           <small v-else>{{ t('尚未配置索引源') }}</small>
         </div>
       </div>
@@ -171,7 +173,7 @@ async function uninstall(plugin: any) {
             </n-button>
             <template v-else>
               <n-button
-                v-if="plugin.updateAvailable"
+                v-if="plugin.updateAvailable && plugin.installedSource === 'data-dir'"
                 type="primary"
                 size="small"
                 :disabled="!plugin.signatureValid"
@@ -185,6 +187,7 @@ async function uninstall(plugin: any) {
                 size="small"
                 secondary
                 disabled
+                :title="plugin.installedSource !== 'data-dir' ? t('内置插件随 Solune 版本更新') : undefined"
               >
                 <template #icon><PackageCheck :size="14" /></template>{{ t('已是最新') }}
               </n-button>

@@ -1,7 +1,7 @@
 [plugin]
 id = "kinds.core"
 name = "核心影视 · 电影 / 电视剧"
-version = "0.1.2"
+version = "0.1.3"
 solune_api = ">=1.0,<2.0"
 type = ["capability"]
 description = "定义电影与电视剧两种媒体类型：目录结构、可识别扩展名、排序与展示信息。完全声明式，无需内核为它们写一行专属代码。"
@@ -22,7 +22,7 @@ label = "电影"
 label_en = "Movies"
 icon = "film"
 structure = "single"
-extensions = ["mp4", "mkv", "avi", "mov", "ts", "m2ts", "flv", "wmv", "webm", "m4v", "rmvb"]
+extensions = ["mp4", "mkv", "avi", "mov", "ts", "m2ts", "flv", "wmv", "webm", "m4v", "rmvb", "mpg", "mpeg"]
 accent = "#F6B64B"
 order = 10
 sort_default = "recent"
@@ -41,7 +41,7 @@ label_en = "TV Series"
 icon = "tv"
 structure = "series"
 episode_label = "集"
-extensions = ["mp4", "mkv", "avi", "mov", "ts", "m2ts", "flv", "wmv", "webm", "m4v", "rmvb"]
+extensions = ["mp4", "mkv", "avi", "mov", "ts", "m2ts", "flv", "wmv", "webm", "m4v", "rmvb", "mpg", "mpeg"]
 accent = "#5B8CFF"
 order = 20
 sort_default = "recent"

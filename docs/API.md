@@ -258,6 +258,8 @@ WebSocket 消息（JSON 文本帧）：
 
 ## 8. 插件与前端扩展
 
+> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.3" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
+
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/plugins/ui` | 登录 | 已启用 UI 插件的远程模块入口、样式、插槽，以及主题令牌 `{ plugins: [...], themes: [...] }` |
@@ -272,7 +274,7 @@ WebSocket 消息（JSON 文本帧）：
 | GET / POST | `/admin/libraries` | 列表（含 `paths`、`scanJob`、`storages`） / 新建 `{ name, kind, paths: [{ rootPath, exclude?, storageId? }], options? }` |
 | PATCH / DELETE | `/admin/libraries/{id}` | 更新名称/路径（移除的路径下文件会被标记缺失） / 删除媒体库（不删磁盘文件） |
 | POST | `/admin/libraries/{id}/scan` | `{ full?: false }` → `{ jobId, job }`（按 libraryId 去重） |
-| GET / POST | `/admin/storages` | 存储后端实例与可用插件（内置 `local`、`storage.webdav`、`storage.smb`、`storage.cloud`） / 新建 `{ pluginId, name, config, enabled? }` |
+| GET / POST | `/admin/storages` | 存储后端实例与可用插件（内置 `local`、`storage.webdav`、`storage.smb`、`storage.cloud`） / 新建 `{ pluginId, name, config, enabled? }`（`enabled=false` 的存储不可用于新增媒体库路径、扫描或文件解析；仅内置 `id="local"` 的本地存储受删除保护） |
 | PATCH / DELETE | `/admin/storages/{id}` | 修改名称/配置/启停 / 删除（内置 local 与仍被媒体库路径引用的存储受保护） |
 | GET | `/posters/templates` | 分享海报模板列表（`classic` / `cinema` / `minimal` / `aurora`） |
 | GET | `/admin/review` | 待确认队列：条目 + 文件 + 候选（含外部海报 URL）；查询参数 `limit` / `offset` |
@@ -286,7 +288,7 @@ WebSocket 消息（JSON 文本帧）：
 | GET | `/admin/plugins` | 插件清单、状态、权限、能力、配置 Schema、扩展点注册表 |
 | POST | `/admin/plugins/reload` | 重新扫描插件源（新落盘插件默认停用） |
 | POST | `/admin/plugins/{id}/enable\|disable\|restart` | 热启停 / 重启，返回最新插件条目 |
-| PUT | `/admin/plugins/{id}/config` | 保存配置并热重启插件：`{ config: {…} }` |
+| PUT | `/admin/plugins/{id}/config` | 保存配置并热重启插件：`{ config: {…} }`；若热重启失败仍返回保存后的插件条目并带 `item.status: "error"` 与 `item.error`，管理后台会明确提示重启失败 |
 | GET | `/admin/jobs` | 任务列表：`status`、`type`、分页；响应含 `items,total,page,pageSize,types`（已注册任务类型用于筛选） |
 | GET | `/admin/jobs/{id}` | 单个任务 |
 | POST | `/admin/jobs/{id}/cancel` / `retry` | 取消 / 重新排队（`failed`、`cancelled` 可重试） |

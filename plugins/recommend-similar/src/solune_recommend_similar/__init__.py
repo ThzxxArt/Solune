@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,8 @@ class WeightedSimilarity:
     """Pure scorer: ``score(base, candidate) -> float`` (higher is more similar)."""
 
     def score(self, base: dict[str, Any], candidate: dict[str, Any]) -> float:
+        if not isinstance(base, dict) or not isinstance(candidate, dict):
+            return 0.0
         if base.get("id") == candidate.get("id"):
             return -100.0
         base_genres = set(base.get("genres") or [])
@@ -25,16 +28,20 @@ class WeightedSimilarity:
             score += 0.8  # genre fingerprint matches exactly
         score += len(base_tags & cand_tags) * 1.0
         if base.get("year") and candidate.get("year"):
-            gap = abs(int(base["year"]) - int(candidate["year"]))
+            try:
+                gap = abs(int(base["year"]) - int(candidate["year"]))
+            except (TypeError, ValueError):
+                gap = None
             if gap == 0:
                 score += 0.6
-            elif gap <= 2:
+            elif gap is not None and gap <= 2:
                 score += 0.3
-            elif gap <= 5:
+            elif gap is not None and gap <= 5:
                 score += 0.1
         if base.get("collection") and base.get("collection") == candidate.get("collection"):
             score += 4.0
-        score += float(candidate.get("rating") or 0.0) * 0.15
+        with contextlib.suppress(TypeError, ValueError):
+            score += float(candidate.get("rating") or 0.0) * 0.15
         return score
 
 

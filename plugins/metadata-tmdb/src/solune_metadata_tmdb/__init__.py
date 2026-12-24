@@ -22,6 +22,7 @@ from solune_plugin_sdk import (
 API_BASE = "https://api.themoviedb.org/3"
 IMAGE_BASE = "https://image.tmdb.org/t/p"
 _CACHE_TTL = 7 * 86400
+_MAX_EPISODE_SEASONS = 12
 _SUPPORTED_KINDS = {"movie", "series", "variety", "short_drama"}
 
 _AGE_RATINGS = {
@@ -170,7 +171,7 @@ class TmdbProvider:
             return []
         is_tv = query.kind != "movie"
         media = "tv" if is_tv else "movie"
-        cache_key = f"tmdb:s:{media}:{self.language}:{query.title}:{query.year or ''}"
+        cache_key = f"tmdb:s:{media}:{self.base_url}:{self.language}:{query.title}:{query.year or ''}"
         data = await self.ctx.kv.get(cache_key)
         if data is None:
             params: dict[str, Any] = {
@@ -181,12 +182,23 @@ class TmdbProvider:
             if query.year:
                 params["first_air_date_year" if is_tv else "year"] = query.year
             data = await self._get(f"/search/{media}", params)
-            if data is None:
+            if not isinstance(data, dict):
                 return []
             await self.ctx.kv.set(cache_key, data, ttl_seconds=_CACHE_TTL)
+        if not isinstance(data, dict):
+            return []
+        results = data.get("results")
+        if not isinstance(results, list):
+            return []
         candidates: list[MetadataCandidate] = []
-        for result in (data.get("results") or [])[:8]:
+        for result in results[:8]:
+            if not isinstance(result, dict) or not result.get("id"):
+                continue
             date = result.get("release_date") or result.get("first_air_date") or ""
+            try:
+                popularity = float(result.get("popularity") or 0)
+            except (TypeError, ValueError):
+                popularity = 0.0
             candidates.append(
                 MetadataCandidate(
                     provider="tmdb",
@@ -197,7 +209,7 @@ class TmdbProvider:
                     overview=result.get("overview") or "",
                     poster_url=self._image(result.get("poster_path"), "w780"),
                     backdrop_url=self._image(result.get("backdrop_path"), "w1280"),
-                    score=min(1.0, float(result.get("popularity") or 0) / 100.0),
+                    score=min(1.0, popularity / 100.0),
                     payload={"media_type": media},
                 )
             )
@@ -207,6 +219,8 @@ class TmdbProvider:
         if not self._enabled() or not candidate.external_id:
             return None
         media = str(candidate.payload.get("media_type") or "movie")
+        if media not in {"movie", "tv"}:
+            return None
         data = await self._get(
             f"/{media}/{candidate.external_id}",
             {
@@ -215,7 +229,7 @@ class TmdbProvider:
                 "include_image_language": f"{self.language_code},en,null",
             },
         )
-        if not data:
+        if not isinstance(data, dict) or not data:
             return None
 
         title = data.get("title") or data.get("name") or candidate.title
@@ -258,42 +272,59 @@ class TmdbProvider:
             if len(cast) >= 32:
                 break
 
-        season_rows = data.get("seasons") or []
+        season_rows = data.get("seasons") if isinstance(data.get("seasons"), list) else []
         seasons: list[dict[str, Any]] = []
+        valid_seasons: list[tuple[int, dict[str, Any]]] = []
         if media == "tv":
             for season in season_rows:
+                if not isinstance(season, dict):
+                    continue
                 season_number = season.get("season_number")
                 if season_number is None:
                     continue
+                try:
+                    number = int(season_number)
+                except (TypeError, ValueError):
+                    continue
+                valid_seasons.append((number, season))
+            valid_seasons.sort(key=lambda item: item[0])
+            for number, season in valid_seasons:
                 seasons.append(
                     {
-                        "season_number": int(season_number),
+                        "season_number": number,
                         "name": str(season.get("name") or ""),
                         "overview": str(season.get("overview") or ""),
                         "air_date": season.get("air_date") or None,
                         "poster_url": self._image(season.get("poster_path"), "w780"),
-                        "backdrop_url": self._image(season.get("poster_path"), "w1280"),
+                        "backdrop_url": self._image(
+                            season.get("backdrop_path") or season.get("poster_path"), "w1280"
+                        ),
                         "episode_count": season.get("episode_count"),
                     }
                 )
 
         episodes: list[EpisodeInfo] = []
-        if media == "tv" and 0 < len(season_rows) <= 12:
-            for season in season_rows:
-                season_number = season.get("season_number")
-                if season_number is None:
-                    continue
+        if media == "tv" and valid_seasons:
+            for number, _season in valid_seasons[:_MAX_EPISODE_SEASONS]:
                 season_data = await self._get(
-                    f"/tv/{candidate.external_id}/season/{season_number}", {"language": self.language}
+                    f"/tv/{candidate.external_id}/season/{number}", {"language": self.language}
                 )
-                for episode in (season_data or {}).get("episodes") or []:
-                    number = episode.get("episode_number")
-                    if number is None:
+                if not isinstance(season_data, dict):
+                    continue
+                for episode in season_data.get("episodes") or []:
+                    if not isinstance(episode, dict):
+                        continue
+                    episode_number = episode.get("episode_number")
+                    if episode_number is None:
+                        continue
+                    try:
+                        episode_num = int(episode_number)
+                    except (TypeError, ValueError):
                         continue
                     episodes.append(
                         EpisodeInfo(
-                            season_number=int(season_number),
-                            episode_number=int(number),
+                            season_number=number,
+                            episode_number=episode_num,
                             title=str(episode.get("name") or ""),
                             overview=str(episode.get("overview") or ""),
                             air_date=episode.get("air_date") or None,

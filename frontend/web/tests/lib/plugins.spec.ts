@@ -39,7 +39,7 @@ describe('loadUiPlugins', () => {
     expect(mockedApi).toHaveBeenCalledWith('/plugins/ui')
     expect(pluginUi.loaded).toBe(true)
     expect(pluginUi.manifest.themes).toHaveLength(1)
-    expect((window as any).Solune.version).toBe('0.1.2')
+    expect((window as any).Solune.version).toBe('0.1.3')
     expect((window as any).Solune.vue).toBeTruthy()
     expect(pluginUi.manifest.themes).toHaveLength(1)
     const links = document.head.querySelectorAll('link[data-solune-plugin="demo"]')
@@ -128,6 +128,23 @@ describe('loadUiPlugins', () => {
     expect(pluginUi.loaded).toBe(true)
   })
 
+  it('ignores stale manifest results after logout reset', async () => {
+    let resolveApi!: (v: any) => void
+    mockedApi.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveApi = resolve
+        }),
+    )
+    const pending = loadUiPlugins()
+    resetPluginUi()
+    resolveApi({ plugins: [demoPlugin], themes: [] })
+    await pending
+    expect(pluginUi.loaded).toBe(false)
+    expect(pluginUi.slots).toEqual({})
+    expect(pluginUi.manifest.plugins).toEqual([])
+  })
+
   it('logs a warning and keeps loaded false when manifest request fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     mockedApi.mockRejectedValueOnce(new Error('network'))
@@ -187,11 +204,30 @@ describe('applyThemeTokens', () => {
     link.rel = 'stylesheet'
     link.dataset.solunePlugin = 'demo'
     document.head.appendChild(link)
+    const style = document.createElement('style')
+    style.dataset.solunePluginStyle = 'demo'
+    document.head.appendChild(style)
     pluginUi.slots = { 'home.sections': [] }
     pluginUi.loaded = true
     resetPluginUi()
     expect(document.head.querySelectorAll('link[data-solune-plugin]').length).toBe(0)
+    expect(document.head.querySelectorAll('style[data-solune-plugin-style]').length).toBe(0)
     expect(pluginUi.loaded).toBe(false)
     expect(pluginUi.manifest).toEqual({ plugins: [], themes: [] })
+  })
+
+  it('does not override the bundled light theme with dark plugin tokens', () => {
+    document.documentElement.dataset.theme = 'light'
+    pluginUi.manifest = {
+      plugins: [],
+      themes: [
+        { id: 'aurora', pluginId: 'theme.aurora', label: 'Aurora', description: '', tokens: { '--sol-gold': '#F6B64B' } },
+      ],
+    }
+    applyThemeTokens()
+    expect(document.documentElement.style.getPropertyValue('--sol-gold')).toBe('')
+    delete document.documentElement.dataset.theme
+    applyThemeTokens()
+    expect(document.documentElement.style.getPropertyValue('--sol-gold')).toBe('#F6B64B')
   })
 })

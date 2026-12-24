@@ -168,7 +168,24 @@ class Scanner:
                 storage_row = storage_rows.get(row.storage_id)
                 plugin_id = storage_row.plugin_id if storage_row is not None else "local"
                 config = dict(storage_row.config or {}) if storage_row is not None else {}
-                backend = self.ctx.storages.backend_for(plugin_id, config, storage_id=row.storage_id)
+                if storage_row is not None and not getattr(storage_row, "enabled", True):
+                    logger.warning(
+                        "storage disabled for library path",
+                        storage=plugin_id,
+                        storage_id=row.storage_id,
+                        path=row.root_path,
+                    )
+                    continue
+                try:
+                    backend = self.ctx.storages.backend_for(plugin_id, config, storage_id=row.storage_id)
+                except Exception:
+                    logger.exception(
+                        "storage backend unavailable for library path",
+                        storage=plugin_id,
+                        storage_id=row.storage_id,
+                        path=row.root_path,
+                    )
+                    continue
                 if backend is None:
                     logger.warning(
                         "storage backend unavailable for library path",
@@ -192,18 +209,32 @@ class Scanner:
             )
 
         await self._report(progress, 0.02, "正在枚举文件…")
-        entries = await asyncio.to_thread(self._enumerate, spec, path_specs)
+        entries, failed_pairs = await asyncio.to_thread(
+            self._enumerate,
+            spec,
+            path_specs,
+            progress.is_cancelled if progress is not None else None,
+        )
+        if progress is not None:
+            progress.check_cancelled()
         stats.found = len(entries)
         await self._report(progress, 0.06, f"发现 {len(entries)} 个媒体文件，正在比对…")
 
-        changed_ids, new_entries = await self._reconcile(spec, library_id, entries, stats, path_specs)
+        changed_ids, new_entries = await self._reconcile(
+            spec, library_id, entries, stats, path_specs, failed_pairs=failed_pairs
+        )
         await self._report(
             progress, 0.1, f"新增 {len(new_entries)}，变更 {len(changed_ids)}，移动 {stats.moved}"
         )
 
         # Re-probe files whose content changed at the same location.
         for file_id, changed_entry in changed_ids:
-            await self._refresh_changed_file(spec, file_id, changed_entry)
+            try:
+                await self._refresh_changed_file(spec, file_id, changed_entry)
+            except Exception:
+                stats.failed += 1
+                stats.errors.append(f"{changed_entry.rel_path}: 刷新文件信息失败")
+                logger.exception("failed to refresh changed file", path=changed_entry.abs_path)
 
         parser = NameParser(self.ctx.registry)
         top_targets: dict[str, bool] = {}  # top item id → is_new
@@ -319,13 +350,21 @@ class Scanner:
     # -- enumeration / reconciliation -------------------------------------------------
 
     def _enumerate(
-        self, spec: KindSpec, path_specs: list[tuple[str, str, list[str], object]]
-    ) -> list[FoundEntry]:
+        self,
+        spec: KindSpec,
+        path_specs: list[tuple[str, str, list[str], object]],
+        should_cancel: object = None,
+    ) -> tuple[list[FoundEntry], set[tuple[str, str]]]:
         extensions = set(spec.extensions)
         out: list[FoundEntry] = []
+        failed: set[tuple[str, str]] = set()
         for storage_id, root_path, excludes, backend in path_specs:
+            if callable(should_cancel) and should_cancel():
+                break
             try:
-                for found in backend.walk(root_path, extensions, excludes):  # type: ignore[attr-defined]
+                for found in backend.walk(  # type: ignore[attr-defined]
+                    root_path, extensions, excludes, should_cancel=should_cancel
+                ):
                     out.append(
                         FoundEntry(
                             storage_id=storage_id,
@@ -338,7 +377,8 @@ class Scanner:
                     )
             except Exception:
                 logger.exception("failed to enumerate library path", root=root_path)
-        return out
+                failed.add((storage_id, root_path))
+        return out, failed
 
     async def _reconcile(
         self,
@@ -347,7 +387,10 @@ class Scanner:
         entries: list[FoundEntry],
         stats: ScanStats,
         path_specs: list[tuple[str, str, list[str], object]],
+        *,
+        failed_pairs: set[tuple[str, str]] | None = None,
     ) -> tuple[list[tuple[str, FoundEntry]], list[FoundEntry]]:
+        failed_pairs = failed_pairs or set()
         storage_pairs = {(storage_id, root) for storage_id, root, _exclude, _backend in path_specs}
         async with self.ctx.sessionmaker() as session:
             # Only files belonging to this library and its current (storage, root) pairs are in scope;
@@ -442,9 +485,13 @@ class Scanner:
                 new_entries.append(entry)
 
             for f in db_files:
-                if f.id not in seen_ids and f.missing_at is None:
-                    f.missing_at = utcnow()
-                    stats.missing += 1
+                if f.id in seen_ids or f.missing_at is not None:
+                    continue
+                if (f.storage_id, f.root_path) in failed_pairs:
+                    # Remote enumeration failed for this path: never mark its files missing.
+                    continue
+                f.missing_at = utcnow()
+                stats.missing += 1
             await session.commit()
             stats.updated = len(changed)
         return changed, new_entries
@@ -476,7 +523,12 @@ class Scanner:
                 file.audio_codec = probe.audio_codec
                 file.bitrate = probe.bitrate
                 file.probe = probe.raw
-                await session.execute(delete(MediaStream).where(MediaStream.file_id == file_id))
+                await session.execute(
+                    delete(MediaStream).where(
+                        MediaStream.file_id == file_id,
+                        MediaStream.is_external.is_(False),
+                    )
+                )
                 for stream in probe.streams:
                     session.add(self._stream_row(file_id, stream))
             elif info:

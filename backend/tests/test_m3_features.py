@@ -892,7 +892,8 @@ def test_opensubtitles_and_assrt_plugins():
         }
     ]
     downloaded = asyncio.run(provider.download("777", {"file_id": 777, "language": "zh-cn"}))
-    assert "Hi" in downloaded["content"] and downloaded["filename"] == "show.s01e02.zh.srt"
+    assert isinstance(downloaded["content"], bytes) and b"Hi" in downloaded["content"]
+    assert downloaded["filename"] == "show.s01e02.zh.srt"
     assert downloaded["language"] == "zh-cn"
     # disabled / error paths
     assert (
@@ -974,7 +975,8 @@ def test_opensubtitles_and_assrt_plugins():
     a_results = asyncio.run(a_provider.search({"title": "三体", "language": "zh"}))
     assert a_results[0]["id"] == "55" and a_results[0]["language"] == "简" and a_results[0]["downloads"] == 5
     a_dl = asyncio.run(a_provider.download("55", {"id": 55, "language": "zh"}))
-    assert "三体台词" in a_dl["content"] and a_dl["filename"] == "santi.srt"
+    assert isinstance(a_dl["content"], bytes) and "三体台词" in a_dl["content"].decode("utf-8")
+    assert a_dl["filename"] == "santi.srt"
     assert (
         asyncio.run(AssrtProvider(plugin_ctx({"enabled": False}, assrt_handler)).search({"title": "x"})) == []
     )

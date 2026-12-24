@@ -14,8 +14,11 @@ from solune_plugin_sdk import (
     PluginContext,
 )
 
-USER_AGENT = "Solune/0.1.2 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.3 (https://github.com/ThzxxArt/Solune)"
 SUBJECT_TYPE_ANIME = 2
+EPISODE_PAGE_SIZE = 100
+MAX_EPISODE_PAGES = 20
+SEARCH_CACHE_TTL = 7 * 86400
 
 
 def _year(value: Any) -> int | None:
@@ -57,15 +60,18 @@ def parse_subject(payload: Any, *, external_id: str) -> MetadataResult | None:
     if not isinstance(payload, dict) or not payload.get("id"):
         return None
     images = payload.get("images") or {}
+    if not isinstance(images, dict):
+        images = {}
     rating = payload.get("rating") or {}
     name_cn = str(payload.get("name_cn") or "").strip()
     name = str(payload.get("name") or "").strip()
     title = name_cn or name
     if not title:
         return None
+    raw_tags = payload.get("tags")
     tags = [
         str(tag.get("name")).strip()
-        for tag in (payload.get("tags") or [])
+        for tag in (raw_tags if isinstance(raw_tags, list) else [])
         if isinstance(tag, dict) and tag.get("name")
     ]
     rating_score = rating.get("score") if isinstance(rating, dict) else None
@@ -73,22 +79,33 @@ def parse_subject(payload: Any, *, external_id: str) -> MetadataResult | None:
         score = float(rating_score) if rating_score else 0.0
     except (TypeError, ValueError):
         score = 0.0
+    date = str(payload.get("date") or "").strip()
+    extra: dict[str, Any] = {
+        "bangumi_id": str(payload.get("id") or external_id),
+        "bangumi_url": f"https://bgm.tv/subject/{payload.get('id') or external_id}",
+    }
+    for raw_key in ("eps", "total_episodes"):
+        try:
+            episode_count = int(payload.get(raw_key) or 0)
+        except (TypeError, ValueError):
+            episode_count = 0
+        if episode_count > 0:
+            extra["episodeCount"] = episode_count
+            break
     return MetadataResult(
         provider="bangumi",
         external_id=str(payload.get("id") or external_id),
         title=title,
         original_title=name if name and name != title else None,
-        year=_year(payload.get("date")),
+        year=_year(date),
         overview=str(payload.get("summary") or ""),
         poster_url=images.get("large") or images.get("common") or images.get("medium"),
         backdrop_url=images.get("common") or images.get("large"),
         ratings={"bangumi": score} if score > 0 else {},
         tags=tags[:12],
         cast=[],
-        extra={
-            "bangumi_id": str(payload.get("id") or external_id),
-            "bangumi_url": f"https://bgm.tv/subject/{payload.get('id') or external_id}",
-        },
+        premiere_date=date[:10] if len(date) >= 10 and date[:4].isdigit() else None,
+        extra=extra,
     )
 
 
@@ -104,9 +121,10 @@ def parse_episodes(payload: Any, *, season_number: int = 1) -> list[EpisodeInfo]
             continue
         try:
             number = int(row.get("ep") or row.get("sort") or 0)
+            kind = int(row.get("type") if row.get("type") is not None else 0)
         except (TypeError, ValueError):
             continue
-        if number <= 0 or row.get("type", 0) not in (0, None):
+        if number <= 0 or kind != 0:
             continue
         episodes.append(
             EpisodeInfo(
@@ -144,36 +162,74 @@ class BangumiProvider:
     async def search(self, query: MetadataQuery) -> list[MetadataCandidate]:
         if not self._enabled() or not query.title.strip():
             return []
-        try:
-            response = await self.ctx.http.post(
-                f"{self.base_url}/v0/search/subjects",
-                params={"limit": 10, "offset": 0},
-                headers=self._headers(),
-                json={"keyword": query.title.strip(), "filter": {"type": [SUBJECT_TYPE_ANIME]}},
-            )
-            if response.status_code >= 400:
+        title = query.title.strip()
+        cache_key = f"bangumi:search:{self.base_url}:{query.kind}:{title}"
+        raw_hits = await self.ctx.kv.get(cache_key)
+        if not isinstance(raw_hits, list):
+            try:
+                response = await self.ctx.http.post(
+                    f"{self.base_url}/v0/search/subjects",
+                    params={"limit": 10, "offset": 0},
+                    headers=self._headers(),
+                    json={"keyword": title, "filter": {"type": [SUBJECT_TYPE_ANIME]}},
+                )
+                if response.status_code >= 400:
+                    return []
+                raw_hits = parse_search_payload(response.json())
+            except Exception as exc:
+                self.ctx.logger.warning("bangumi search failed", error=str(exc))
                 return []
-            hits = parse_search_payload(response.json())
-        except Exception as exc:
-            self.ctx.logger.warning("bangumi search failed", error=str(exc))
-            return []
+            await self.ctx.kv.set(cache_key, raw_hits, ttl_seconds=SEARCH_CACHE_TTL)
         out: list[MetadataCandidate] = []
-        for hit in hits:
-            images = hit["images"]
+        for hit in raw_hits:
+            if not isinstance(hit, dict) or not hit.get("id"):
+                continue
+            images = hit.get("images") if isinstance(hit.get("images"), dict) else {}
+            title_text = str(hit.get("title") or "")
+            original = str(hit.get("name") or "")
             out.append(
                 MetadataCandidate(
                     provider="bangumi",
-                    external_id=hit["id"],
-                    title=hit["title"],
-                    original_title=hit["name"] if hit["name"] != hit["title"] else None,
-                    year=_year(hit["date"]),
-                    overview=hit["summary"],
+                    external_id=str(hit["id"]),
+                    title=title_text,
+                    original_title=original if original and original != title_text else None,
+                    year=_year(hit.get("date")),
+                    overview=str(hit.get("summary") or ""),
                     poster_url=images.get("large") or images.get("common") or images.get("medium"),
                     backdrop_url=images.get("common") or images.get("large"),
                     payload={"type": SUBJECT_TYPE_ANIME},
                 )
             )
         return out
+
+    async def _fetch_episodes(self, external_id: str) -> list[EpisodeInfo]:
+        episodes: list[EpisodeInfo] = []
+        seen: set[tuple[int, int]] = set()
+        for page in range(MAX_EPISODE_PAGES):
+            response = await self.ctx.http.get(
+                f"{self.base_url}/v0/episodes",
+                params={
+                    "subject_id": external_id,
+                    "type": 0,
+                    "limit": EPISODE_PAGE_SIZE,
+                    "offset": page * EPISODE_PAGE_SIZE,
+                },
+                headers=self._headers(),
+            )
+            if response.status_code >= 400:
+                break
+            payload = response.json()
+            rows = payload.get("data") if isinstance(payload, dict) else None
+            batch = [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
+            for episode in parse_episodes({"data": batch}):
+                key = (episode.season_number, episode.episode_number)
+                if key not in seen:
+                    seen.add(key)
+                    episodes.append(episode)
+            if len(batch) < EPISODE_PAGE_SIZE:
+                break
+        episodes.sort(key=lambda item: (item.season_number, item.episode_number))
+        return episodes
 
     async def fetch(self, candidate: MetadataCandidate) -> MetadataResult | None:
         if not self._enabled() or not candidate.external_id:
@@ -191,13 +247,7 @@ class BangumiProvider:
         if result is None:
             return None
         try:
-            episodes_response = await self.ctx.http.get(
-                f"{self.base_url}/v0/episodes",
-                params={"subject_id": candidate.external_id, "type": 0, "limit": 100, "offset": 0},
-                headers=self._headers(),
-            )
-            if episodes_response.status_code < 400:
-                result.episodes = parse_episodes(episodes_response.json())
+            result.episodes = await self._fetch_episodes(candidate.external_id)
         except Exception:
             result.episodes = []
         return result

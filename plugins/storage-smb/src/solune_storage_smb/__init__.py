@@ -36,10 +36,18 @@ class SmbBackend(RemoteCacheBackend):
         fs: Any | None = None,
     ) -> None:
         super().__init__(config, cache_root=cache_root, storage_id=storage_id)
-        server = str(self.config.get("server") or "").strip()
-        share = str(self.config.get("share") or "").strip()
+        server = str(self.config.get("server") or "").strip().strip("\\/")
+        share = str(self.config.get("share") or "").strip().strip("\\/")
         if not server or not share:
             raise ValueError("SMB 存储需要 server 与 share 配置")
+        if any(ch in server for ch in "\\/:") or any(ch in share for ch in "\\/"):
+            raise ValueError("SMB 存储的 server / share 配置不合法")
+        try:
+            port = int(self.config.get("port") or 445)
+        except (TypeError, ValueError):
+            raise ValueError("SMB 存储的端口必须是整数") from None
+        if not 1 <= port <= 65535:
+            raise ValueError("SMB 存储的端口必须在 1–65535 之间")
         self.server = server
         self.share = share
         self.share_root = f"\\\\{server}\\{share}"
@@ -50,7 +58,6 @@ class SmbBackend(RemoteCacheBackend):
                 raise RuntimeError("未安装 smbprotocol，无法使用 SMB 存储") from exc
             username = str(self.config.get("username") or "")
             password = str(self.config.get("password") or "")
-            port = int(self.config.get("port") or 445)
             fs.register_session(server, username=username, password=password, port=port)
         self.fs = fs
 
@@ -61,8 +68,7 @@ class SmbBackend(RemoteCacheBackend):
     def remote_exists(self, root_path: str) -> bool:
         try:
             entries = self.fs.scandir(self._unc(root_path))
-            for _entry in entries:
-                return True
+            next(iter(entries), None)
             return True
         except Exception:
             return False
@@ -73,7 +79,7 @@ class SmbBackend(RemoteCacheBackend):
         visited: set[str] = set()
         while stack:
             directory, prefix = stack.pop(0)
-            if directory in visited or len(visited) > 200:
+            if directory in visited or len(visited) > 2000:
                 continue
             visited.add(directory)
             for entry in self.fs.scandir(directory):

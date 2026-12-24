@@ -7,6 +7,7 @@ Credentials come from the per-storage config in the admin console and never leav
 from __future__ import annotations
 
 import datetime as dt
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,16 @@ import httpx
 
 from solune_plugin_sdk import Plugin, PluginContext
 from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
+
+USER_AGENT = "Solune/0.1.3"
+
+
+def _timeout_seconds(config: dict[str, Any]) -> float:
+    try:
+        value = float(config.get("timeout_seconds") or 30.0)
+    except (TypeError, ValueError):
+        value = 30.0
+    return max(1.0, min(300.0, value))
 
 
 def _segments(root_path: str) -> list[str]:
@@ -50,7 +61,7 @@ class CloudAdapter:
     def __init__(self, config: dict[str, Any], client: Any | None = None) -> None:
         self.config = dict(config or {})
         self.client = client or httpx.Client(
-            timeout=httpx.Timeout(float(self.config.get("timeout_seconds") or 30.0)), follow_redirects=True
+            timeout=httpx.Timeout(_timeout_seconds(self.config)), follow_redirects=True
         )
 
     def close(self) -> None:
@@ -59,6 +70,9 @@ class CloudAdapter:
             close()
 
     def download_to(self, url: str, local_path: Path, headers: dict[str, str] | None = None) -> None:
+        parsed = urlparse(str(url))
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise RuntimeError("云盘返回的下载地址无效")
         with self.client.stream("GET", url, headers=headers or {}) as response:
             if response.status_code != 200:
                 raise RuntimeError(f"云盘下载失败（HTTP {response.status_code}）")
@@ -69,11 +83,20 @@ class CloudAdapter:
     def list_tree(self, root_path: str) -> list[RemoteFile]:
         raise NotImplementedError
 
+    def _root_children(self) -> Any:
+        """Make a lightweight authenticated call to verify the root is reachable."""
+
+        return None
+
     def remote_exists(self, root_path: str) -> bool:
         try:
+            segments = _segments(root_path)
+            if not segments:
+                self._root_children()
+                return True
             resolver = getattr(self, "_resolve_folder", None)
             if callable(resolver):
-                resolver(_segments(root_path))
+                resolver(segments)
                 return True
             return self.list_tree(root_path) is not None
         except Exception:
@@ -140,12 +163,16 @@ class AliyunAdapter(CloudAdapter):
             response = self.client.post(url, json=body, headers=self._headers())
         return response
 
+    def _root_children(self) -> list[dict[str, Any]]:
+        return self._children("root")
+
     def _children(self, parent_id: str) -> list[dict[str, Any]]:
         if not self.drive_id:
             self._ensure_token()
             raise RuntimeError("阿里云盘存储缺少 drive_id")
         items: list[dict[str, Any]] = []
         marker = ""
+        seen_markers: set[str] = set()
         for _ in range(50):
             body: dict[str, Any] = {
                 "drive_id": self.drive_id,
@@ -160,11 +187,15 @@ class AliyunAdapter(CloudAdapter):
             if response.status_code >= 400:
                 raise RuntimeError(f"阿里云盘列目录失败（HTTP {response.status_code}）")
             data = response.json()
-            batch = data.get("items") or []
-            items.extend(item for item in batch if isinstance(item, dict))
+            if not isinstance(data, dict):
+                raise RuntimeError("阿里云盘返回了无效的目录数据")
+            batch = data.get("items")
+            batch = [item for item in batch if isinstance(item, dict)] if isinstance(batch, list) else []
+            items.extend(batch)
             marker = str(data.get("next_marker") or "")
-            if not marker or not batch:
+            if not marker or not batch or marker in seen_markers:
                 break
+            seen_markers.add(marker)
         return items
 
     def _resolve_folder(self, segments: list[str]) -> str:
@@ -190,7 +221,7 @@ class AliyunAdapter(CloudAdapter):
         visited: set[str] = set()
         while stack:
             folder_id, prefix = stack.pop(0)
-            if folder_id in visited or len(visited) > 200:
+            if folder_id in visited or len(visited) > 2000:
                 continue
             visited.add(folder_id)
             for item in self._children(folder_id):
@@ -199,12 +230,17 @@ class AliyunAdapter(CloudAdapter):
                     continue
                 rel = f"{prefix}/{name}" if prefix else name
                 if item.get("type") == "folder":
-                    stack.append((str(item.get("file_id")), rel))
+                    child_id = str(item.get("file_id") or "")
+                    if child_id:
+                        stack.append((child_id, rel))
+                    continue
+                file_id = str(item.get("file_id") or "")
+                if not file_id:
                     continue
                 out.append(
                     RemoteFile(
                         rel_path=rel,
-                        remote_id=f"{item.get('file_id')}|{name}",
+                        remote_id=f"{file_id}|{name}",
                         size=int(item.get("size") or 0),
                         mtime=_parse_time(item.get("updated_at")),
                     )
@@ -212,7 +248,9 @@ class AliyunAdapter(CloudAdapter):
         return out
 
     def download(self, remote_id: str, local_path: Path) -> None:
-        file_id, _, filename = remote_id.partition("|")
+        file_id, _, _filename = remote_id.partition("|")
+        if not file_id:
+            raise RuntimeError("阿里云盘文件标识为空")
         response = self._post_api(
             f"{self.base_url}/v2/file/get_download_url",
             {"drive_id": self.drive_id, "file_id": file_id, "expire_sec": 900},
@@ -220,10 +258,9 @@ class AliyunAdapter(CloudAdapter):
         if response.status_code >= 400:
             raise RuntimeError(f"阿里云盘获取下载地址失败（HTTP {response.status_code}）")
         data = response.json()
-        url = data.get("url") or data.get("download_url")
+        url = (data.get("url") or data.get("download_url")) if isinstance(data, dict) else None
         if not url:
             raise RuntimeError("阿里云盘未返回下载地址")
-        _ = filename
         self.download_to(str(url), local_path)
 
 
@@ -240,7 +277,10 @@ class Cloud115Adapter(CloudAdapter):
             raise RuntimeError("115 存储缺少 cookie")
 
     def _headers(self) -> dict[str, str]:
-        return {"Cookie": self.cookie, "User-Agent": "Solune/0.1.2"}
+        return {"Cookie": self.cookie, "User-Agent": USER_AGENT, "Referer": "https://115.com/"}
+
+    def _root_children(self) -> list[dict[str, Any]]:
+        return self._list_folder("0")
 
     def _list_folder(self, cid: str) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -268,7 +308,11 @@ class Cloud115Adapter(CloudAdapter):
                     f"115 接口返回错误：{data.get('error') or data.get('message') or 'unknown'}"
                 )
             page = data.get("data") if isinstance(data, dict) else data
-            batch = [item for item in (page or []) if isinstance(item, dict)]
+            if isinstance(page, dict):
+                page = page.get("list") or page.get("data") or []
+            batch = (
+                [item for item in (page or []) if isinstance(item, dict)] if isinstance(page, list) else []
+            )
             rows.extend(batch)
             if len(batch) < page_size:
                 break
@@ -304,7 +348,7 @@ class Cloud115Adapter(CloudAdapter):
         visited: set[str] = set()
         while stack:
             folder_id, prefix = stack.pop(0)
-            if folder_id in visited or len(visited) > 200:
+            if folder_id in visited or len(visited) > 2000:
                 continue
             visited.add(folder_id)
             for item in self._list_folder(folder_id):
@@ -327,11 +371,46 @@ class Cloud115Adapter(CloudAdapter):
         return out
 
     def download(self, remote_id: str, local_path: Path) -> None:
-        self.download_to(
+        pickcode = str(remote_id or "").strip()
+        if not pickcode:
+            raise RuntimeError("115 文件 pickcode 为空")
+        with self.client.stream(
+            "GET",
             f"{self.base_url}/files/download",
-            local_path,
-            headers={**self._headers(), "X-Pick-Code": remote_id},
-        )
+            params={"pickcode": pickcode},
+            headers=self._headers(),
+        ) as response:
+            if response.status_code != 200:
+                raise RuntimeError(f"115 获取下载地址失败（HTTP {response.status_code}）")
+            headers = getattr(response, "headers", None) or {}
+            content_type = next(
+                (str(value) for key, value in headers.items() if str(key).lower() == "content-type"),
+                "",
+            ).lower()
+            if "json" in content_type:
+                raw = b"".join(response.iter_bytes(65536))
+                try:
+                    data = json.loads(raw.decode("utf-8", errors="replace"))
+                except ValueError as exc:
+                    raise RuntimeError("115 下载接口返回了无效 JSON") from exc
+                if not isinstance(data, dict) or data.get("state") is False:
+                    message = (
+                        (data.get("error") or data.get("message")) if isinstance(data, dict) else "未知错误"
+                    )
+                    raise RuntimeError(f"115 获取下载地址失败：{message or '未知错误'}")
+                payload = data.get("data") if isinstance(data.get("data"), dict) else data
+                url = str(payload.get("file_url") or payload.get("url") or "")
+                if not url:
+                    raise RuntimeError("115 未返回文件下载地址")
+                self.download_to(
+                    url,
+                    local_path,
+                    headers={"User-Agent": USER_AGENT, "Referer": "https://115.com/"},
+                )
+                return
+            with Path(local_path).open("wb") as output:
+                for chunk in response.iter_bytes(65536):
+                    output.write(chunk)
 
 
 class QuarkAdapter(CloudAdapter):
@@ -347,7 +426,10 @@ class QuarkAdapter(CloudAdapter):
             raise RuntimeError("夸克网盘存储缺少 cookie")
 
     def _headers(self) -> dict[str, str]:
-        return {"Cookie": self.cookie, "User-Agent": "Solune/0.1.2"}
+        return {"Cookie": self.cookie, "User-Agent": USER_AGENT, "Referer": "https://pan.quark.cn/"}
+
+    def _root_children(self) -> list[dict[str, Any]]:
+        return self._list_folder("0")
 
     def _list_folder(self, fid: str) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -370,9 +452,11 @@ class QuarkAdapter(CloudAdapter):
             if response.status_code >= 400:
                 raise RuntimeError(f"夸克网盘列目录失败（HTTP {response.status_code}）")
             data = response.json()
-            if isinstance(data, dict) and data.get("code") not in (None, 0):
+            if not isinstance(data, dict):
+                raise RuntimeError("夸克网盘返回了无效的目录数据")
+            if data.get("code") not in (None, 0):
                 raise RuntimeError(f"夸克网盘接口返回错误：{data.get('message') or data.get('code')}")
-            payload = data.get("data") if isinstance(data, dict) else {}
+            payload = data.get("data")
             raw_rows = payload.get("list") if isinstance(payload, dict) else []
             batch = [item for item in (raw_rows or []) if isinstance(item, dict)]
             rows.extend(batch)
@@ -407,7 +491,7 @@ class QuarkAdapter(CloudAdapter):
         visited: set[str] = set()
         while stack:
             folder_id, prefix = stack.pop(0)
-            if folder_id in visited or len(visited) > 200:
+            if folder_id in visited or len(visited) > 2000:
                 continue
             visited.add(folder_id)
             for item in self._list_folder(folder_id):
@@ -429,16 +513,22 @@ class QuarkAdapter(CloudAdapter):
         return out
 
     def download(self, remote_id: str, local_path: Path) -> None:
+        file_id = str(remote_id or "").strip()
+        if not file_id:
+            raise RuntimeError("夸克网盘文件标识为空")
         response = self.client.post(
             f"{self.base_url}/1/clouddrive/file/download",
             params={"pr": "ucpro", "fr": "pc"},
-            json={"fids": [remote_id]},
+            json={"fids": [file_id]},
             headers=self._headers(),
         )
         if response.status_code >= 400:
             raise RuntimeError(f"夸克网盘获取下载地址失败（HTTP {response.status_code}）")
         data = response.json()
-        rows = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(data, dict) or data.get("code") not in (None, 0):
+            message = data.get("message") if isinstance(data, dict) else None
+            raise RuntimeError(f"夸克网盘下载接口返回错误：{message or '未知错误'}")
+        rows = data.get("data")
         url = ""
         if isinstance(rows, list) and rows and isinstance(rows[0], dict):
             url = str(rows[0].get("download_url") or "")
@@ -446,7 +536,9 @@ class QuarkAdapter(CloudAdapter):
             url = str(data.get("download_url") or "")
         if not url:
             raise RuntimeError("夸克网盘未返回下载地址")
-        self.download_to(url, local_path)
+        self.download_to(
+            url, local_path, headers={"User-Agent": USER_AGENT, "Referer": "https://pan.quark.cn/"}
+        )
 
 
 ADAPTERS: dict[str, type[CloudAdapter]] = {

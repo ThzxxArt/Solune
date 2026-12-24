@@ -497,7 +497,7 @@ def test_admin_overview_system_audit_and_jobs(admin_client, movie_library):
         and overview["plugins"]["error"] == 0
     )
     system = overview["system"]
-    assert system["version"] == "0.1.2" and system["apiVersion"] == "1.0"
+    assert system["version"] == "0.1.3" and system["apiVersion"] == "1.0"
     assert system["dbBytes"] > 0 and system["disk"]["total"] > 0
     assert system["hardware"]["encoder"] in {
         "libx264",

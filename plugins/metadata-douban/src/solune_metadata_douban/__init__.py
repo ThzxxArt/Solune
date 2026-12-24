@@ -25,22 +25,32 @@ BROWSER_UA = (
 _TAG_RE = re.compile(r"<[^>]+>")
 _YEAR_RE = re.compile(r'<span class="year">\((\d{4})\)</span>')
 _RATING_RE = re.compile(r'property="v:average"[^>]*>\s*([\d.]+)\s*<')
-_TITLE_RE = re.compile(r'<span property="v:itemreviewed">\s*(.*?)\s*</span>', re.S)
-_SUMMARY_RE = re.compile(r'<span property="v:summary"[^>]*>(.*?)</span>', re.S)
-_GENRE_RE = re.compile(r'property="v:genre">\s*(.*?)\s*</span>')
-_COUNTRY_RE = re.compile(r"制片国家/地区[:：]?\s*</span>\s*(.*?)\s*<br")
+_TITLE_RE = re.compile(r'<span[^>]*property=["\']v:itemreviewed["\'][^>]*>(.*?)</span>', re.S)
+_SUMMARY_RE = re.compile(r'<span[^>]*property=["\']v:summary["\'][^>]*>(.*?)</span>', re.S)
+_GENRE_RE = re.compile(r'property=["\']v:genre["\'][^>]*>\s*(.*?)\s*</span>', re.S)
+_COUNTRY_RE = re.compile(r"制片国家/地区[:：]?\s*</span>\s*(.*?)\s*<br", re.S)
 _DATE_RE = re.compile(r'property="v:initialReleaseDate"[^>]*>\s*(\d{4}-\d{2}-\d{2})')
 _RUNTIME_RE = re.compile(r'property="v:runtime"[^>]*>\s*(\d+)\s*分钟')
-_AKA_RE = re.compile(r"又名[:：]?\s*</span>\s*(.*?)\s*<br")
-_POSTER_RE = re.compile(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"')
-_POSTER_RE_ALT = re.compile(r'<link[^>]+rel="image_src"[^>]+href="([^"]+)"')
-_DIRECTOR_RE = re.compile(r'rel="v:directedBy"[^>]*>(.*?)</a>')
-_ACTOR_RE = re.compile(r'rel="v:starring"[^>]*>(.*?)</a>')
+_AKA_RE = re.compile(r"又名[:：]?\s*</span>\s*(.*?)\s*<br", re.S)
+_POSTER_RE = re.compile(
+    r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']'
+    r'|<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+    re.I,
+)
+_POSTER_RE_ALT = re.compile(r'<link[^>]+rel=["\']image_src["\'][^>]+href=["\']([^"\']+)["\']', re.I)
+_DIRECTOR_RE = re.compile(r'rel="v:directedBy"[^>]*>(.*?)</a>', re.S)
+_ACTOR_RE = re.compile(r'rel="v:starring"[^>]*>(.*?)</a>', re.S)
 _IMDB_RE = re.compile(r"IMDb[:：]?\s*</span>\s*(tt\d+)")
-_LANGUAGE_RE = re.compile(r"语言[:：]?\s*</span>\s*(.*?)\s*<br")
+_LANGUAGE_RE = re.compile(r"语言[:：]?\s*</span>\s*(.*?)\s*<br", re.S)
 _EPISODES_RE = re.compile(r"集数[:：]?\s*</span>\s*(\d+)")
 _SEASONS_RE = re.compile(r"季数[:：]?\s*</span>\s*(\d+)")
 _VOTES_RE = re.compile(r'property="v:votes"[^>]*>\s*(\d+)')
+_ALLOWED_TYPES = {
+    "movie": {"movie"},
+    "series": {"tv", "show"},
+    "variety": {"show", "tv"},
+    "short_drama": {"tv", "show"},
+}
 
 
 def _clean_text(value: str) -> str:
@@ -91,21 +101,23 @@ def parse_subject_html(html: str) -> dict[str, Any]:
     match = _AKA_RE.search(html)
     if match:
         aliases = [
-            part.strip() for part in re.split(r"[/／]", html_lib.unescape(match.group(1))) if part.strip()
+            _clean_text(part)
+            for part in re.split(r"[/／]", html_lib.unescape(match.group(1)))
+            if _clean_text(part)
         ]
         if aliases:
-            data["aliases"] = aliases[:6]
+            data["aliases"] = list(dict.fromkeys(aliases))[:6]
     match = _POSTER_RE.search(html) or _POSTER_RE_ALT.search(html)
     if match:
-        poster = html_lib.unescape(match.group(1))
+        poster = html_lib.unescape(match.group(1) or match.group(2) or "")
         poster = poster.replace("/s_ratio_poster/", "/l_ratio_poster/").replace("/s_ratio/", "/l_ratio/")
         data["poster"] = poster
-    directors = [html_lib.unescape(d).strip() for d in _DIRECTOR_RE.findall(html) if d.strip()]
-    actors = [html_lib.unescape(a).strip() for a in _ACTOR_RE.findall(html) if a.strip()]
+    directors = [_clean_text(d) for d in _DIRECTOR_RE.findall(html) if _clean_text(d)]
+    actors = [_clean_text(a) for a in _ACTOR_RE.findall(html) if _clean_text(a)]
     if directors:
-        data["directors"] = directors[:4]
+        data["directors"] = list(dict.fromkeys(directors))[:4]
     if actors:
-        data["actors"] = actors[:15]
+        data["actors"] = list(dict.fromkeys(actors))[:15]
     match = _IMDB_RE.search(html)
     if match:
         data["imdb_id"] = match.group(1)
@@ -145,14 +157,18 @@ class DoubanProvider:
     async def search(self, query: MetadataQuery) -> list[MetadataCandidate]:
         if not self._enabled() or not query.title:
             return []
-        cache_key = f"douban:suggest:{query.title}"
+        cache_key = f"douban:suggest:{self.base_url}:{query.title}"
         data = await self.ctx.kv.get(cache_key)
         if data is None:
             suggest_url = f"{self.base_url}/j/subject_suggest"
             if not self.ctx.http.is_allowed(suggest_url):
                 return []
             try:
-                response = await self.ctx.http.get(suggest_url, params={"q": query.title})
+                response = await self.ctx.http.get(
+                    suggest_url,
+                    params={"q": query.title},
+                    headers={"User-Agent": BROWSER_UA, "Accept-Language": "zh-CN,zh;q=0.9"},
+                )
             except Exception as exc:
                 self.ctx.logger.warning("douban suggest failed", error=str(exc))
                 return []
@@ -165,12 +181,17 @@ class DoubanProvider:
                 return []
             await self.ctx.kv.set(cache_key, data, ttl_seconds=3 * 86400)
         candidates: list[MetadataCandidate] = []
-        for item in (data or [])[:10]:
+        allowed_types = _ALLOWED_TYPES.get(query.kind, set())
+        for item in (data if isinstance(data, list) else [])[:10]:
+            if not isinstance(item, dict):
+                continue
             subject_id = str(item.get("id") or "").strip()
             if not subject_id:
                 continue
             subject_type = str(item.get("type") or "").lower()
             if subject_type and subject_type not in {"movie", "tv", "show"}:
+                continue
+            if allowed_types and subject_type and subject_type not in allowed_types:
                 continue
             year_text = str(item.get("year") or "")
             candidates.append(
@@ -197,7 +218,7 @@ class DoubanProvider:
         subject_id = str(candidate.payload.get("id") or candidate.external_id or "").strip()
         if not subject_id or not subject_id.isdigit():
             return None
-        cache_key = f"douban:subject:{subject_id}"
+        cache_key = f"douban:subject:{self.base_url}:{subject_id}"
         page = await self.ctx.kv.get(cache_key)
         if page is None:
             url = f"{self.base_url}/subject/{subject_id}/"

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import PluginSlot from '@/components/PluginSlot.vue'
@@ -35,5 +35,25 @@ describe('PluginSlot', () => {
     await wrapper.setProps({ name: 'other' })
     expect(wrapper.find('.slot-b').exists()).toBe(true)
     expect(wrapper.find('.slot-a').exists()).toBe(false)
+  })
+
+  it('isolates a failing plugin component behind a placeholder', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const Broken = defineComponent({
+      name: 'Broken',
+      setup() {
+        throw new Error('plugin render exploded')
+      },
+    })
+    pluginUi.slots['home.sections'] = [
+      { id: 'p:broken', order: 1, component: Broken, pluginId: 'p' },
+      { id: 'p:b', order: 2, component: CompB, pluginId: 'p' },
+    ]
+    const wrapper = mount(PluginSlot, { props: { name: 'home.sections' } })
+    await nextTick()
+    expect(wrapper.find('.plugin-slot-error').text()).toContain('插件内容暂不可用')
+    expect(wrapper.find('.slot-b').text()).toBe('B')
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
   })
 })

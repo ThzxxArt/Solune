@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from solune_plugin_sdk import (
+    EpisodeInfo,
     MetadataCandidate,
     MetadataQuery,
     MetadataResult,
@@ -37,15 +38,37 @@ BACKDROP_NAMES = (
 )
 LOGO_NAMES = ("clearlogo.png", "logo.png")
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
+MAX_NFO_BYTES = 2 * 1024 * 1024
+MAX_EPISODE_NFOS = 300
 _SEASON_DIR_RE = re.compile(
     r"(?i)^(season[.\s_-]*\d{1,2}|s\d{1,2}|specials?)$|^第\s*[0-9零〇一二三四五六七八九十两]+\s*[季部]$"
 )
+_MPAA_RATINGS = {
+    "G": 0,
+    "TV-G": 0,
+    "TV-Y": 0,
+    "TV-Y7": 0,
+    "PG": 6,
+    "TV-PG": 6,
+    "PG-13": 12,
+    "TV-14": 12,
+    "12": 12,
+    "12A": 12,
+    "R": 18,
+    "NC-17": 18,
+    "TV-MA": 18,
+    "18": 18,
+}
+_EXTERNAL_ID_KEYS = {"imdb_id": "imdb", "tvdb_id": "tvdb", "tmdb_id": "tmdb"}
 
 
 def _read_text(path: Path) -> str | None:
     try:
-        raw = path.read_bytes()
+        with Path(path).open("rb") as handle:
+            raw = handle.read(MAX_NFO_BYTES + 1)
     except OSError:
+        return None
+    if len(raw) > MAX_NFO_BYTES:
         return None
     for encoding in ("utf-8-sig", "utf-8", "gb18030"):
         try:
@@ -57,7 +80,7 @@ def _read_text(path: Path) -> str | None:
 
 def _find_image(directory: Path, names: tuple[str, ...]) -> bytes | None:
     for name in names:
-        candidate = directory / name
+        candidate = Path(directory) / name
         try:
             if candidate.is_file() and candidate.stat().st_size <= MAX_IMAGE_BYTES:
                 return candidate.read_bytes()
@@ -74,59 +97,137 @@ def _text(root: ET.Element, *names: str) -> str | None:
     return None
 
 
+def _unique_clean(values: list[str]) -> list[str]:
+    cleaned = [value.strip() for value in values if value and value.strip()]
+    return list(dict.fromkeys(cleaned))
+
+
+def _series_int(root: ET.Element, *names: str) -> int | None:
+    for name in names:
+        value = _text(root, name)
+        if not value:
+            continue
+        try:
+            number = int(value.split(".")[0])
+        except (TypeError, ValueError):
+            continue
+        if number >= 0:
+            return number
+    return None
+
+
 def parse_nfo(content: str) -> dict[str, Any]:
-    """Parse a movie/tvshow NFO document into plain fields."""
+    """Parse a movie/tvshow/episode NFO document into plain fields (empty if unusable)."""
 
     text = (content or "").strip()
     if not text:
+        return {}
+    upper = text[:8192].upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
         return {}
     try:
         root = ET.fromstring(text)
     except ET.ParseError:
         return {}
     data: dict[str, Any] = {}
-    data["title"] = _text(root, "title")
-    data["original_title"] = _text(root, "originaltitle")
+    title = _text(root, "title")
+    if title:
+        data["title"] = title
+    original_title = _text(root, "originaltitle")
+    if original_title:
+        data["original_title"] = original_title
     year = _text(root, "year")
     if year and year[:4].isdigit():
         data["year"] = int(year[:4])
-    data["overview"] = _text(root, "plot", "outline")
+    overview = _text(root, "plot", "outline")
+    if overview:
+        data["overview"] = overview
     rating = _text(root, "rating")
     if rating:
         with contextlib.suppress(ValueError):
-            data["rating"] = float(rating.split("/")[0])
-    data["genres"] = [el.text.strip() for el in root.findall("genre") if el.text and el.text.strip()]
-    data["tags"] = [el.text.strip() for el in root.findall("tag") if el.text and el.text.strip()]
-    data["countries"] = [el.text.strip() for el in root.findall("country") if el.text and el.text.strip()]
+            value = float(rating.split("/")[0])
+            data["rating"] = max(0.0, min(10.0, value))
+    genres = _unique_clean([el.text or "" for el in root.findall("genre")])
+    if genres:
+        data["genres"] = genres
+    tags = _unique_clean([el.text or "" for el in root.findall("tag")])
+    if tags:
+        data["tags"] = tags
+    countries = _unique_clean([el.text or "" for el in root.findall("country")])
+    if countries:
+        data["countries"] = countries
     premiered = _text(root, "premiered", "releasedate", "aired")
     if premiered:
         data["premiere_date"] = premiered[:10]
     runtime = _text(root, "runtime")
-    if runtime and runtime.split(".")[0].isdigit():
-        data["runtime_ms"] = int(runtime.split(".")[0]) * 60_000
+    if runtime:
+        head = runtime.split(".")[0].strip()
+        if head.isdigit() and int(head) > 0:
+            data["runtime_ms"] = int(head) * 60_000
+    mpaa = _text(root, "mpaa")
+    if mpaa and mpaa.strip().upper() in _MPAA_RATINGS:
+        data["age_rating"] = _MPAA_RATINGS[mpaa.strip().upper()]
     cast: list[dict[str, str]] = []
+    seen_cast: set[tuple[str, str, str]] = set()
     for actor in root.findall("actor"):
         name = (actor.findtext("name") or "").strip()
-        if name:
-            cast.append(
-                {
-                    "name": name,
-                    "role": "actor",
-                    "character": (actor.findtext("role") or "").strip(),
-                }
-            )
+        if not name:
+            continue
+        character = (actor.findtext("role") or "").strip()
+        key = (name, "actor", character)
+        if key in seen_cast:
+            continue
+        seen_cast.add(key)
+        cast.append({"name": name, "role": "actor", "character": character})
     for director in root.findall("director"):
-        if director.text and director.text.strip():
-            cast.append({"name": director.text.strip(), "role": "director", "character": ""})
-    data["cast"] = cast
+        name = (director.text or "").strip()
+        if not name:
+            continue
+        key = (name, "director", "")
+        if key in seen_cast:
+            continue
+        seen_cast.add(key)
+        cast.append({"name": name, "role": "director", "character": ""})
+    for credit in root.findall("credits"):
+        name = (credit.text or "").strip()
+        if not name:
+            continue
+        key = (name, "writer", "")
+        if key in seen_cast:
+            continue
+        seen_cast.add(key)
+        cast.append({"name": name, "role": "writer", "character": ""})
+    if cast:
+        data["cast"] = cast
     external_ids: dict[str, str] = {}
     for uniqueid in root.findall("uniqueid"):
         uid_type = (uniqueid.attrib.get("type") or "").strip().lower()
         value = (uniqueid.text or "").strip()
-        if uid_type and value:
-            external_ids[uid_type] = value
-    data["external_ids"] = external_ids
+        if not uid_type or not value:
+            continue
+        key = _EXTERNAL_ID_KEYS.get(uid_type, uid_type)
+        external_ids[key] = value
+    if external_ids:
+        data["external_ids"] = external_ids
+    season = _series_int(root, "season")
+    if season is not None:
+        data["season"] = season
+    episode = _series_int(root, "episode")
+    if episode is not None and episode > 0:
+        data["episode"] = episode
     return data
+
+
+def _find_show_nfo(directory: Path) -> tuple[Path, Path] | None:
+    current = Path(directory)
+    for _ in range(3):
+        candidate = current / "tvshow.nfo"
+        if candidate.is_file():
+            return candidate, current
+        if current.parent == current:
+            break
+        current = current.parent
+    return None
 
 
 def _nfo_candidates(query: MetadataQuery) -> list[tuple[Path, Path, str]]:
@@ -135,34 +236,65 @@ def _nfo_candidates(query: MetadataQuery) -> list[tuple[Path, Path, str]]:
     files = [Path(str(p)) for p in (query.extra.get("_files") or [])]
     dirs = [Path(str(d)) for d in (query.extra.get("_dirs") or [])]
     found: list[tuple[Path, Path, str]] = []
+    seen: set[Path] = set()
+
+    def add(nfo_path: Path, asset_dir: Path, root_kind: str) -> None:
+        try:
+            key = nfo_path.resolve()
+        except OSError:
+            key = nfo_path
+        if key in seen:
+            return
+        seen.add(key)
+        found.append((nfo_path, asset_dir, root_kind))
+
     if query.kind == "movie":
         for file in files:
             nfo = file.parent / f"{file.stem}.nfo"
             if nfo.is_file():
-                found.append((nfo, file.parent, "movie"))
-        seen: set[Path] = set()
+                add(nfo, file.parent, "movie")
         for directory in dirs:
-            if directory in seen:
-                continue
-            seen.add(directory)
-            for name in ("movie.nfo",):
-                nfo = directory / name
-                if nfo.is_file():
-                    found.append((nfo, directory, "movie"))
+            nfo = directory / "movie.nfo"
+            if nfo.is_file():
+                add(nfo, directory, "movie")
     else:
         search_dirs: list[Path] = []
         for directory in dirs:
-            candidates = [directory, directory.parent]
-            if _SEASON_DIR_RE.match(directory.name):
-                candidates.append(directory.parent.parent)
-            for cand in candidates:
-                if cand not in search_dirs:
-                    search_dirs.append(cand)
+            if directory not in search_dirs:
+                search_dirs.append(directory)
+        for file in files:
+            if file.parent not in search_dirs:
+                search_dirs.append(file.parent)
         for directory in search_dirs:
-            nfo = directory / "tvshow.nfo"
-            if nfo.is_file():
-                found.append((nfo, directory, "tvshow"))
+            hit = _find_show_nfo(directory)
+            if hit is not None:
+                add(hit[0], hit[1], "tvshow")
     return found
+
+
+def _episode_nfo_paths(query: MetadataQuery, exclude: Path) -> list[str]:
+    try:
+        excluded = exclude.resolve()
+    except OSError:
+        excluded = exclude
+    out: list[str] = []
+    seen: set[Path] = set()
+    for raw in query.extra.get("_files") or []:
+        file = Path(str(raw))
+        candidate = file.parent / f"{file.stem}.nfo"
+        if candidate.name.lower() == "tvshow.nfo" or not candidate.is_file():
+            continue
+        try:
+            key = candidate.resolve()
+        except OSError:
+            key = candidate
+        if key == excluded or key in seen:
+            continue
+        seen.add(key)
+        out.append(str(candidate))
+        if len(out) >= MAX_EPISODE_NFOS:
+            break
+    return out
 
 
 class NfoProvider:
@@ -172,10 +304,21 @@ class NfoProvider:
         self.ctx = ctx
 
     async def search(self, query: MetadataQuery) -> list[MetadataCandidate]:
-        out: list[MetadataCandidate] = []
-        for nfo_path, asset_dir, root_kind in _nfo_candidates(query)[:3]:
+        for nfo_path, asset_dir, root_kind in _nfo_candidates(query):
             parsed = parse_nfo(_read_text(nfo_path) or "")
-            out.append(
+            if not parsed:
+                continue
+            payload: dict[str, Any] = {
+                "trusted": True,
+                "nfo": str(nfo_path),
+                "dir": str(asset_dir),
+                "root_kind": root_kind,
+            }
+            if root_kind == "tvshow":
+                episode_paths = _episode_nfo_paths(query, nfo_path)
+                if episode_paths:
+                    payload["episode_nfos"] = episode_paths
+            return [
                 MetadataCandidate(
                     provider="nfo",
                     external_id=str(nfo_path),
@@ -184,16 +327,10 @@ class NfoProvider:
                     year=parsed.get("year"),
                     overview=parsed.get("overview") or "",
                     score=1.0,
-                    payload={
-                        "trusted": True,
-                        "nfo": str(nfo_path),
-                        "dir": str(asset_dir),
-                        "root_kind": root_kind,
-                    },
+                    payload=payload,
                 )
-            )
-            break
-        return out
+            ]
+        return []
 
     async def fetch(self, candidate: MetadataCandidate) -> MetadataResult | None:
         nfo_path = Path(str(candidate.payload.get("nfo") or ""))
@@ -201,6 +338,31 @@ class NfoProvider:
         parsed = parse_nfo(_read_text(nfo_path) or "")
         if not parsed:
             return None
+        episodes: list[EpisodeInfo] = []
+        seen_episodes: set[tuple[int, int]] = set()
+        for raw_path in candidate.payload.get("episode_nfos") or []:
+            episode_data = parse_nfo(_read_text(Path(str(raw_path))) or "")
+            if not episode_data:
+                continue
+            try:
+                season = int(episode_data.get("season") if episode_data.get("season") is not None else 1)
+                number = int(episode_data.get("episode") or 0)
+            except (TypeError, ValueError):
+                continue
+            key = (season, number)
+            if number <= 0 or key in seen_episodes:
+                continue
+            seen_episodes.add(key)
+            episodes.append(
+                EpisodeInfo(
+                    season_number=season,
+                    episode_number=number,
+                    title=str(episode_data.get("title") or ""),
+                    overview=str(episode_data.get("overview") or ""),
+                    air_date=episode_data.get("premiere_date"),
+                )
+            )
+        episodes.sort(key=lambda item: (item.season_number, item.episode_number))
         extra: dict[str, Any] = {}
         if parsed.get("external_ids"):
             extra["external_ids"] = parsed["external_ids"]
@@ -220,7 +382,9 @@ class NfoProvider:
             countries=parsed.get("countries", []),
             premiere_date=parsed.get("premiere_date"),
             runtime_ms=parsed.get("runtime_ms"),
+            age_rating=parsed.get("age_rating"),
             cast=parsed.get("cast", []),
+            episodes=episodes,
             extra=extra,
         )
 

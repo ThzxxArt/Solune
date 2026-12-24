@@ -909,20 +909,23 @@ def test_douban_provider_search_fetch_and_errors():
         ctx = fake_ctx({"enabled": True}, http)
         provider = DoubanProvider(ctx)
         hits = await provider.search(MetadataQuery(title="让子弹飞", kind="movie", year=2010))
-        # entries without id are dropped; book type filtered; movie/tv/show kept
-        assert [h.external_id for h in hits] == ["37451", "2", "3"]
+        # entries without id are dropped; book type filtered; a movie query only returns movie hits.
+        assert [h.external_id for h in hits] == ["37451"]
         assert (
             hits[0].title == "让子弹飞"
             and hits[0].year == 2010
             and hits[0].original_title == "Let the Bullets Fly"
         )
         assert hits[0].payload["type"] == "movie" and hits[0].payload["sub_title"] == "Let the Bullets Fly"
-        assert hits[1].year is None
         assert "subject_suggest" in http.calls[0]["url"] and http.calls[0]["params"] == {"q": "让子弹飞"}
 
-        # cached search does not call HTTP again
+        # cached search does not call HTTP again; a series query reuses the cached suggest payload
+        # but filters out movie results.
         calls_before = len(http.calls)
-        assert len(await provider.search(MetadataQuery(title="让子弹飞", kind="movie"))) == 3
+        assert len(await provider.search(MetadataQuery(title="让子弹飞", kind="movie"))) == 1
+        series_hits = await provider.search(MetadataQuery(title="让子弹飞", kind="series"))
+        assert [h.external_id for h in series_hits] == ["2", "3"]
+        assert series_hits[0].year is None and series_hits[1].year == 2024
         assert len(http.calls) == calls_before
 
         # fetch parses the HTML page

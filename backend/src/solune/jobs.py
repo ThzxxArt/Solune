@@ -77,6 +77,9 @@ class JobContext:
         self.payload = job.payload
         self._queue = queue
 
+    def is_cancelled(self) -> bool:
+        return self.job_id in self._queue._cancelled
+
     async def progress(self, pct: float, message: str = "") -> None:
         self.check_cancelled()
         await self._queue.update_job(
@@ -86,7 +89,7 @@ class JobContext:
         )
 
     def check_cancelled(self) -> None:
-        if self.job_id in self._queue._cancelled:
+        if self.is_cancelled():
             raise JobCancelled(self.job_id)
 
 

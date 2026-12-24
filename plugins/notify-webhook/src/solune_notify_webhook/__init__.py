@@ -15,12 +15,19 @@ ALLOWED_EVENTS = {
     "watchlist.new_episode",
     "*",
 }
+KNOWN_EVENTS = ("item.imported", "item.metadata.updated", "library.scanned", "watchlist.new_episode")
 
 
 def parse_events(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        parts = [str(part) for part in value]
+    else:
+        parts = str(value or DEFAULT_EVENTS).split(",")
     events: list[str] = []
-    for part in str(value or DEFAULT_EVENTS).split(","):
+    for part in parts:
         name = part.strip()
+        if name == "*":
+            return list(KNOWN_EVENTS)
         if name in ALLOWED_EVENTS and name not in events:
             events.append(name)
     return events or ["item.imported"]

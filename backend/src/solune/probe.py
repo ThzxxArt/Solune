@@ -142,9 +142,13 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
         return None
 
     fmt = data.get("format") or {}
+    try:
+        duration_ms = max(0, int(float(fmt.get("duration") or 0) * 1000))
+    except (TypeError, ValueError, OverflowError):
+        duration_ms = 0
     result = ProbeResult(
         container=normalize_container(fmt.get("format_name", ""), Path(path).suffix),
-        duration_ms=int(float(fmt.get("duration") or 0) * 1000),
+        duration_ms=duration_ms,
         bitrate=_to_int(fmt.get("bit_rate")),
         raw=data,
     )

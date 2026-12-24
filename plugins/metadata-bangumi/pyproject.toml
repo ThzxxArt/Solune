@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-metadata-bangumi"
-version = "0.1.2"
+version = "0.1.3"
 description = "Bangumi (bgm.tv) metadata provider for Solune (anime, series, episodes & ratings)"
 requires-python = ">=3.13"
 license = "MIT"

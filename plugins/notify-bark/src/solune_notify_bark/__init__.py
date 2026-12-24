@@ -9,12 +9,19 @@ from solune_plugin_sdk import Plugin, PluginContext
 
 DEFAULT_EVENTS = "watchlist.new_episode"
 ALLOWED_EVENTS = {"watchlist.new_episode", "item.imported", "library.scanned", "item.metadata.updated", "*"}
+KNOWN_EVENTS = ("watchlist.new_episode", "item.imported", "library.scanned", "item.metadata.updated")
 
 
 def parse_events(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        parts = [str(part) for part in value]
+    else:
+        parts = str(value or DEFAULT_EVENTS).split(",")
     events: list[str] = []
-    for part in str(value or DEFAULT_EVENTS).split(","):
+    for part in parts:
         name = part.strip()
+        if name == "*":
+            return list(KNOWN_EVENTS)
         if name in ALLOWED_EVENTS and name not in events:
             events.append(name)
     return events or ["watchlist.new_episode"]
@@ -51,11 +58,28 @@ class BarkChannel:
         try:
             response = await self.ctx.http.post(
                 f"{server}/{key}",
-                json={"title": title, "body": body, "group": str(self.ctx.config.get("group") or "Solune")},
+                json={
+                    "title": title[:120],
+                    "body": body[:1000],
+                    "group": str(self.ctx.config.get("group") or "Solune")[:80],
+                },
                 timeout=8.0,
             )
+            if not 200 <= response.status_code < 300:
+                self.deliveries += 1
+                return False
+            try:
+                data = response.json()
+                code = (
+                    int(data.get("code")) if isinstance(data, dict) and data.get("code") is not None else 200
+                )
+            except Exception:
+                code = 200
             self.deliveries += 1
-            return 200 <= response.status_code < 300
+            if code not in (0, 200):
+                self.ctx.logger.warning("bark delivery rejected", code=code)
+                return False
+            return True
         except Exception as exc:
             self.ctx.logger.warning("bark delivery failed", event_type=event_type, error=str(exc))
             return False

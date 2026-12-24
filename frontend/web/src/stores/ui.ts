@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import { applyThemeTokens } from '@/lib/plugins'
 
 export type ToastTone = 'info' | 'success' | 'error'
 export type ThemeName = 'dark' | 'light'
@@ -46,6 +47,7 @@ export const useUiStore = defineStore('ui', () => {
     }
     if (typeof document !== 'undefined') {
       document.documentElement.dataset.theme = theme.value
+      applyThemeTokens()
     }
   }
 
