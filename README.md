@@ -875,7 +875,7 @@ Solune/
 | 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 152 项 / 18 个文件 | 语句 99.21% · 分支 92.63% · 函数 91.16%（阈值 85%） |
 | E2E 与视觉回归 | Playwright · `e2e/` | 66 项（用户侧 9、管理侧 7、移动端 2、一起看 1、视觉 25、全页面质量巡检 6、子路径真实部署 1、全链路验收 6、原生壳 9） | **42 张** `toHaveScreenshot` 基线（桌面 + 平板 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页） |
 | 原生桌面壳 | Tauri 2 · `desktop/tauri/` | 5 项 Rust 单测 | `cargo fmt` / `clippy -D warnings` / `cargo test` 通过，release 二进制 12 MB，Linux `.deb` 3.31 MiB / `.rpm` 3.32 MiB 打包成功；发布工作流覆盖 Linux / Windows / macOS |
-| 原生移动壳 | Capacitor 6 · `mobile/capacitor/` | 5 项 Android JVM 单测 | `testDebugUnitTest` 通过；签名 release APK / AAB 构建结果见 Release 记录（`versionName 0.1.3`，`versionCode 4`，minSdk 22 / targetSdk 34），CI 增加 iOS 模拟器编译 |
+| 原生移动壳 | Capacitor 6 · `mobile/capacitor/` | 5 项 Android JVM 单测 | `testDebugUnitTest` 通过；签名 release APK 3.58 MiB / AAB 3.37 MiB（`versionName 0.1.3`，`versionCode 4`，minSdk 22 / targetSdk 34），CI 增加 iOS 模拟器编译 |
 | Python 分发包 | `uv build --package solune` + `scripts/verify_python_dist.py` / `smoke_python_dist.py` | 1 个 sdist + 1 个 wheel（内置 SDK、21 个官方插件与双前端） | **单包 2 个分发文件**元数据/内置资源/入口点校验通过，`twine check` 通过；干净虚拟环境安装后真实启动、双前端与 21 个插件发现冒烟通过 |
 | 真实服务器全量系统测试 | `scripts/system_test.py` | 455–456 项检查 / 106 个 OpenAPI 操作 | **106/106** 操作覆盖、36 个管理操作 RBAC 回放 122 次、20 并发 140 请求、真实 WebSocket / 插件链路、备份恢复与 Granian 运行时验证 | 后端 CI Job 执行 |
 | CI | GitHub Actions · `.github/workflows/ci.yml` | 8 个 Job | 后端 lint/format/覆盖率/系统测试、前端 typecheck/单测覆盖率/构建、Python 分发包构建与 wheel 冒烟、Playwright E2E + 视觉基线、Tauri fmt/clippy/test/Linux `.deb`、Android 单测 + debug APK、iOS 模拟器编译、Docker 构建与非 root 容器冒烟 |

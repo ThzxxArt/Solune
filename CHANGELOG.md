@@ -21,7 +21,7 @@
 ### 版本与质量
 
 - **版本**：所有 63 个版本标记更新为 `0.1.3`；Android `versionCode` 4 / `versionName 0.1.3`，iOS `CURRENT_PROJECT_VERSION` 4 / `MARKETING_VERSION 0.1.3`。
-- **测试**：见 `docs/测试报告.md` 的 v0.1.3 测试结果与新增 `backend/tests/test_v013_plugin_improvements.py` 回归用例。
+- **测试**：后端 179 项 pytest（覆盖率 ≥ 85%，当前 87.35%）、前端 541 项 Vitest（Web 389 / Admin 152）、66 项 Playwright E2E 与 42 张视觉基线、5 项 Tauri Rust 单测、5 项 Android JVM 单测、455 项真实服务器系统检查、单包 `solune` sdist/wheel 构建与干净环境冒烟测试（PyPI `solune==0.1.3` 安装验证 21 个入口点且无外部 `solune-plugin-*` 依赖，PyPI 与 GitHub Release wheel SHA-256 一致）；新增 `backend/tests/test_v013_plugin_improvements.py` 17 项回归用例覆盖上述修复。
 
 [0.1.3]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.3
 
