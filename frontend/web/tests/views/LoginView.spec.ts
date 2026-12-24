@@ -72,7 +72,7 @@ describe('LoginView', () => {
     const wrapper = mount(LoginView, { global: { plugins: [pinia, router] } })
     await flushPromises()
     expect(wrapper.find('.form__error').text()).toBe('服务未启动')
-    expect(wrapper.find('.showcase__foot').text()).toContain('v0.1.4')
+    expect(wrapper.find('.showcase__foot').text()).toContain('v0.1.5')
     expect(wrapper.find('.form').exists()).toBe(true)
   })
 

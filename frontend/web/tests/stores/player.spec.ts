@@ -251,6 +251,35 @@ describe('usePlayerStore', () => {
     expect(player.queue.map((t) => t.id)).toEqual(['t2', 't3'])
   })
 
+  it('attributes progress from the outgoing track when switching songs', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1, t2], 0)
+    const audio = lastAudio()
+    audio.currentTime = 12
+    apiCalls.length = 0
+    await player.playQueue([t1, t2], 1)
+    const progress = apiCalls.filter((call) => call.path === '/playback/progress')
+    expect(progress.length).toBeGreaterThanOrEqual(1)
+    expect(progress[0].options.body).toMatchObject({
+      itemId: 't1',
+      positionMs: 12000,
+      finished: false,
+    })
+    expect(player.index).toBe(1)
+    expect(player.current?.id).toBe('t2')
+    expect(audio.src).toBe('https://media.test/t2.mp3')
+  })
+
+  it('breaks out of a stuck shuffle draw instead of looping forever', async () => {
+    const player = usePlayerStore(pinia)
+    player.shuffle = true
+    await player.playQueue([t1, t2], 1)
+    vi.spyOn(Math, 'random').mockReturnValue(0.9)
+    await player.next()
+    expect(player.index).toBe(0)
+    expect(player.current?.id).toBe('t1')
+  })
+
   it('ignores stale decide responses when the index changed meanwhile', async () => {
     const player = usePlayerStore(pinia)
     let resolveDecide!: (value: any) => void

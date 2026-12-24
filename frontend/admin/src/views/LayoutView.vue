@@ -120,6 +120,8 @@ function badgeFor(kind?: string): number {
           :to="item.to"
           class="admin-nav__item"
           :class="{ active: route.name === item.name }"
+          :aria-label="item.label"
+          :title="item.label"
         >
           <component :is="item.icon" :size="18" />
           <span>{{ item.label }}</span>
@@ -128,7 +130,7 @@ function badgeFor(kind?: string): number {
       </nav>
 
       <div class="admin-side__foot">
-        <a :href="withBase('/')" target="_blank" class="admin-side__link"><ExternalLink :size="15" /> {{ t('打开用户侧') }}</a>
+        <a :href="withBase('/')" target="_blank" rel="noopener noreferrer" class="admin-side__link"><ExternalLink :size="15" /> {{ t('打开用户侧') }}</a>
         <div class="admin-user">
           <span class="admin-avatar">{{ initial }}</span>
           <div class="admin-user__meta">

@@ -1,17 +1,28 @@
 package com.thzxxart.solune;
 
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
+import android.util.Base64;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.CapConfig;
+import java.io.OutputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Solune mobile shell activity.
@@ -27,10 +38,12 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_ACTIVE_SERVER = "active_server_url";
     private static final String KEY_LAST_SERVER = "last_server_url";
     private static final String LOCAL_HOST = "localhost";
-    private static final String USER_AGENT_SUFFIX = "SoluneMobile/0.1.4 Android";
+    private static final String USER_AGENT_SUFFIX = "SoluneMobile/0.1.5 Android";
     private static final int SHELL_BACKGROUND = Color.parseColor("#070810");
 
     private SharedPreferences prefs;
+    private ActivityResultLauncher<String> saveFileLauncher;
+    private byte[] pendingDownloadBytes;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -51,12 +64,14 @@ public class MainActivity extends BridgeActivity {
                 .setLoggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0)
                 .setAppendedUserAgentString(USER_AGENT_SUFFIX);
         if (active != null && ServerUrlPolicy.isValidServerUrl(active)) {
-            builder.setServerUrl(active.trim());
+            builder.setServerUrl(ServerUrlPolicy.normalizeServerUrl(active));
         }
         this.config = builder.create();
 
         super.onCreate(savedInstanceState);
 
+        saveFileLauncher =
+            registerForActivityResult(new ActivityResultContracts.CreateDocument("application/octet-stream"), this::onSaveFileResult);
         configureSystemBars();
         installNativeBridge();
         registerBackNavigation();
@@ -95,6 +110,12 @@ public class MainActivity extends BridgeActivity {
                     @Override
                     public void handleOnBackPressed() {
                         WebView webView = bridge != null ? bridge.getWebView() : null;
+                        String current = webView != null && webView.getUrl() != null ? webView.getUrl() : "";
+                        // Never replay a failed URL from the local error page in a back loop.
+                        if (ServerUrlPolicy.isErrorPage(current)) {
+                            moveTaskToBack(true);
+                            return;
+                        }
                         if (webView != null && webView.canGoBack()) {
                             webView.goBack();
                             return;
@@ -113,12 +134,59 @@ public class MainActivity extends BridgeActivity {
         return url == null ? "" : url;
     }
 
+    /** Read the current WebView URL safely from the JavaBridge thread. */
+    private String currentWebUrlSafely() {
+        if (Looper.myLooper() == Looper.getMainLooper()) return currentWebUrl();
+        AtomicReference<String> result = new AtomicReference<>("");
+        CountDownLatch latch = new CountDownLatch(1);
+        runOnUiThread(
+            () -> {
+                result.set(currentWebUrl());
+                latch.countDown();
+            }
+        );
+        try {
+            latch.await(500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+        return result.get();
+    }
+
     private boolean isLocalPage(String rawUrl) {
         return ServerUrlPolicy.isLocalPage(rawUrl);
     }
 
     private boolean isConfiguredServerPage(String rawUrl) {
         return ServerUrlPolicy.isConfiguredServerPage(prefs.getString(KEY_ACTIVE_SERVER, null), rawUrl);
+    }
+
+    private void onSaveFileResult(Uri uri) {
+        final byte[] data = pendingDownloadBytes;
+        pendingDownloadBytes = null;
+        if (data == null) return;
+        if (uri == null) {
+            Toast.makeText(this, "已取消保存", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new Thread(
+            () -> {
+                boolean saved = false;
+                try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    if (out != null) {
+                        out.write(data);
+                        out.flush();
+                        saved = true;
+                    }
+                } catch (Exception ignored) {
+                    /* reported below */
+                }
+                final boolean success = saved;
+                runOnUiThread(
+                    () -> Toast.makeText(this, success ? "已保存到所选位置" : "保存失败", Toast.LENGTH_SHORT).show()
+                );
+            }
+        ).start();
     }
 
     private final class SoluneNativeBridge {
@@ -131,8 +199,8 @@ public class MainActivity extends BridgeActivity {
         /** Persist a validated server URL and recreate the activity against it. */
         @JavascriptInterface
         public void connect(final String rawUrl) {
-            final String url = rawUrl == null ? "" : rawUrl.trim();
-            if (!ServerUrlPolicy.isValidServerUrl(url)) return;
+            final String url = ServerUrlPolicy.normalizeServerUrl(rawUrl);
+            if (url == null) return;
             activity.runOnUiThread(
                 () -> {
                     if (!activity.isLocalPage(activity.currentWebUrl())) return;
@@ -161,6 +229,7 @@ public class MainActivity extends BridgeActivity {
                     if (webView != null) {
                         // Load the bundled setup page explicitly with ?setup=1 so the shell does not
                         // immediately auto-connect back to the previous server from localStorage.
+                        webView.clearHistory();
                         webView.loadUrl("http://localhost/index.html?setup=1");
                     } else {
                         activity.recreate();
@@ -172,7 +241,8 @@ public class MainActivity extends BridgeActivity {
         /** Synchronous helper used by the setup/error pages to prefill the last known server. */
         @JavascriptInterface
         public String getLastUrl() {
-            if (!activity.isLocalPage(activity.currentWebUrl())) return "";
+            String current = activity.currentWebUrlSafely();
+            if (!activity.isLocalPage(current)) return "";
             String active = activity.prefs.getString(KEY_ACTIVE_SERVER, null);
             if (active != null && !active.isEmpty()) return active;
             String last = activity.prefs.getString(KEY_LAST_SERVER, "");
@@ -188,6 +258,59 @@ public class MainActivity extends BridgeActivity {
                     activity.prefs.edit().remove(KEY_ACTIVE_SERVER).remove(KEY_LAST_SERVER).apply();
                 }
             );
+        }
+
+        /** Open web/mail/phone links in the system browser from configured app pages. */
+        @JavascriptInterface
+        public boolean openExternal(final String rawUrl) {
+            if (!ServerUrlPolicy.isExternalLink(rawUrl)) return false;
+            final String url = rawUrl.trim();
+            activity.runOnUiThread(
+                () -> {
+                    String current = activity.currentWebUrl();
+                    if (!activity.isConfiguredServerPage(current) && !activity.isLocalPage(current)) return;
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                        activity.startActivity(intent);
+                    } catch (Exception error) {
+                        Toast.makeText(activity, "无法打开外部链接", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            );
+            return true;
+        }
+
+        /**
+         * Save a base64 file using the system document picker (works on scoped storage without
+         * storage permissions). Only configured app pages or bundled shell pages may call this.
+         */
+        @JavascriptInterface
+        public boolean saveFile(final String rawName, final String mime, final String base64) {
+            if (!DownloadPolicy.isValidSaveRequest(base64)) return false;
+            final String filename = DownloadPolicy.sanitizeFilename(rawName);
+            byte[] decoded;
+            try {
+                decoded = Base64.decode(base64, Base64.DEFAULT);
+            } catch (IllegalArgumentException error) {
+                return false;
+            }
+            if (!DownloadPolicy.isValidSaveSize(decoded.length)) return false;
+            final byte[] data = decoded;
+            activity.runOnUiThread(
+                () -> {
+                    String current = activity.currentWebUrl();
+                    if (!activity.isConfiguredServerPage(current) && !activity.isLocalPage(current)) return;
+                    if (activity.saveFileLauncher == null) return;
+                    activity.pendingDownloadBytes = data;
+                    try {
+                        activity.saveFileLauncher.launch(filename);
+                    } catch (Exception error) {
+                        activity.pendingDownloadBytes = null;
+                        Toast.makeText(activity, "无法打开保存窗口", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            );
+            return true;
         }
     }
 }

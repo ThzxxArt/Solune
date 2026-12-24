@@ -4,7 +4,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { Check, ChevronLeft, Copy, Download, Link2, ListVideo, Play, Share2, SquarePen, Trash2, UserPlus, X } from 'lucide-vue-next'
 import PosterCard from '@/components/PosterCard.vue'
 import { api, errorMessage } from '@/lib/api'
+import { copyText } from '@/lib/clipboard'
 import { t } from '@/lib/i18n'
+import { saveBlob } from '@/lib/native'
 import { withBase } from '@/lib/runtime'
 import { topKind } from '@/lib/media'
 import type { Collection } from '@/lib/types'
@@ -161,12 +163,11 @@ async function regenerateShare() {
 
 async function copyShareLink() {
   if (!shareLink.value) return
-  try {
-    await navigator.clipboard.writeText(shareLink.value)
+  if (await copyText(shareLink.value)) {
     copyState.value = true
     window.setTimeout(() => (copyState.value = false), 1800)
     ui.toast(t('分享链接已复制'), 'success', 1600)
-  } catch {
+  } else {
     ui.toast(t('复制失败，请手动复制链接'), 'error')
   }
 }
@@ -210,16 +211,8 @@ async function exportCollection() {
   try {
     const data = await api(`/me/collections/${current.id}/export`)
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = `${current.name}.solune.json`
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-    // Let the browser start and finish the download before revoking the object URL.
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
-    ui.toast(t('片单已导出为 JSON'), 'success', 2000)
+    const result = await saveBlob(`${current.name}.solune.json`, 'application/json', blob)
+    ui.toast(result === 'native' ? t('已打开保存窗口') : t('片单已导出为 JSON'), 'success', 2000)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {

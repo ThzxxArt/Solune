@@ -116,7 +116,8 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 18px clamp(16px, 3vw, 32px);
+  padding: max(18px, env(safe-area-inset-top)) max(clamp(16px, 3vw, 32px), env(safe-area-inset-right)) 18px
+    max(clamp(16px, 3vw, 32px), env(safe-area-inset-left));
 }
 .lightbox__meta {
   display: grid;

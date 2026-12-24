@@ -1,7 +1,7 @@
 [plugin]
 id = "danmaku.dandanplay"
 name = "弹幕 · 弹弹play"
-version = "0.1.4"
+version = "0.1.5"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 description = "通过弹弹play 开放平台按剧名与集数匹配弹幕库，把弹幕带到 Solune 播放器。默认关闭，启用后可填写自己的 AppId / AppSecret 以获得更高额度。"

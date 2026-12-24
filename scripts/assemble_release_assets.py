@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -21,6 +22,10 @@ REQUIRED_PATTERNS: dict[str, str] = {
     "Android APK": "*-android.apk",
     "Android AAB": "*-android.aab",
 }
+
+
+def _has_exact_version(name: str, version: str) -> bool:
+    return re.search(rf"(?<![0-9]){re.escape(version)}(?![0-9])(?!\.[0-9])", name) is not None
 
 
 def _sha256(path: Path) -> str:
@@ -57,13 +62,11 @@ def assemble(input_dir: Path, output_dir: Path, version: str, *, require_ios: bo
         if not matches:
             errors.append(f"missing {label} matching {pattern}")
             continue
+        if len(matches) != 1:
+            errors.append(f"expected 1 {label} matching {pattern}, found {len(matches)}")
         for item in matches:
-            if version not in item.name:
+            if not _has_exact_version(item.name, version):
                 errors.append(f"{item.name} does not contain release version {version}")
-        if label == "Python wheels" and len(matches) != 1:
-            errors.append(f"expected 1 Python wheel (solune), found {len(matches)}")
-        if label == "Python sdists" and len(matches) != 1:
-            errors.append(f"expected 1 Python sdist (solune), found {len(matches)}")
 
     ios_matches = sorted(output_dir.glob("*-ios.ipa"))
     if not ios_matches:
@@ -71,9 +74,13 @@ def assemble(input_dir: Path, output_dir: Path, version: str, *, require_ios: bo
         if require_ios:
             errors.append(message)
         else:
-            print(f"info: {message} (allowed in signed dry-run without Apple credentials)")
-    elif not any(version in item.name for item in ios_matches):
-        errors.append(f"iOS IPA does not contain release version {version}")
+            print(f"info: {message} (allowed in dry-run without Apple credentials)")
+    else:
+        if len(ios_matches) > 1:
+            errors.append(f"expected at most 1 iOS IPA, found {len(ios_matches)}")
+        for item in ios_matches:
+            if not _has_exact_version(item.name, version):
+                errors.append(f"iOS IPA {item.name} does not contain release version {version}")
 
     checksums = output_dir / "SHA256SUMS.txt"
     lines = [f"{_sha256(path)}  {path.name}" for path in sorted(output_dir.iterdir()) if path.is_file()]

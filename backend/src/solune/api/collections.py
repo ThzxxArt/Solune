@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..access import item_accessible
 from ..models import Collection, CollectionCollaborator, CollectionItem, MediaItem, User, utcnow
-from ..serializers import item_brief
+from ..serializers import iso, item_brief
 from .deps import CurrentUser, DbDep, api_error
 
 router = APIRouter(prefix="/me/collections", tags=["collections"])
@@ -112,7 +112,7 @@ async def _payload(
         "itemCount": len(items),
         "cover": next((item.poster or item.backdrop for item in items if item.poster or item.backdrop), None),
         "items": [item_brief(item) for item in items],
-        "createdAt": collection.created_at.isoformat() if collection.created_at else None,
+        "createdAt": iso(collection.created_at),
         "owner": {
             "id": collection.user_id,
             "username": owner.username if owner else "",

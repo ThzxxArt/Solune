@@ -1,6 +1,8 @@
 package com.thzxxart.solune;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -12,6 +14,7 @@ public class ServerUrlPolicyTest {
         assertTrue(ServerUrlPolicy.isValidServerUrl("https://media.example.com"));
         assertTrue(ServerUrlPolicy.isValidServerUrl("https://example.com/solune"));
         assertTrue(ServerUrlPolicy.isValidServerUrl(" http://192.168.1.20:8000/ "));
+        assertTrue(ServerUrlPolicy.isValidServerUrl("http://[::1]:8000/solune"));
     }
 
     @Test
@@ -25,6 +28,20 @@ public class ServerUrlPolicyTest {
         assertFalse(ServerUrlPolicy.isValidServerUrl("http://user:pass@example.com"));
         assertFalse(ServerUrlPolicy.isValidServerUrl("http:///no-host"));
         assertFalse(ServerUrlPolicy.isValidServerUrl("not a url"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/solune?x=1"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/solune#frag"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com:70000/"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com:0/"));
+    }
+
+    @Test
+    public void normalizesProtocolHostDefaultPortsAndTrailingSlashes() {
+        assertEquals("http://example.com:8000", ServerUrlPolicy.normalizeServerUrl("HTTP://Example.COM:8000/"));
+        assertEquals("http://example.com", ServerUrlPolicy.normalizeServerUrl("http://example.com:80/"));
+        assertEquals("https://example.com", ServerUrlPolicy.normalizeServerUrl("https://example.com:443///"));
+        assertEquals("https://example.com/solune", ServerUrlPolicy.normalizeServerUrl("https://example.com/solune/"));
+        assertNull(ServerUrlPolicy.normalizeServerUrl("ftp://example.com"));
+        assertNull(ServerUrlPolicy.normalizeServerUrl("https://example.com/?x=1"));
     }
 
     @Test
@@ -38,6 +55,25 @@ public class ServerUrlPolicyTest {
         assertFalse(ServerUrlPolicy.isLocalPage("http://localhost.evil.example/"));
         assertFalse(ServerUrlPolicy.isLocalPage(""));
         assertFalse(ServerUrlPolicy.isLocalPage(null));
+        assertTrue(ServerUrlPolicy.isErrorPage("http://localhost/error.html"));
+        assertTrue(ServerUrlPolicy.isErrorPage("https://localhost/error.html?x=1"));
+        assertFalse(ServerUrlPolicy.isErrorPage("http://localhost/index.html?setup=1"));
+        assertFalse(ServerUrlPolicy.isErrorPage("http://localhost:8000/error.html"));
+    }
+
+    @Test
+    public void acceptsSafeExternalLinksOnly() {
+        assertTrue(ServerUrlPolicy.isExternalLink("https://example.com/docs?x=1&y=2"));
+        assertTrue(ServerUrlPolicy.isExternalLink("http://example.com"));
+        assertTrue(ServerUrlPolicy.isExternalLink("mailto:admin@example.com"));
+        assertTrue(ServerUrlPolicy.isExternalLink("tel:+8613800138000"));
+        assertFalse(ServerUrlPolicy.isExternalLink(null));
+        assertFalse(ServerUrlPolicy.isExternalLink(""));
+        assertFalse(ServerUrlPolicy.isExternalLink("javascript:alert(1)"));
+        assertFalse(ServerUrlPolicy.isExternalLink("file:///etc/passwd"));
+        assertFalse(ServerUrlPolicy.isExternalLink("http://user:pass@example.com"));
+        assertFalse(ServerUrlPolicy.isExternalLink("mailto:"));
+        assertFalse(ServerUrlPolicy.isExternalLink("not a url"));
     }
 
     @Test

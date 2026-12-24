@@ -6,6 +6,7 @@ import App from '@/App.vue'
 import ToastHost from '@/components/ToastHost.vue'
 import { loadUiPlugins } from '@/lib/plugins'
 import { useAuthStore } from '@/stores/auth'
+import { usePlayerStore } from '@/stores/player'
 import { freshPinia } from './helpers'
 
 vi.mock('@/lib/plugins', async (importOriginal) => {
@@ -80,10 +81,12 @@ describe('App', () => {
     expect(wrapper.find('.shell-stub').exists()).toBe(false)
   })
 
-  it('clears the session and redirects to login on an unauthorized event', async () => {
+  it('clears the session, stops music and redirects to login on an unauthorized event', async () => {
     const router = await makeRouter('/wrapped')
     const auth = useAuthStore(pinia)
     auth.user = { id: 'u1', username: 'admin', displayName: 'Admin', role: 'admin' }
+    const player = usePlayerStore(pinia)
+    const closeSpy = vi.spyOn(player, 'close').mockResolvedValue(undefined)
     const wrapper = mount(App, {
       global: { plugins: [pinia, router], stubs: { AppShell: ShellStub } },
     })
@@ -91,8 +94,27 @@ describe('App', () => {
     window.dispatchEvent(new Event('solune:unauthorized'))
     await flushPromises()
     expect(auth.user).toBeNull()
+    expect(closeSpy).toHaveBeenCalled()
     expect(router.currentRoute.value.path).toBe('/login')
     expect(router.currentRoute.value.query.redirect).toBe('/wrapped')
+    wrapper.unmount()
+  })
+
+  it('retries a transient bootstrap failure and follows the login redirect when back online', async () => {
+    const router = await makeRouter('/login?redirect=%2Fwrapped')
+    const auth = useAuthStore(pinia)
+    auth.user = null
+    vi.spyOn(auth, 'bootstrap').mockImplementation(async (force?: boolean) => {
+      if (force) auth.user = { id: 'u1', username: 'admin', displayName: 'Admin', role: 'admin' }
+    })
+    const wrapper = mount(App, {
+      global: { plugins: [pinia, router], stubs: { AppShell: ShellStub } },
+    })
+    await flushPromises()
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+    expect(auth.bootstrap).toHaveBeenCalledWith(true)
+    expect(router.currentRoute.value.path).toBe('/wrapped')
     wrapper.unmount()
   })
 

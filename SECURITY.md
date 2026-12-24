@@ -4,7 +4,7 @@
 
 | 版本 | 是否接收安全更新 |
 |---|---|
-| 0.1.x | ✅（当前 0.1.4） |
+| 0.1.x | ✅（当前 0.1.5） |
 
 ## 报告漏洞
 
@@ -25,4 +25,4 @@
 - **密码**：Argon2id 哈希；登录端点内置按账号 + 对端地址的失败限流（5 次/5 分钟），初始化接口串行执行；公网部署仍建议在反向代理层启用额外限流并强制 HTTPS。
 - **安全响应头**：全局响应携带 `X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`、`Permissions-Policy`（禁用摄像头 / 麦克风 / 定位）与 `Referrer-Policy`；生产环境仍建议在反向代理层启用 HTTPS / HSTS 与额外限流。
 - **媒体文件**永远只读；管理侧删除媒体库不会触碰磁盘上的原始文件；公开分享页仅匿名开放公开库且无年龄限制（≤6）条目的图片 / 照片，受限与超龄内容始终要求登录与访问权限。
-- **原生壳**：Tauri 桌面壳进入设置页后仅锁定首次连接的服务器 origin，外部链接交给系统浏览器，远程页面不授予 Tauri IPC capability，设置页 CSP 为 `script-src 'self'`；Android 壳配置的服务 origin 与本地 `localhost` 可留在 WebView（`allowBackup=false`），其他外部链接交给系统浏览器，`SoluneNative` 桥的 `connect` / `clearLastUrl` 仅接受本地设置或错误页调用，`openSetup` 仅接受当前服务器或本地页调用；iOS 壳因允许用户填写自托管局域网地址而放开 ATS，公网部署强烈建议 HTTPS，外部链接通过系统浏览器 / `SFSafariViewController` 打开。原生壳探测使用的 `/healthz` 仅返回 `status` 与 `version`，带 `Access-Control-Allow-Origin: *` 与 `Cache-Control: no-store`。
+- **原生壳**：Tauri 桌面壳进入设置页后仅锁定首次连接的服务器 origin，外部链接交给系统浏览器、同源新窗口留在应用内，远程页面不授予 Tauri IPC capability，设置页 CSP 为 `script-src 'self'`；初始化脚本只注入平台标识与受控的重配置动作 `window.__SOLUNE_SHELL__`，远程页面仍无法直接导航到本地 shell；Android 壳配置的服务 origin 与本地 `localhost` 可留在 WebView（`allowBackup=false`），其他外部链接交给系统浏览器，`SoluneNative` 桥的 `connect` / `clearLastUrl` / `getLastUrl` 仅接受本地设置或错误页调用，`openSetup` / `openExternal` / `saveFile` 仅接受当前服务器或本地页调用，服务器地址拒绝查询串 / 片段 / 非法端口与凭据并归一化，`saveFile` 限制文件名与 32 MiB 大小；iOS 壳因允许用户填写自托管局域网地址而放开 ATS，公网部署强烈建议 HTTPS，外部链接通过系统浏览器 / `SFSafariViewController` 打开，`SoluneFilePlugin` 仅通过系统文件导出面板保存数据。原生壳探测使用的 `/healthz` 仅返回 `status` 与 `version`，带 `Access-Control-Allow-Origin: *` 与 `Cache-Control: no-store`。

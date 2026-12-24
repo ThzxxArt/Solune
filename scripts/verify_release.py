@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/verify_release.py
-    python3 scripts/verify_release.py --version 0.1.4
-    python3 scripts/verify_release.py --tag v0.1.4
+    python3 scripts/verify_release.py --version 0.1.5
+    python3 scripts/verify_release.py --tag v0.1.5
     python3 scripts/verify_release.py --print-version
 """
 
@@ -96,12 +96,28 @@ def collect_versions(repo: Path = REPO) -> dict[str, str]:
     ):
         versions[f"{capacitor.relative_to(repo)} (UA #{index + 1})"] = match
 
+    simple_patterns = {
+        "deploy/Dockerfile": r"ARG VERSION=([0-9]+\.[0-9]+\.[0-9]+)",
+        "deploy/compose.build.yaml": r"image:\s*solune:([0-9]+\.[0-9]+\.[0-9]+)",
+        "native/shell/shell.js": r"const VERSION = '([0-9]+\.[0-9]+\.[0-9]+)'",
+        "native/shell/index.html": r"Solune 客户端 · v([0-9]+\.[0-9]+\.[0-9]+)",
+        "frontend/web/public/sw.js": r"const CACHE = 'solune-shell-v([0-9]+\.[0-9]+\.[0-9]+)'",
+        "frontend/web/src/lib/runtime.ts": r"runtimeConfig\(\)\.version \|\| '([0-9]+\.[0-9]+\.[0-9]+)'",
+        "frontend/admin/src/lib/runtime.ts": r"runtimeConfig\(\)\.version \|\| '([0-9]+\.[0-9]+\.[0-9]+)'",
+        "mobile/capacitor/android/app/src/main/java/com/thzxxart/solune/MainActivity.java": r"SoluneMobile/([0-9]+\.[0-9]+\.[0-9]+) Android",
+        "packages/sdk-python/src/solune_plugin_sdk/__init__.py": r'__version__\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"',
+    }
+    for label, pattern in simple_patterns.items():
+        versions[label] = _single_match(repo / label, pattern)
+
     for source in sorted((repo / "backend" / "src").rglob("*.py")) + sorted(
         (repo / "plugins").glob("*/src/*/*.py")
     ):
         text = source.read_text(encoding="utf-8")
         for match in sorted(set(re.findall(r"Solune/([0-9]+\.[0-9]+\.[0-9]+)", text))):
             versions[f"{source.relative_to(repo)} (UA)"] = match
+        for match in sorted(set(re.findall(r"Solune v([0-9]+\.[0-9]+\.[0-9]+)", text))):
+            versions[f"{source.relative_to(repo)} (UA v)"] = match
 
     return versions
 
@@ -139,13 +155,37 @@ def check_release(
         if f"ghcr.io/thzxxart/solune:{version}" not in text:
             errors.append(f"deploy/compose.yaml does not reference ghcr.io/thzxxart/solune:{version}")
 
+    try:
+        android_code = int(
+            _single_match(
+                repo / "mobile" / "capacitor" / "android" / "app" / "build.gradle",
+                r"versionCode\s+(\d+)",
+            )
+        )
+        ios_codes = set(
+            re.findall(
+                r"CURRENT_PROJECT_VERSION\s*=\s*\"?(\d+)\"?;",
+                (
+                    repo / "mobile" / "capacitor" / "ios" / "App" / "App.xcodeproj" / "project.pbxproj"
+                ).read_text(encoding="utf-8"),
+            )
+        )
+        if len(ios_codes) != 1:
+            errors.append(f"iOS CURRENT_PROJECT_VERSION should have one value, found {sorted(ios_codes)}")
+        elif int(next(iter(ios_codes))) != android_code:
+            errors.append(
+                f"Android versionCode {android_code} does not match iOS CURRENT_PROJECT_VERSION {next(iter(ios_codes))}"
+            )
+    except ValueError as error:
+        errors.append(str(error))
+
     return version, errors
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", help="expected release version (without leading v)")
-    parser.add_argument("--tag", help="release tag, e.g. v0.1.4")
+    parser.add_argument("--tag", help="release tag, e.g. v0.1.5")
     parser.add_argument("--print-version", action="store_true", help="print the repository version and exit")
     parser.add_argument("--repo", type=Path, default=REPO)
     args = parser.parse_args(argv)

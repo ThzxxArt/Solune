@@ -14,7 +14,7 @@ from solune_plugin_sdk import (
     PluginContext,
 )
 
-USER_AGENT = "Solune/0.1.4 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.5 (https://github.com/ThzxxArt/Solune)"
 SUBJECT_TYPE_ANIME = 2
 EPISODE_PAGE_SIZE = 100
 MAX_EPISODE_PAGES = 20

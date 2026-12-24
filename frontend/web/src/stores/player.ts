@@ -39,6 +39,9 @@ export const usePlayerStore = defineStore('player', () => {
   const progress = computed(() => (duration.value > 0 ? Math.min(1, currentTime.value / duration.value) : 0))
 
   let audio: HTMLAudioElement | null = null
+  let loadedTrack: Track | null = null
+  let pauseReportTrack: Track | null = null
+  let skipPauseProgressOnce = false
   let reportTimer: number | undefined
   let lastPlaybackId: string | null = null
   let disposeMediaActions: (() => void) | null = null
@@ -133,12 +136,16 @@ export const usePlayerStore = defineStore('player', () => {
       startReporting()
     })
     el.addEventListener('pause', () => {
+      const track = pauseReportTrack ?? loadedTrack ?? current.value
+      pauseReportTrack = null
+      const skipReport = skipPauseProgressOnce
+      skipPauseProgressOnce = false
       if (!el.ended && !closing) {
         playing.value = false
         setMediaPlaybackState('paused')
         syncMediaPosition(el)
         stopReporting()
-        void reportProgress(false)
+        if (track && !skipReport) void reportProgressFor(track, el, false)
       }
     })
     el.addEventListener('ended', () => {
@@ -159,9 +166,11 @@ export const usePlayerStore = defineStore('player', () => {
     return el
   }
 
-  async function reportProgress(finished = false) {
-    const track = current.value
-    const el = audio
+  async function reportProgressFor(
+    track: Track | null,
+    el: HTMLAudioElement | null,
+    finished = false,
+  ): Promise<void> {
     if (!track || !el || !el.getAttribute('src')) return
     const positionMs = Math.round((el.currentTime || 0) * 1000)
     if (!finished && positionMs < 1000) return
@@ -174,6 +183,10 @@ export const usePlayerStore = defineStore('player', () => {
     } catch {
       /* progress sync is best-effort */
     }
+  }
+
+  async function reportProgress(finished = false) {
+    return reportProgressFor(loadedTrack ?? current.value, audio, finished)
   }
 
   function startReporting() {
@@ -193,7 +206,10 @@ export const usePlayerStore = defineStore('player', () => {
     if (shuffle.value) {
       if (queue.value.length === 1) return 0
       let cursor = index.value
-      while (cursor === index.value) cursor = Math.floor(Math.random() * queue.value.length)
+      for (let attempt = 0; attempt < 8 && cursor === index.value; attempt += 1) {
+        cursor = Math.floor(Math.random() * queue.value.length)
+      }
+      if (cursor === index.value) cursor = (index.value + 1) % queue.value.length
       return cursor
     }
     const next = index.value + 1
@@ -214,14 +230,25 @@ export const usePlayerStore = defineStore('player', () => {
     if (!track) return
     const gen = ++generation
     stopPreviousSession()
+    const el = ensureAudio()
+    if (el.getAttribute('src')) {
+      const previousTrack = loadedTrack ?? current.value
+      if (previousTrack && !el.ended) void reportProgressFor(previousTrack, el, false)
+      if (!el.paused) {
+        skipPauseProgressOnce = true
+        pauseReportTrack = previousTrack
+        el.pause()
+      }
+      el.removeAttribute('src')
+      el.load()
+      loadedTrack = null
+    }
     index.value = i
     loading.value = true
     currentTime.value = 0
     duration.value = (track.durationMs || 0) / 1000
     ensureMediaActions()
     syncMediaMetadata(track)
-    const el = ensureAudio()
-    if (el.getAttribute('src')) el.pause()
     try {
       const decision = await api('/playback/decide', {
         method: 'POST',
@@ -234,6 +261,7 @@ export const usePlayerStore = defineStore('player', () => {
         return
       }
       lastPlaybackId = decision.playbackId || null
+      loadedTrack = track
       el.src = decision.url
       el.load()
       if (autoplay) await el.play()
@@ -276,8 +304,6 @@ export const usePlayerStore = defineStore('player', () => {
       await startTrack(startIndex, true)
       return
     }
-    const el = ensureAudio()
-    if (el.getAttribute('src')) void reportProgress(false)
     queue.value = tracks.slice()
     await startTrack(Math.max(0, Math.min(startIndex, tracks.length - 1)), true)
   }
@@ -362,6 +388,9 @@ export const usePlayerStore = defineStore('player', () => {
     el.pause()
     el.removeAttribute('src')
     el.load()
+    loadedTrack = null
+    pauseReportTrack = null
+    skipPauseProgressOnce = false
     stopPreviousSession()
     queue.value = []
     index.value = -1

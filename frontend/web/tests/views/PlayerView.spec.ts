@@ -1522,6 +1522,58 @@ describe('PlayerView', () => {
     dispatchTouch(root, 'touchcancel', 0, 0)
   })
 
+  it('ignores touch gestures that start on controls or scrollable panels and cancels cleanly', async () => {
+    localStorage.setItem('solune.brightness', '1')
+    const { wrapper } = await mountPlayer()
+    const art = lastArt()
+    const vstate = controlVideo(art)
+    vstate.setPaused(false)
+    art.emit('ready')
+    const root = wrapper.find('.player-view').element
+    art.currentTime = 50
+    art.duration = 600
+
+    // A drag starting on a button or overlay menu must not adjust brightness or seek.
+    const button = document.createElement('button')
+    const menu = document.createElement('div')
+    menu.className = 'player-menu'
+    root.appendChild(button)
+    root.appendChild(menu)
+    for (const target of [button, menu]) {
+      target.dispatchEvent(touchEvent('touchstart', [{ clientX: 300, clientY: 300 }]))
+      target.dispatchEvent(touchEvent('touchmove', [{ clientX: 450, clientY: 300 }]))
+      target.dispatchEvent(touchEvent('touchend', [{ clientX: 450, clientY: 300 }]))
+    }
+    expect(art.currentTime).toBe(50)
+    expect(localStorage.getItem('solune.brightness')).toBe('1')
+
+    // touchcancel aborts an in-flight seek without committing the target.
+    dispatchTouch(root, 'touchstart', 300, 300)
+    dispatchTouch(root, 'touchmove', 450, 300)
+    await nextTick()
+    expect(wrapper.find('.player-hud').text()).toContain('快进')
+    dispatchTouch(root, 'touchcancel', 450, 300)
+    expect(art.currentTime).toBe(50)
+
+    // Multi-touch cancels the active gesture and restores 2x speed if needed.
+    art.playbackRate = 1
+    dispatchTouch(root, 'touchstart', 100, 100)
+    vi.advanceTimersByTime(460)
+    expect(art.playbackRate).toBe(2)
+    const multi = new Event('touchmove', { bubbles: true })
+    Object.defineProperty(multi, 'touches', {
+      value: [
+        { clientX: 100, clientY: 100 },
+        { clientX: 120, clientY: 120 },
+      ],
+    })
+    root.dispatchEvent(multi)
+    expect(art.playbackRate).toBe(1)
+
+    button.remove()
+    menu.remove()
+  })
+
   it('reads stored brightness safely and handles invalid values or storage errors', async () => {
     localStorage.setItem('solune.brightness', '0.8')
     const first = await mountPlayer()

@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import DetailView from '@/views/DetailView.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import { api } from '@/lib/api'
+import { saveBlob } from '@/lib/native'
 import { useLibraryStore } from '@/stores/library'
 import { usePlayerStore } from '@/stores/player'
 import { useUiStore } from '@/stores/ui'
@@ -15,7 +16,13 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, api: vi.fn() }
 })
 
+vi.mock('@/lib/native', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/native')>()
+  return { ...actual, saveBlob: vi.fn() }
+})
+
 const mockedApi = vi.mocked(api)
+const mockedSaveBlob = vi.mocked(saveBlob)
 let pinia: ReturnType<typeof freshPinia>
 
 function makeKind(overrides: Partial<KindInfo> & { kind: string }): KindInfo {
@@ -1118,6 +1125,39 @@ describe('DetailView', () => {
     expect(toastSpy).not.toHaveBeenCalledWith('已创建片单「半成品片单」并加入', 'success')
     expect((wrapper.find('.collection-create input').element as HTMLInputElement).value).toBe('')
     expect(wrapper.find('.collection-option').text()).toContain('半成品片单')
+  })
+
+  it('downloads the share poster through fetch and the native save helper', async () => {
+    const originalFetch = globalThis.fetch
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      blob: () => Promise.resolve(new Blob(['poster-bytes'], { type: 'image/jpeg' })),
+    })
+    globalThis.fetch = fetchMock as any
+    mockedSaveBlob.mockReset().mockResolvedValue('native')
+    try {
+      const { wrapper } = await mountDetail(movieApi(), '/item/it1')
+      await wrapper.find('[aria-label="分享海报"]').trigger('click')
+      const ui = useUiStore(pinia)
+      const toastSpy = vi.spyOn(ui, 'toast')
+      await wrapper.find('.poster-actions a').trigger('click')
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/items/it1/share-poster?token=', { credentials: 'include' })
+      expect(mockedSaveBlob).toHaveBeenCalledTimes(1)
+      const [name, mime, blob] = mockedSaveBlob.mock.calls[0]
+      expect(name).toBe('solune-电影标题-poster.jpg')
+      expect(mime).toBe('image/jpeg')
+      expect((blob as Blob).size).toBe('poster-bytes'.length)
+      expect((blob as Blob).type).toBe('image/jpeg')
+      expect(toastSpy).toHaveBeenCalledWith('已打开保存窗口', 'success', 1800)
+
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 500 })
+      await wrapper.find('.poster-actions a').trigger('click')
+      await flushPromises()
+      expect(toastSpy).toHaveBeenCalledWith('下载海报失败', 'error')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 
   it('ignores stale subscription lookups after navigating to another series', async () => {

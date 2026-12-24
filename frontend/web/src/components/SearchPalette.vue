@@ -192,7 +192,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 12vh 16px 24px;
+  padding: calc(12vh + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   background: rgba(4, 5, 11, 0.66);
   backdrop-filter: blur(10px);
 }

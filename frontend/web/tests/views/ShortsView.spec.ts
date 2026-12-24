@@ -579,6 +579,44 @@ describe('ShortsView', () => {
     await flushPromises()
   })
 
+  it('ignores touch taps on controls and does not double-like from touch followed by dblclick', async () => {
+    let now = 8000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const { wrapper } = await mountView()
+    await flushPromises()
+    await flushPromises()
+    mockedApi.mockClear()
+    const root = wrapper.find('.shorts-page').element
+    const button = wrapper.find('.rail-btn').element
+    // Touching a real control must not enter the swipe/double-tap state machine.
+    button.dispatchEvent(touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]))
+    button.dispatchEvent(touchEvent('touchend', [{ clientX: 10, clientY: 10 }]))
+    button.dispatchEvent(touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]))
+    button.dispatchEvent(touchEvent('touchend', [{ clientX: 10, clientY: 10 }]))
+    expect(mockedApi).not.toHaveBeenCalled()
+
+    // Double tap on the video likes once; the synthetic dblclick immediately after is ignored.
+    const tap = () => {
+      root.dispatchEvent(touchEvent('touchstart', [{ clientX: 50, clientY: 50 }]))
+      root.dispatchEvent(touchEvent('touchend', [{ clientX: 52, clientY: 51 }]))
+    }
+    tap()
+    now += 100
+    tap()
+    await flushPromises()
+    const favorites = () => mockedApi.mock.calls.filter(([path]) => String(path).includes('/favorite'))
+    expect(favorites()).toHaveLength(1)
+    await wrapper.find('video').trigger('dblclick')
+    await flushPromises()
+    expect(favorites()).toHaveLength(1)
+
+    // A later mouse double-click (not part of a touch sequence) still likes.
+    now += 1000
+    await wrapper.find('video').trigger('dblclick')
+    await flushPromises()
+    expect(favorites()).toHaveLength(2)
+  })
+
   it('reports progress, stops session and destroys media on unmount', async () => {
     const pauseProto = vi.spyOn(HTMLMediaElement.prototype, 'pause')
     const { wrapper } = await mountView(

@@ -15,6 +15,7 @@ import {
 } from 'naive-ui'
 import { Copy, Plus, RefreshCw } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
+import { copyText } from '@/lib/clipboard'
 import { localizedDate, t } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/auth'
 import { message } from '@/ui'
@@ -143,12 +144,8 @@ async function remove(user: any) {
 }
 
 async function copyUserId(id: string) {
-  try {
-    await navigator.clipboard.writeText(id)
-    message.success(t('已复制用户 ID'))
-  } catch {
-    message.warning(t('复制失败，请手动复制用户 ID'))
-  }
+  if (await copyText(id)) message.success(t('已复制用户 ID'))
+  else message.warning(t('复制失败，请手动复制用户 ID'))
 }
 
 const columns = computed<DataTableColumns<any>>(() => [

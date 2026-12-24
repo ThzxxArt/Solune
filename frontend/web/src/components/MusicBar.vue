@@ -493,7 +493,8 @@ function onVolume(event: Event) {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 20px clamp(18px, 3vw, 36px);
+  padding: max(20px, env(safe-area-inset-top)) max(clamp(18px, 3vw, 36px), env(safe-area-inset-right)) 20px
+    max(clamp(18px, 3vw, 36px), env(safe-area-inset-left));
 }
 .np__top-title {
   display: grid;
@@ -776,7 +777,7 @@ function onVolume(event: Event) {
   .np__body {
     grid-template-columns: 1fr;
     overflow-y: auto;
-    padding-bottom: 28px;
+    padding-bottom: calc(28px + env(safe-area-inset-bottom));
   }
   .np__queue {
     display: none;

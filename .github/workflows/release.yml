@@ -426,11 +426,15 @@ jobs:
         run: |
           set -euo pipefail
           keystore="$RUNNER_TEMP/solune-release.keystore"
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+          present=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -n "${!name:-}" ]; then present=$((present + 1)); fi
+          done
+          if [ "$present" -eq 4 ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$keystore"
-            : "${ANDROID_KEYSTORE_PASSWORD:?ANDROID_KEYSTORE_PASSWORD secret is required}"
-            : "${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS secret is required}"
-            : "${ANDROID_KEY_PASSWORD:?ANDROID_KEY_PASSWORD secret is required}"
+          elif [ "$present" -gt 0 ]; then
+            echo "::error::Incomplete Android signing secrets: $present/4 configured (need ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)"
+            exit 1
           elif [ "${{ needs.meta.outputs.is_release }}" = "true" ]; then
             echo "::error::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD secrets are required for a release build"
             exit 1

@@ -23,7 +23,7 @@ from ..security import (
     new_refresh_token,
     verify_password,
 )
-from ..serializers import user_public
+from ..serializers import iso, user_public
 from .deps import CtxDep, CurrentUser, DbDep, RawToken, api_error
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -333,8 +333,8 @@ async def list_api_keys(user: CurrentUser, db: DbDep) -> dict[str, Any]:
                 "id": row.id,
                 "name": row.name,
                 "prefix": row.prefix,
-                "createdAt": row.created_at.isoformat() if row.created_at else None,
-                "lastUsedAt": row.last_used_at.isoformat() if row.last_used_at else None,
+                "createdAt": iso(row.created_at),
+                "lastUsedAt": iso(row.last_used_at),
             }
             for row in rows
         ]
@@ -353,7 +353,7 @@ async def create_api_key(body: ApiKeyRequest, user: CurrentUser, db: DbDep) -> d
         "name": row.name,
         "prefix": prefix,
         "key": raw,
-        "createdAt": row.created_at.isoformat() if row.created_at else None,
+        "createdAt": iso(row.created_at),
     }
 
 

@@ -3,7 +3,7 @@
 
   const STORAGE_KEY = 'solune.serverUrl'
   const PROBE_TIMEOUT_MS = 8000
-  const VERSION = '0.1.4'
+  const VERSION = '0.1.5'
 
   const form = document.getElementById('connect-form')
   const input = document.getElementById('server-url')
@@ -25,6 +25,8 @@
   const setupMode = params.has('setup')
 
   let busy = false
+  let connectSeq = 0
+  let activeProbe = null
 
   function isAndroid() {
     return /Android/i.test(global.navigator.userAgent || '')
@@ -32,24 +34,6 @@
 
   function defaultServerUrl() {
     return isAndroid() ? 'http://10.0.2.2:8000' : 'http://127.0.0.1:8000'
-  }
-
-  function readSavedUrl() {
-    try {
-      const value = global.localStorage.getItem(STORAGE_KEY)
-      if (value) return value
-    } catch (_) {
-      /* storage may be unavailable; fall through to native prefs */
-    }
-    if (nativeBridge && typeof nativeBridge.getLastUrl === 'function') {
-      try {
-        const value = nativeBridge.getLastUrl()
-        if (value) return String(value)
-      } catch (_) {
-        /* ignore native bridge errors */
-      }
-    }
-    return ''
   }
 
   function normalizeServerUrl(raw) {
@@ -77,6 +61,25 @@
     return { ok: true, url: normalized, origin: parsed.origin, basePath }
   }
 
+  function readSavedUrl() {
+    try {
+      const value = global.localStorage.getItem(STORAGE_KEY)
+      const normalized = normalizeServerUrl(value)
+      if (normalized.ok) return normalized.url
+    } catch (_) {
+      /* storage may be unavailable; fall through to native prefs */
+    }
+    if (nativeBridge && typeof nativeBridge.getLastUrl === 'function') {
+      try {
+        const value = normalizeServerUrl(nativeBridge.getLastUrl())
+        if (value.ok) return value.url
+      } catch (_) {
+        /* ignore native bridge errors */
+      }
+    }
+    return ''
+  }
+
   function healthUrl(serverUrl) {
     return `${serverUrl}/healthz`
   }
@@ -101,7 +104,15 @@
     const timeoutMs = (options && options.timeoutMs) || PROBE_TIMEOUT_MS
     const fetchImpl = (options && options.fetchImpl) || global.fetch.bind(global)
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const externalSignal = options && options.signal
     let timedOut = false
+    const onExternalAbort = () => {
+      if (controller) controller.abort()
+    }
+    if (externalSignal) {
+      if (externalSignal.aborted) onExternalAbort()
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
     const timer = global.setTimeout(() => {
       timedOut = true
       if (controller) controller.abort()
@@ -147,7 +158,10 @@
         }
         return { ok: false, code: 'network', message: '无法连接到服务器，请检查地址、端口与网络' }
       })
-      .finally(() => global.clearTimeout(timer))
+      .finally(() => {
+        global.clearTimeout(timer)
+        if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
+      })
   }
 
   function persistUrl(url) {
@@ -231,11 +245,16 @@
     }
     input.removeAttribute('aria-invalid')
     input.value = normalized.url
+    const seq = ++connectSeq
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    activeProbe = controller
     setBusy(true)
     setStatus(opts.auto ? '正在连接已保存的服务器…' : `正在连接 ${normalized.url} …`)
     if (retryButton) retryButton.hidden = true
 
-    const probe = await probeServer(normalized.url)
+    const probe = await probeServer(normalized.url, controller ? { signal: controller.signal } : undefined)
+    if (seq !== connectSeq) return { ok: false, code: 'cancelled' }
+    activeProbe = null
     if (!probe.ok) {
       setBusy(false)
       setStatus(probe.message, 'error')
@@ -274,6 +293,12 @@
 
   if (clearButton) {
     clearButton.addEventListener('click', () => {
+      connectSeq += 1
+      if (activeProbe) {
+        activeProbe.abort()
+        activeProbe = null
+      }
+      setBusy(false)
       clearSavedUrl()
       input.value = defaultServerUrl()
       input.removeAttribute('aria-invalid')

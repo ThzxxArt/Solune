@@ -353,11 +353,16 @@ async def decide(
         .all()
     )
     sub_rows.sort(key=_subtitle_sort_key)
+    subtitle_bitmap_formats = {"pgs", "vobsub", "dvd_subtitle", "hdmv_pgs_subtitle", "dvb_subtitle", "xsub"}
     subtitles: list[dict[str, Any]] = []
-    for index, stream in enumerate(sub_rows):
+    for stream in sub_rows:
         language = stream.language or "und"
-        label = stream.title or _LANG_LABELS.get(language.lower(), "") or f"字幕 {index + 1}"
-        row_format = (stream.format or stream.codec or "").lower().lstrip(".")
+        label = stream.title or _LANG_LABELS.get(language.lower(), "") or f"字幕 {len(subtitles) + 1}"
+        row_format = (stream.format or "").lower().lstrip(".")
+        codec = (stream.codec or "").lower()
+        if row_format in subtitle_bitmap_formats or codec in subtitle_bitmap_formats:
+            # Bitmap subtitles (PGS/VobSub) cannot be converted to WebVTT by ffmpeg.
+            continue
         suffix = Path(stream.path or "").suffix.lower().lstrip(".") if stream.path else ""
         is_ass = row_format in {"ass", "ssa"} or suffix in {"ass", "ssa"}
         entry: dict[str, Any] = {
@@ -369,7 +374,7 @@ async def decide(
             "title": label,
             "format": "ass" if is_ass else "vtt",
             "ass": is_ass,
-            "default": index == 0,
+            "default": len(subtitles) == 0,
             "url": f"{api_prefix}/media/subtitles/{stream.id}?token={quote(raw_token)}",
         }
         if is_ass:

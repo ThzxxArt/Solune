@@ -286,13 +286,19 @@ describe('lib/api', () => {
       expect(fetchMock).toHaveBeenCalledTimes(3)
     })
 
-    it('does not retry infinitely when the retried request is also 401', async () => {
+    it('clears the session when the retried request is also 401 and does not retry infinitely', async () => {
+      tokenStore.set('old')
+      const listener = vi.fn()
+      window.addEventListener('solune:admin-unauthorized', listener)
       fetchMock
         .mockResolvedValueOnce(jsonResponse(401, {}, false))
         .mockResolvedValueOnce(jsonResponse(200, { accessToken: 'new' }))
         .mockResolvedValueOnce(jsonResponse(401, { error: { code: 'still', message: 'still bad' } }, false))
 
       await expect(api('/admin/overview')).rejects.toMatchObject({ status: 401, code: 'still' })
+      expect(tokenStore.get()).toBe('')
+      expect(listener).toHaveBeenCalledTimes(1)
+      window.removeEventListener('solune:admin-unauthorized', listener)
     })
   })
 })

@@ -243,6 +243,13 @@ jobs:
       - name: Build Linux .deb package
         working-directory: desktop/tauri
         run: npx tauri build --bundles deb
+      - name: Verify Linux package metadata
+        working-directory: desktop/tauri/src-tauri
+        run: |
+          version="$(python3 ../../../scripts/verify_release.py --print-version)"
+          deb="$(find target/release/bundle/deb -name '*.deb' -print -quit)"
+          test -n "$deb"
+          dpkg-deb -I "$deb" | grep -q "Version: $version"
       - name: Upload Linux package
         uses: actions/upload-artifact@v4
         with:
@@ -301,6 +308,11 @@ jobs:
       - name: Install CocoaPods dependencies
         working-directory: mobile/capacitor/ios/App
         run: pod install
+      - name: Validate iOS plist and background audio declaration
+        working-directory: mobile/capacitor/ios/App/App
+        run: |
+          plutil -lint Info.plist
+          plutil -extract UIBackgroundModes xml1 -o - Info.plist | grep -q '<string>audio</string>'
       - name: Build iOS simulator target
         working-directory: mobile/capacitor
         run: |
@@ -314,6 +326,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      - name: Resolve version metadata
+        id: version
+        run: echo "value=$(python3 scripts/verify_release.py --print-version)" >> "$GITHUB_OUTPUT"
       - name: Build image (smoke, no push)
         uses: docker/build-push-action@v6
         with:
@@ -322,6 +337,9 @@ jobs:
           push: false
           load: true
           tags: solune:ci
+          build-args: |
+            VERSION=${{ steps.version.outputs.value }}
+            VCS_REF=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Inspect built image
@@ -340,8 +358,10 @@ jobs:
             sleep 1
           done
           cat /tmp/solune-ci-health.json
+          version="${{ steps.version.outputs.value }}"
           test "$(docker exec solune-ci id -u)" = "10001"
           test "$(docker inspect -f '{{.Config.User}}' solune-ci)" = "solune"
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' solune:ci)" = "$version"
           curl -fsS http://127.0.0.1:18000/ | grep -q '拾光 · Solune'
           curl -fsS http://127.0.0.1:18000/admin/ | grep -q 'Solune 管理后台'
-          curl -fsS http://127.0.0.1:18000/healthz | grep -q '"version":"0.1.4"'
+          curl -fsS http://127.0.0.1:18000/healthz | grep -q "\"version\":\"$version\""

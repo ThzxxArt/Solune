@@ -37,6 +37,7 @@ let lastNav = 0
 let touchStartY = 0
 let touchStartX = 0
 let lastTap = 0
+let lastTouchLikeAt = 0
 let requestSeq = 0
 
 const current = computed<Item | null>(() => items.value[index.value] || null)
@@ -280,6 +281,11 @@ function onTouchStart(event: TouchEvent) {
 }
 
 function onTouchEnd(event: TouchEvent) {
+  const target = event.target instanceof Element ? event.target : null
+  if (target?.closest('button, a, input, select, textarea, label')) {
+    lastTap = 0
+    return
+  }
   const touch = event.changedTouches[0]
   if (!touch) return
   const dx = touch.clientX - touchStartX
@@ -293,11 +299,17 @@ function onTouchEnd(event: TouchEvent) {
     const now = Date.now()
     if (now - lastTap < 320) {
       lastTap = 0
+      lastTouchLikeAt = now
       void like(current.value)
     } else {
       lastTap = now
     }
   }
+}
+
+function onDoubleClick() {
+  if (Date.now() - lastTouchLikeAt < 600) return
+  void like(current.value)
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -368,7 +380,7 @@ function retry() {
           playsinline
           preload="auto"
           @click="togglePlay"
-          @dblclick="like(current)"
+          @dblclick="onDoubleClick"
           @ended="onEnded"
           @timeupdate="onTime"
           @play="paused = false"
@@ -433,6 +445,7 @@ function retry() {
   justify-content: center;
   gap: 22px;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 .shorts-ambient {
   position: absolute;

@@ -230,6 +230,9 @@ async def get_subtitle(
     stream = await db.get(MediaStream, stream_id)
     if stream is None or stream.kind != "subtitle":
         raise api_error(404, "not_found", "字幕不存在")
+    stream_format = (stream.format or stream.codec or "").lower().lstrip(".")
+    if stream_format in {"pgs", "vobsub", "dvd_subtitle", "hdmv_pgs_subtitle", "dvb_subtitle", "xsub"}:
+        raise api_error(422, "subtitle_unsupported", "暂不支持图形字幕（PGS / VobSub）")
     file = await db.get(MediaFile, stream.file_id)
     if file is None:
         raise api_error(404, "not_found", "字幕不存在")

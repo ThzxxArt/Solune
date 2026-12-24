@@ -3,6 +3,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { freezeClock, loginWeb } from './helpers'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const shellDir = path.resolve(here, '../../native/shell')
@@ -63,7 +64,7 @@ async function storedServer(context: BrowserContext): Promise<string> {
 test.describe('原生壳连接设置页', () => {
   test('校验地址、拒绝无效协议与凭据、归一化子路径地址', async ({ page }) => {
     await openSetup(page)
-    await expect(page.locator('#shell-version')).toContainText('v0.1.4')
+    await expect(page.locator('#shell-version')).toContainText('v0.1.5')
 
     const normalized = await page.evaluate(() => {
       const api = (window as any).__soluneShell
@@ -95,11 +96,11 @@ test.describe('原生壳连接设置页', () => {
           ok: true,
           status: 200,
           url: 'https://secure.example.com/solune/healthz?probe=1',
-          json: async () => ({ status: 'ok', version: '0.1.4' }),
+          json: async () => ({ status: 'ok', version: '0.1.5' }),
         }),
       })
     })
-    expect(redirected).toMatchObject({ ok: true, url: 'https://secure.example.com/solune', version: '0.1.4' })
+    expect(redirected).toMatchObject({ ok: true, url: 'https://secure.example.com/solune', version: '0.1.5' })
 
     await page.locator('#server-url').fill('ftp://example.com')
     await page.locator('#connect-form').evaluate((form) => (form as HTMLFormElement).requestSubmit())
@@ -190,7 +191,7 @@ test.describe('原生壳连接设置页', () => {
       const html = await api.probeServer('http://127.0.0.1:9')
       return { ok, wrong, html }
     }, soluneBasePath)
-    expect(probes.ok).toMatchObject({ ok: true, version: '0.1.4' })
+    expect(probes.ok).toMatchObject({ ok: true, version: '0.1.5' })
     expect(probes.wrong.ok).toBe(false)
     expect(probes.html.ok).toBe(false)
 
@@ -202,6 +203,121 @@ test.describe('原生壳连接设置页', () => {
     await page.locator('#server-url').fill(`${soluneBasePath}/`)
     await page.locator('#connect-button').click()
     await page.waitForURL((url) => url.href.startsWith(soluneBasePath), { timeout: 30_000 })
+  })
+
+  test('损坏的本地地址会回退原生桥有效地址，清除时同步通知原生桥', async ({ page }) => {
+    await page.addInitScript(() => {
+      ;(window as any).__nativeCalls = []
+      ;(window as any).SoluneNative = {
+        getLastUrl() {
+          return 'https://media.example.com/solune///'
+        },
+        clearLastUrl() {
+          ;(window as any).__nativeCalls.push(['clearLastUrl'])
+        },
+        openSetup() {},
+      }
+    })
+    await openSetup(page)
+    await expect(page.locator('#server-url')).toHaveValue('https://media.example.com/solune')
+    await page.evaluate(() => localStorage.setItem('solune.serverUrl', 'ftp://broken-value'))
+    await openSetup(page)
+    await expect(page.locator('#server-url')).toHaveValue('https://media.example.com/solune')
+    await page.locator('#clear-button').click()
+    await expect(page.locator('#connect-status')).toContainText('已清除保存的服务器地址')
+    expect(await page.evaluate(() => (window as any).__nativeCalls)).toContainEqual(['clearLastUrl'])
+    expect(await storedServer(page.context())).toBe('')
+  })
+
+  test('探测覆盖 HTTP 错误、非 Solune 响应与超时，清除可中止自动连接', async ({ page }) => {
+    await openSetup(page)
+    const results = await page.evaluate(async () => {
+      const api = (window as any).__soluneShell
+      const http = await api.probeServer('https://x.example', {
+        fetchImpl: async () => ({ ok: false, status: 503 }),
+      })
+      const notSolune = await api.probeServer('https://x.example', {
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          url: 'https://x.example/healthz',
+          json: async () => ({ status: 'nope' }),
+        }),
+      })
+      const timed = await api.probeServer('https://x.example', {
+        timeoutMs: 20,
+        fetchImpl: (_url: string, options: any) =>
+          new Promise((_, reject) => {
+            options.signal.addEventListener('abort', () => {
+              const error = new Error('aborted')
+              error.name = 'AbortError'
+              reject(error)
+            })
+          }),
+      })
+      return { http, notSolune, timed }
+    })
+    expect(results.http).toMatchObject({ ok: false, code: 'http' })
+    expect(results.http.message).toContain('HTTP 503')
+    expect(results.notSolune).toMatchObject({ ok: false, code: 'not_solune' })
+    expect(results.timed).toMatchObject({ ok: false, code: 'timeout' })
+
+    await page.evaluate(() => localStorage.setItem('solune.serverUrl', 'https://slow.example'))
+    await page.route('**/healthz?probe=*', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 700))
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok"}' }).catch(() => undefined)
+    })
+    await page.goto(`${shellBase}/index.html`)
+    await expect(page.locator('#connect-button')).toBeDisabled()
+    await expect(page.locator('#saved-server')).toBeVisible()
+    await page.waitForTimeout(100)
+    await page.locator('#clear-button').click()
+    await expect(page.locator('#connect-status')).toContainText('已清除保存的服务器地址')
+    await expect(page.locator('#connect-button')).toBeEnabled()
+    await page.waitForTimeout(900)
+    expect(page.url().startsWith(shellBase)).toBe(true)
+    expect(await storedServer(page.context())).toBe('')
+  })
+
+  test('Android 默认地址与原生壳错误页窄屏可访问性', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        get: () => 'Mozilla/5.0 (Linux; Android 14) SoluneMobile/0.1.5 Android',
+      })
+    })
+    await page.setViewportSize({ width: 360, height: 640 })
+    await openSetup(page)
+    await expect(page.locator('#server-url')).toHaveValue('http://10.0.2.2:8000')
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(overflow).toBeLessThanOrEqual(1)
+
+    await page.goto(`${shellBase}/error.html`)
+    const errorOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(errorOverflow).toBeLessThanOrEqual(1)
+    await expect(page.locator('#retry-button')).toBeVisible()
+    await expect(page.locator('#setup-button')).toBeVisible()
+    await expect(page.locator('#error-status')).toHaveAttribute('aria-live', 'polite')
+  })
+
+  test('Tauri 注入桥在用户侧设置页显示服务器卡片并触发重配置', async ({ page }) => {
+    await freezeClock(page)
+    await page.addInitScript(() => {
+      ;(window as any).__setupCalls = []
+      ;(window as any).__SOLUNE_SHELL__ = {
+        platform: 'tauri',
+        version: '0.1.5',
+        openSetup() {
+          ;(window as any).__setupCalls.push('openSetup')
+        },
+      }
+    })
+    await loginWeb(page)
+    await page.goto('/settings')
+    const card = page.locator('[data-testid="native-server-card"]')
+    await expect(card).toBeVisible()
+    await card.getByRole('button', { name: '切换服务器' }).click()
+    expect(await page.evaluate(() => (window as any).__setupCalls)).toEqual(['openSetup'])
   })
 
   test('原生桥接存在时调用 SoluneNative.connect 而不再进行 WebView 跳转', async ({ page }) => {

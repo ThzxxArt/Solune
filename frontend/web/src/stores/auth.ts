@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { api, refreshSession, tokenStore } from '@/lib/api'
+import { ApiError, api, refreshSession, tokenStore } from '@/lib/api'
 import { applyLocalePreference } from '@/lib/i18n'
+import { nativePlatform } from '@/lib/native'
 import { resetPluginUi } from '@/lib/plugins'
 import { applyTvPreference } from '@/lib/tv'
 import type { User } from '@/lib/types'
@@ -27,28 +28,51 @@ export const useAuthStore = defineStore('auth', () => {
     syncPreferences(payload.user?.preferences)
   }
 
-  function bootstrap(): Promise<void> {
-    if (ready.value) return Promise.resolve()
+  function isAuthFailure(error: unknown): boolean {
+    return error instanceof ApiError && (error.status === 401 || error.status === 403)
+  }
+
+  function deviceName(): string {
+    const platform = nativePlatform()
+    if (platform === 'android') return 'Android'
+    if (platform === 'ios') return 'iOS'
+    if (platform === 'tauri') return 'Desktop'
+    return 'Web'
+  }
+
+  function bootstrap(force = false): Promise<void> {
+    if (ready.value && !force) return Promise.resolve()
     if (bootstrapping) return bootstrapping
+    if (force) ready.value = false
     bootstrapping = (async () => {
+      let transientFailure = false
       try {
         if (tokenStore.get()) {
           try {
             const me = await api('/auth/me')
             user.value = me.user
-          } catch {
-            tokenStore.clear()
+          } catch (error) {
+            if (isAuthFailure(error)) {
+              tokenStore.clear()
+              user.value = null
+            } else {
+              // Mobile networks drop frequently; keep the token so online recovery can retry.
+              transientFailure = true
+            }
           }
         }
-        if (!user.value) {
+        if (!user.value && !transientFailure) {
           const data = await refreshSession()
           if (data?.user) user.value = data.user
           else if (data?.accessToken || tokenStore.get()) {
             try {
               const me = await api('/auth/me')
               user.value = me.user
-            } catch {
-              tokenStore.clear()
+            } catch (error) {
+              if (isAuthFailure(error)) {
+                tokenStore.clear()
+                user.value = null
+              }
             }
           }
         }
@@ -64,7 +88,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function login(username: string, password: string) {
     const data = await api('/auth/login', {
       method: 'POST',
-      body: { username, password, deviceName: 'Web' },
+      body: { username, password, deviceName: deviceName() },
       auth: false,
     })
     apply(data)

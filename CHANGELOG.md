@@ -2,6 +2,27 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.5] - 2026-12-24
+
+桌面与移动客户端体验增强与缺陷修复版本：聚焦 Tauri 2 桌面壳与 Capacitor 6 移动壳（Android / iOS）的可靠性与原生体验，同时修复配套用户侧 Web 的播放器触控、断网恢复、音乐切歌进度与移动端保存/剪贴板问题；保持 `solune_api = 1.0` 兼容性不变。
+
+### 修复与增强
+
+- **Tauri 桌面壳**：通过初始化脚本注入 `window.__SOLUNE_SHELL__` 与安全的重配置动作，Web 端设置页在 Tauri 中正确显示“客户端服务器”并可直接切换服务器，同时保持远程页面无法直接跳回本地设置页的 origin 锁定；新增“编辑”菜单（撤销/重做/剪切/复制/粘贴/全选）修复 macOS 剪贴板快捷键；点击 Dock 图标可恢复隐藏到托盘的窗口；同源 `target="_blank"` / `window.open` 留在应用内导航，外部链接仍交系统浏览器。
+- **移动端文件保存与剪贴板**：Android 通过 `SoluneNative.saveFile` 使用系统文档选择器保存文件（无需存储权限），iOS 新增 `SoluneFilePlugin` 使用系统文件导出面板保存；海报下载与片单 JSON 导出在原生壳通过原生桥保存，浏览器/Tauri 继续走标准下载；剪贴板复制增加 `execCommand` 降级，修复局域网 HTTP 自托管场景下复制邀请链接 / API Key / 用户 ID 失败的问题。
+- **移动端播放器触控与布局**：修复触摸手势在按钮、菜单、信息面板与一起看聊天等交互区域误触发亮度/音量/快进以及滚动被禁用的问题；`touchcancel` 与多指触摸会安全取消手势，不再错误提交快进或保持 2× 倍速；移动端播放器顶栏改为两行自适应布局并为刘海 / 状态栏 / 横屏安全区域留白，修复窄屏按钮被裁切与标题不可见。
+- **用户侧稳定性**：音乐播放器切歌时先暂停旧音频并按旧曲目归属上报进度，修复切歌瞬间进度写到新歌的问题；修复单曲/重复随机播放时抽取到当前索引导致死循环的风险；认证 bootstrap 在断网/服务端瞬时错误时保留令牌并在网络恢复后自动重试；未授权事件会同时停止音乐播放；短视频按钮触控不再触发双击收藏或误切条，触摸双击与浏览器 `dblclick` 不重复触发收藏。
+- **原生壳设置页与安全**：设置 / 错误页从 `localStorage` 或原生桥读取地址时校验合法性并回退，避免损坏的已保存地址阻塞启动；连接探测支持取消（清除地址可中止正在进行的自动连接）；Android 桥读取当前 URL 时切回主线程安全执行，服务器 URL 校验拒绝查询串/片段/非法端口并统一归一化，新增外链 `ACTION_VIEW` 桥接；错误页返回键直接最小化避免失败地址回退循环，切换服务器清空 WebView 历史。
+- **管理后台与 API 时间格式**：管理后台 401 刷新后重试仍失败时会清理会话并跳转登录；修复总览“去创建媒体库”链接在自定义 `adminPath` 下错误；登录/初始化密码框补齐 `autocomplete`；API Key / 片单 / 追更的创建时间统一输出带 `Z` 的 UTC ISO 8601，移动客户端日期解析更可靠；内封图形字幕（PGS / VobSub）从播放决策字幕列表过滤并在字幕接口返回 422 `subtitle_unsupported`，避免默认选中后 500。
+- **发布与版本校验**：版本标记扩展至 `73` 个，覆盖 Dockerfile / compose.build 默认标签、原生壳 `shell.js` / `index.html`、Service Worker 缓存名、前后端版本回退、Android `MainActivity` UA、SDK `__version__` 与 OpenSubtitles UA，并校验 Android `versionCode` 与 iOS `CURRENT_PROJECT_VERSION` 一致；CI 从 `verify_release.py` 动态读取版本并校验 Docker OCI 版本标签与 `.deb` 包版本。
+
+### 版本与质量
+
+- **版本**：所有 73 个版本标记更新为 `0.1.5`；Android `versionCode` 6 / `versionName 0.1.5`，iOS `CURRENT_PROJECT_VERSION` 6 / `MARKETING_VERSION 0.1.5`；Service Worker 缓存与原生壳版本同步。
+- **测试**：后端 185 项 pytest（覆盖率 87.36%，新增 `backend/tests/test_v015_client_improvements.py` 4 项）；前端 Vitest 592 项（Web 420 / Admin 172）；71 项 Playwright E2E 与 42 张视觉基线；7 项 Rust 单测；9 项 Android JVM 单测；454 项真实服务器系统检查；单包 `solune` sdist/wheel 与干净环境 wheel 冒烟；完整测试与发布记录见 `docs/测试报告.md`。
+
+[0.1.5]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.5
+
 ## [0.1.4] - 2026-12-24
 
 管理侧与用户侧体验增强与缺陷修复版本：聚焦管理后台（总览、媒体库、存储、内容、用户、插件、市场、任务、系统）与用户侧 Web（搜索、详情、播放器、片单、设置、短视频、音乐、认证与 i18n）的可靠性、竞态与交互一致性，不改变对外 API 兼容版本（`solune_api` 仍为 `1.0`）。

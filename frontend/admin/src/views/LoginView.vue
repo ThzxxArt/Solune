@@ -97,10 +97,24 @@ async function submit() {
             <n-input v-model:value="form.username" :placeholder="t('管理员用户名')" autocomplete="username" />
           </n-form-item>
           <n-form-item :label="t('密码')">
-            <n-input v-model:value="form.password" type="password" show-password-on="click" :placeholder="setupRequired ? t('至少 8 位') : t('密码')" autocomplete="current-password" @keyup.enter="submit" />
+            <n-input
+              v-model:value="form.password"
+              type="password"
+              show-password-on="click"
+              :placeholder="setupRequired ? t('至少 8 位') : t('密码')"
+              :autocomplete="setupRequired ? 'new-password' : 'current-password'"
+              @keyup.enter="submit"
+            />
           </n-form-item>
           <n-form-item v-if="setupRequired" :label="t('确认密码')">
-            <n-input v-model:value="form.confirm" type="password" show-password-on="click" :placeholder="t('再输入一次')" @keyup.enter="submit" />
+            <n-input
+              v-model:value="form.confirm"
+              type="password"
+              show-password-on="click"
+              :placeholder="t('再输入一次')"
+              autocomplete="new-password"
+              @keyup.enter="submit"
+            />
           </n-form-item>
           <n-button type="primary" size="large" block :loading="submitting" style="margin-top: 6px" @click="submit">
             {{ setupRequired ? t('创建管理员并登录') : t('登录') }}

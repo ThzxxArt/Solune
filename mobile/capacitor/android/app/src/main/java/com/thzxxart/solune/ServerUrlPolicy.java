@@ -18,7 +18,30 @@ final class ServerUrlPolicy {
         if (!lower.equals("http") && !lower.equals("https")) return false;
         String host = uri.getHost();
         if (host == null || host.isEmpty()) return false;
-        return uri.getUserInfo() == null || uri.getUserInfo().isEmpty();
+        if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) return false;
+        if (uri.getRawQuery() != null || uri.getRawFragment() != null) return false;
+        int port = uri.getPort();
+        return port == -1 || (port >= 1 && port <= 65535);
+    }
+
+    /** Return a canonical http(s) base URL (lowercase host/protocol, no trailing slash). */
+    static String normalizeServerUrl(String raw) {
+        if (!isValidServerUrl(raw)) return null;
+        URI uri = parse(raw);
+        if (uri == null) return null;
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        int port = uri.getPort();
+        boolean defaultPort = (scheme.equals("http") && port == 80) || (scheme.equals("https") && port == 443);
+        StringBuilder out = new StringBuilder(scheme).append("://").append(host);
+        if (port != -1 && !defaultPort) out.append(':').append(port);
+        String path = uri.getRawPath();
+        if (path == null) path = "";
+        while (path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        out.append(path);
+        return out.toString();
     }
 
     /** Whether the current WebView page is one of the bundled localhost setup/error pages. */
@@ -32,6 +55,33 @@ final class ServerUrlPolicy {
         // The bundled shell is served on the default local origin; a self-hosted Solune
         // instance such as http://localhost:8000 must never be treated as the trusted shell.
         return scheme.equals("http") ? port == 80 : port == 443;
+    }
+
+    /** Whether the current page is the bundled offline/error recovery screen. */
+    static boolean isErrorPage(String rawUrl) {
+        if (!isLocalPage(rawUrl)) return false;
+        URI uri = parse(rawUrl);
+        if (uri == null || uri.getPath() == null) return false;
+        String path = uri.getPath();
+        return path.equals("/error.html") || path.endsWith("/error.html");
+    }
+
+    /** Whether a URL is a safe external target for ACTION_VIEW (web, mail or phone links). */
+    static boolean isExternalLink(String rawUrl) {
+        if (rawUrl == null) return false;
+        String value = rawUrl.trim();
+        if (value.isEmpty() || value.length() > 4096) return false;
+        URI uri = parse(value);
+        if (uri == null || uri.getScheme() == null) return false;
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        if (scheme.equals("mailto") || scheme.equals("tel")) {
+            String part = uri.getSchemeSpecificPart();
+            return part != null && !part.trim().isEmpty();
+        }
+        if (!scheme.equals("http") && !scheme.equals("https")) return false;
+        String host = uri.getHost();
+        if (host == null || host.isEmpty()) return false;
+        return uri.getUserInfo() == null || uri.getUserInfo().isEmpty();
     }
 
     /** Whether the current page belongs to the same origin as the configured server. */

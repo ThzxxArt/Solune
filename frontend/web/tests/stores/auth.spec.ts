@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, refreshSession, tokenStore } from '@/lib/api'
+import { ApiError, api, refreshSession, tokenStore } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { freshPinia } from '../helpers'
@@ -52,13 +52,51 @@ describe('useAuthStore', () => {
 
   it('bootstrap clears invalid token and falls back to refreshSession', async () => {
     tokenStore.set('stale')
-    mockedApi.mockRejectedValueOnce(new Error('401'))
+    mockedApi.mockRejectedValueOnce(new ApiError(401, 'unauthorized', '401'))
     mockedRefresh.mockResolvedValueOnce({ user: member })
     const auth = useAuthStore(pinia)
     await auth.bootstrap()
     expect(tokenStore.get()).toBe('')
     expect(auth.user).toEqual(member)
     expect(auth.ready).toBe(true)
+  })
+
+  it('keeps the token on transient bootstrap failures and recovers with a forced retry', async () => {
+    tokenStore.set('keep-me')
+    mockedApi.mockRejectedValueOnce(new ApiError(0, 'network_error', 'offline'))
+    const auth = useAuthStore(pinia)
+    await auth.bootstrap()
+    expect(tokenStore.get()).toBe('keep-me')
+    expect(auth.user).toBeNull()
+    expect(auth.ready).toBe(true)
+    expect(mockedRefresh).not.toHaveBeenCalled()
+
+    mockedApi.mockResolvedValueOnce({ user: admin })
+    await auth.bootstrap(true)
+    expect(mockedApi).toHaveBeenLastCalledWith('/auth/me')
+    expect(auth.user).toEqual(admin)
+    expect(tokenStore.get()).toBe('keep-me')
+  })
+
+  it('sends a platform-specific device name when signing in', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 SoluneMobile/0.1.5 Android',
+    })
+    try {
+      mockedApi.mockResolvedValueOnce({ accessToken: 'phone-token', user: admin })
+      const auth = useAuthStore(pinia)
+      await auth.login('admin', 'secret')
+      expect(mockedApi).toHaveBeenCalledWith('/auth/login', {
+        method: 'POST',
+        body: { username: 'admin', password: 'secret', deviceName: 'Android' },
+        auth: false,
+      })
+    } finally {
+      if (original) Object.defineProperty(navigator, 'userAgent', original)
+      else delete (navigator as any).userAgent
+    }
   })
 
   it('bootstrap refreshes when no token exists and handles missing user', async () => {

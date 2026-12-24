@@ -88,6 +88,15 @@ test.describe('移动端', () => {
       }
     }
 
+    await page.mouse.move(195, 420)
+    await expect(page.locator('.player-top__title strong')).toBeVisible()
+    const titleBox = await page.locator('.player-top__title strong').boundingBox()
+    expect(titleBox?.width || 0).toBeGreaterThan(40)
+    const actionsBox = await page.locator('.player-top__actions').boundingBox()
+    expect(actionsBox?.x || 0).toBeGreaterThanOrEqual(0)
+    expect((actionsBox?.x || 0) + (actionsBox?.width || 0)).toBeLessThanOrEqual(390.5)
+    expect(await page.locator('.player-top__actions .player-pill').count()).toBeGreaterThanOrEqual(6)
+
     // Right half, swipe up → volume HUD.
     await drag(320, 540, 360)
     const hud = page.locator('.player-hud')

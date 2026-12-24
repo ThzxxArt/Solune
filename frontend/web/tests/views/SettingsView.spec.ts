@@ -427,13 +427,13 @@ describe('SettingsView', () => {
     expect(wrapper.text()).toContain('还没有创建任何 API 密钥。')
   })
 
-  it('shows the native server card only inside native shells and opens server setup', async () => {
+  it('shows the native server card in Android and Tauri shells and opens server setup', async () => {
     const { wrapper } = await mountView()
     expect(wrapper.find('[data-testid="native-server-card"]').exists()).toBe(false)
 
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
-      value: 'Mozilla/5.0 SoluneMobile/0.1.0 iOS',
+      value: 'Mozilla/5.0 SoluneMobile/0.1.5 iOS',
     })
     const openSetup = vi.fn()
     ;(window as any).SoluneNative = { openSetup }
@@ -448,6 +448,18 @@ describe('SettingsView', () => {
     } finally {
       delete (window as any).SoluneNative
       Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 jsdom' })
+    }
+
+    const tauriOpen = vi.fn()
+    ;(window as any).__SOLUNE_SHELL__ = { platform: 'tauri', version: '0.1.5', openSetup: tauriOpen }
+    try {
+      const tauri = await mountView()
+      const card = tauri.wrapper.find('[data-testid="native-server-card"]')
+      expect(card.exists()).toBe(true)
+      await card.find('.set-row button').trigger('click')
+      expect(tauriOpen).toHaveBeenCalledTimes(1)
+    } finally {
+      delete (window as any).__SOLUNE_SHELL__
     }
   })
 

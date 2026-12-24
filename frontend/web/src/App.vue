@@ -7,6 +7,7 @@ import ToastHost from '@/components/ToastHost.vue'
 import { t } from '@/lib/i18n'
 import { loadUiPlugins, resetPluginUi } from '@/lib/plugins'
 import { useAuthStore } from '@/stores/auth'
+import { usePlayerStore } from '@/stores/player'
 
 const route = useRoute()
 const router = useRouter()
@@ -19,6 +20,7 @@ function syncNetworkStatus() {
 
 function onUnauthorized() {
   auth.clearSession()
+  void usePlayerStore().close()
   if (!route.meta.public) {
     void router.push({
       path: '/login',
@@ -27,9 +29,19 @@ function onUnauthorized() {
   }
 }
 
+async function onOnline() {
+  syncNetworkStatus()
+  if (auth.user || route.name !== 'login') return
+  await auth.bootstrap(true)
+  if (!auth.user) return
+  const raw = route.query.redirect
+  const redirect = typeof raw === 'string' && raw.startsWith('/') && !raw.startsWith('//') ? raw : '/'
+  void router.replace(redirect)
+}
+
 onMounted(() => {
   syncNetworkStatus()
-  window.addEventListener('online', syncNetworkStatus)
+  window.addEventListener('online', onOnline)
   window.addEventListener('offline', syncNetworkStatus)
   window.addEventListener('solune:unauthorized', onUnauthorized)
 })
@@ -48,7 +60,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  window.removeEventListener('online', syncNetworkStatus)
+  window.removeEventListener('online', onOnline)
   window.removeEventListener('offline', syncNetworkStatus)
   window.removeEventListener('solune:unauthorized', onUnauthorized)
 })

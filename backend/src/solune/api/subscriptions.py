@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 
 from ..access import item_accessible
 from ..models import MediaItem, Subscription, utcnow
-from ..serializers import item_brief
+from ..serializers import iso, item_brief
 from .deps import CurrentUser, DbDep, api_error
 
 router = APIRouter(prefix="/me/subscriptions", tags=["subscriptions"])
@@ -45,7 +45,7 @@ async def list_subscriptions(user: CurrentUser, db: DbDep) -> dict[str, Any]:
                 "id": row.id,
                 "seriesId": row.series_id,
                 "series": item_brief(series),
-                "createdAt": row.created_at.isoformat() if row.created_at else None,
+                "createdAt": iso(row.created_at),
             }
         )
     return {"items": items, "total": len(items)}

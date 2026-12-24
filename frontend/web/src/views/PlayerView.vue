@@ -25,6 +25,7 @@ import {
   Zap,
 } from 'lucide-vue-next'
 import { api, errorMessage } from '@/lib/api'
+import { copyText } from '@/lib/clipboard'
 import { t } from '@/lib/i18n'
 import { canUseAss, createAssRenderer, type AssRendererHandle } from '@/lib/ass'
 import { BASE_PATH } from '@/lib/runtime'
@@ -571,13 +572,12 @@ async function setupPartyForItem(itemId: string) {
 async function copyInvite() {
   const link = inviteLink.value
   if (!link) return
-  try {
-    await navigator.clipboard.writeText(link)
+  if (await copyText(link)) {
     copyState.value = true
     if (copyTimer) window.clearTimeout(copyTimer)
     copyTimer = window.setTimeout(() => (copyState.value = false), 1800)
     ui.toast(t('邀请链接已复制'), 'success', 1600)
-  } catch {
+  } else {
     ui.toast(t('复制失败，请手动复制链接'), 'error')
   }
 }
@@ -1021,9 +1021,37 @@ function setBrightness(value: number) {
   }
 }
 
+function isInteractiveGestureTarget(target: EventTarget | null): boolean {
+  const element = target instanceof Element ? target : null
+  if (!element) return false
+  return !!element.closest(
+    '.player-top, .player-menu, .player-info, .player-party, .player-skip, .art-bottom, .art-controls, .art-settings, .art-info, .art-notice, .art-contextmenus, button, a, input, select, textarea, label',
+  )
+}
+
+function cancelTouchGesture() {
+  const state = touchGesture
+  touchGesture = null
+  if (!state) return
+  if (state.longTimer) {
+    window.clearTimeout(state.longTimer)
+    state.longTimer = null
+  }
+  if (state.boosting && art) {
+    art.playbackRate = state.rateBefore
+    state.boosting = false
+  }
+  if (hudTimer) window.clearTimeout(hudTimer)
+  hudTimer = window.setTimeout(() => (hud.value.visible = false), 300)
+}
+
 function onTouchStart(event: TouchEvent) {
   wake()
-  if (event.touches.length !== 1 || !art || loading.value || error.value) return
+  if (event.touches.length !== 1) {
+    cancelTouchGesture()
+    return
+  }
+  if (!art || loading.value || error.value || isInteractiveGestureTarget(event.target)) return
   const point = event.touches[0]
   const state = {
     startX: point.clientX,
@@ -1055,6 +1083,10 @@ function onTouchStart(event: TouchEvent) {
 
 function onTouchMove(event: TouchEvent) {
   const state = touchGesture
+  if (event.touches.length !== 1) {
+    cancelTouchGesture()
+    return
+  }
   const point = event.touches[0]
   if (!state || !point || !art) return
   const dx = point.clientX - state.startX
@@ -1101,7 +1133,10 @@ function onTouchEnd() {
   const state = touchGesture
   touchGesture = null
   if (!state) return
-  if (state.longTimer) window.clearTimeout(state.longTimer)
+  if (state.longTimer) {
+    window.clearTimeout(state.longTimer)
+    state.longTimer = null
+  }
   if (state.boosting && art) {
     art.playbackRate = state.rateBefore
   } else if (state.mode === 'seek' && state.moved && art) {
@@ -1113,6 +1148,10 @@ function onTouchEnd() {
   }
   if (hudTimer) window.clearTimeout(hudTimer)
   hudTimer = window.setTimeout(() => (hud.value.visible = false), 650)
+}
+
+function onTouchCancel() {
+  cancelTouchGesture()
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1474,7 +1513,7 @@ function advanceTo(next: Item) {
     @touchstart.passive="onTouchStart"
     @touchmove.passive="onTouchMove"
     @touchend.passive="onTouchEnd"
-    @touchcancel.passive="onTouchEnd"
+    @touchcancel.passive="onTouchCancel"
   >
     <div class="player-brightness" :style="brightnessStyle" aria-hidden="true"></div>
     <canvas ref="danmakuCanvas" class="danmaku-canvas" aria-hidden="true"></canvas>
@@ -2000,7 +2039,8 @@ function advanceTo(next: Item) {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 16px clamp(14px, 2.4vw, 28px) 46px;
+  padding: calc(16px + env(safe-area-inset-top)) max(clamp(14px, 2.4vw, 28px), env(safe-area-inset-right)) 46px
+    max(clamp(14px, 2.4vw, 28px), env(safe-area-inset-left));
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0.4) 55%, transparent 100%);
   transition:
     opacity 0.35s var(--sol-ease),
@@ -2271,10 +2311,10 @@ function advanceTo(next: Item) {
 .player-info,
 .player-party {
   position: absolute;
-  top: 80px;
+  top: calc(80px + env(safe-area-inset-top));
   z-index: 36;
   width: min(372px, calc(100vw - 28px));
-  max-height: calc(100dvh - 170px);
+  max-height: calc(100dvh - 170px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   overflow-y: auto;
   padding: 18px 18px 16px;
   border-radius: 22px;
@@ -2286,16 +2326,23 @@ function advanceTo(next: Item) {
   color: #f4f5f8;
 }
 .player-info {
-  right: clamp(14px, 2.4vw, 28px);
+  right: max(clamp(14px, 2.4vw, 28px), env(safe-area-inset-right));
 }
 .player-party {
-  left: clamp(14px, 2.4vw, 28px);
+  left: max(clamp(14px, 2.4vw, 28px), env(safe-area-inset-left));
   display: flex;
   flex-direction: column;
   width: min(340px, calc(100vw - 28px));
-  max-height: calc(100dvh - 160px);
+  max-height: calc(100dvh - 160px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   overflow: hidden;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
 }
+.player-info {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+}
+
 .player-info__head,
 .party-head {
   display: flex;
@@ -2558,6 +2605,8 @@ function advanceTo(next: Item) {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
 }
 .party-chat__empty {
   margin: auto;
@@ -2650,13 +2699,13 @@ function advanceTo(next: Item) {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 82px;
+  bottom: calc(82px + env(safe-area-inset-bottom));
   z-index: 25;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 0 clamp(16px, 2.6vw, 30px);
+  padding: 0 max(clamp(16px, 2.6vw, 30px), env(safe-area-inset-right)) 0 max(clamp(16px, 2.6vw, 30px), env(safe-area-inset-left));
   font-size: 12px;
   color: rgba(255, 255, 255, 0.5);
   pointer-events: none;
@@ -2681,60 +2730,93 @@ function advanceTo(next: Item) {
   transform: translateX(14px);
 }
 
-@media (max-width: 700px) {
+@media (max-width: 900px), (max-height: 500px) {
   .hide-sm,
   .hide-xs {
     display: none !important;
   }
   .player-top {
-    padding-top: 12px;
-    padding-bottom: 36px;
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding-top: calc(10px + env(safe-area-inset-top));
+    padding-right: max(12px, env(safe-area-inset-right));
+    padding-bottom: 20px;
+    padding-left: max(12px, env(safe-area-inset-left));
     gap: 8px;
   }
+  .player-top__title {
+    flex: 1 1 0;
+    min-width: 0;
+  }
   .player-top__actions {
-    gap: 6px;
+    order: 3;
+    flex: 0 0 100%;
+    gap: 4px;
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding-bottom: 1px;
+    scrollbar-width: none;
+    touch-action: pan-x;
+  }
+  .player-top__actions::-webkit-scrollbar {
+    display: none;
   }
   .player-pill {
-    width: 38px;
-    height: 38px;
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     justify-content: center;
   }
   .player-pill--next {
-    width: 38px;
+    flex-basis: 36px;
+    width: 36px;
   }
   .player-menu {
     position: fixed;
-    left: 10px;
-    right: 10px;
-    top: 64px;
-    max-width: none;
+    left: max(10px, env(safe-area-inset-left));
+    right: max(10px, env(safe-area-inset-right));
+    top: calc(104px + env(safe-area-inset-top));
     min-width: 0;
     width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 124px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
   }
   .player-menu--wide {
     width: auto;
+  }
+  .player-menu input,
+  .player-menu select,
+  .player-menu button,
+  .player-menu label {
+    touch-action: manipulation;
+  }
+  .player-hud {
+    top: calc(26% + env(safe-area-inset-top));
   }
   .player-hint {
     display: none;
   }
   .player-info {
-    top: 64px;
-    right: 10px;
-    left: 10px;
+    top: calc(104px + env(safe-area-inset-top));
+    right: max(10px, env(safe-area-inset-right));
+    left: max(10px, env(safe-area-inset-left));
     width: auto;
-    max-height: calc(100dvh - 150px);
+    max-height: calc(100dvh - 120px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
   .player-party {
-    top: 64px;
-    left: 10px;
-    right: 10px;
+    top: calc(104px + env(safe-area-inset-top));
+    right: max(10px, env(safe-area-inset-right));
+    left: max(10px, env(safe-area-inset-left));
     width: auto;
-    max-height: calc(100dvh - 150px);
+    max-height: calc(100dvh - 120px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
   .player-skip {
-    bottom: 86px;
-    right: 14px;
+    bottom: calc(86px + env(safe-area-inset-bottom));
+    right: max(14px, env(safe-area-inset-right));
   }
 }
 
@@ -2823,6 +2905,8 @@ function advanceTo(next: Item) {
   gap: 6px;
   max-height: 160px;
   overflow: auto;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
 }
 .sub-online__list li,
 .cast-list li {

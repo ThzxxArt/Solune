@@ -23,7 +23,7 @@ const ui = useUiStore()
 <style scoped>
 .toast-host {
   position: fixed;
-  top: 20px;
+  top: max(20px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
   z-index: 200;

@@ -7,18 +7,19 @@ use std::sync::{Arc, Mutex};
 use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
-use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const WINDOW_LABEL: &str = "main";
 const WINDOW_TITLE: &str = "Solune · 拾光";
+const RECONFIGURE_URL: &str = "https://solune.invalid/reconfigure";
 
 /// Shared navigation state for the single main webview.
 ///
 /// The first remote origin visited after the local setup page is treated as the configured Solune
 /// server. Same-origin navigation stays inside the app; links to any other origin are handed to the
 /// system browser instead of being loaded in the privileged desktop webview. Only the explicit
-/// "reconfigure" menu action (or first launch from the local setup page) may return to the local
-/// shell and clear the active origin.
+/// "reconfigure" menu action, the injected desktop bridge, or first launch from the local setup page
+/// may return to the local shell and clear the active origin.
 #[derive(Clone, Default)]
 struct ShellState {
     local_base: Arc<Mutex<Option<Url>>>,
@@ -42,12 +43,24 @@ impl ShellState {
 enum NavAction {
     Allow,
     OpenExternal,
+    Reconfigure,
+    Block,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NewWindowAction {
+    NavigateInApp,
+    OpenExternal,
     Block,
 }
 
 fn is_local_shell_url(url: &Url) -> bool {
     url.scheme() == "tauri"
         || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"))
+}
+
+fn is_reconfigure_url(url: &Url) -> bool {
+    url.as_str() == RECONFIGURE_URL
 }
 
 fn fallback_local_url() -> Url {
@@ -67,10 +80,20 @@ fn reset_url(local_base: &Url) -> Url {
     url
 }
 
+fn desktop_bridge_script() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    format!(
+        "(() => {{ if (window.__SOLUNE_SHELL__) return; window.__SOLUNE_SHELL__ = {{ platform: 'tauri', version: '{version}', openSetup: () => {{ window.location.assign('{RECONFIGURE_URL}'); }} }}; }})();"
+    )
+}
+
 fn classify_navigation(url: &Url, state: &ShellState) -> NavAction {
+    if is_reconfigure_url(url) {
+        return NavAction::Reconfigure;
+    }
     if is_local_shell_url(url) {
         // Remote pages must never navigate back into the privileged local shell (which would let
-        // them reset the origin lock); only the menu "reconfigure" action clears the active origin.
+        // them reset the origin lock); only the menu/bridge reconfigure action clears the active origin.
         let active = match state.active_origin.lock() {
             Ok(guard) => guard,
             Err(_) => return NavAction::Block,
@@ -100,6 +123,24 @@ fn classify_navigation(url: &Url, state: &ShellState) -> NavAction {
     } else {
         NavAction::Block
     }
+}
+
+fn classify_new_window(url: &Url, state: &ShellState) -> NewWindowAction {
+    if matches!(url.scheme(), "http" | "https") {
+        let origin = url.origin().ascii_serialization();
+        let active = match state.active_origin.lock() {
+            Ok(guard) => guard,
+            Err(_) => return NewWindowAction::Block,
+        };
+        return match active.as_deref() {
+            Some(current) if current == origin => NewWindowAction::NavigateInApp,
+            _ => NewWindowAction::OpenExternal,
+        };
+    }
+    if should_open_external(url) {
+        return NewWindowAction::OpenExternal;
+    }
+    NewWindowAction::Block
 }
 
 fn should_open_external(url: &Url) -> bool {
@@ -140,13 +181,23 @@ fn build_menu<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<tauri::me
         .separator()
         .item(&quit)
         .build()?;
-    MenuBuilder::new(app).item(&submenu).build()
+    // macOS needs Edit menu accelerators for copy/paste/undo to reach the WKWebView.
+    let edit = SubmenuBuilder::new(app, "编辑")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    MenuBuilder::new(app).item(&submenu).item(&edit).build()
 }
 
 fn build_tray_menu<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<tauri::menu::Menu<R>> {
     let show = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
     let reconfigure = MenuItem::with_id(app, "reconfigure", "切换服务器…", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 Solune", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 Solune", true, Some("CmdOrCtrl+Q"))?;
     MenuBuilder::new(app)
         .item(&show)
         .item(&reconfigure)
@@ -155,7 +206,7 @@ fn build_tray_menu<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<taur
         .build()
 }
 
-fn show_main_window(app: &tauri::AppHandle) {
+fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
@@ -163,7 +214,37 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
-fn quit_app(app: &tauri::AppHandle) {
+fn navigate_main_window(app: &AppHandle, url: Url) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_handle.get_webview_window(WINDOW_LABEL) {
+            let _ = window.navigate(url);
+        }
+    });
+}
+
+fn schedule_reconfigure(app: &AppHandle) {
+    let state = app.state::<ShellState>();
+    state.reset_active_origin();
+    let local_base = state
+        .local_base
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .unwrap_or_else(fallback_local_url);
+    let target = reset_url(&local_base);
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_handle.get_webview_window(WINDOW_LABEL) {
+            let _ = window.navigate(target);
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    });
+}
+
+fn quit_app(app: &AppHandle) {
     let state = app.state::<ShellState>();
     state.quitting.store(true, Ordering::SeqCst);
     app.exit(0);
@@ -178,7 +259,7 @@ fn install_tray(app: &tauri::App) -> bool {
         }
     };
     let mut builder = TrayIconBuilder::with_id("solune-tray")
-        .tooltip(WINDOW_TITLE)
+        .tooltip(format!("{WINDOW_TITLE}（单击显示窗口）"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -203,7 +284,7 @@ fn install_tray(app: &tauri::App) -> bool {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(ShellState::new())
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
@@ -212,28 +293,16 @@ fn main() {
                     let _ = window.reload();
                 }
             }
-            "reconfigure" => {
-                if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
-                    let state = app.state::<ShellState>();
-                    let local_base = state
-                        .local_base
-                        .lock()
-                        .ok()
-                        .and_then(|guard| guard.clone())
-                        .unwrap_or_else(fallback_local_url);
-                    state.reset_active_origin();
-                    let _ = window.navigate(reset_url(&local_base));
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
+            "reconfigure" => schedule_reconfigure(app),
             "quit" => quit_app(app),
             _ => {}
         })
         .setup(|app| {
             let menu = build_menu(app)?;
             let navigation_state = app.state::<ShellState>().inner().clone();
+            let new_window_state = app.state::<ShellState>().inner().clone();
+            let navigation_app = app.handle().clone();
+            let new_window_app = app.handle().clone();
             let window =
                 WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
                     .title(WINDOW_TITLE)
@@ -242,6 +311,7 @@ fn main() {
                     .resizable(true)
                     .center()
                     .menu(menu)
+                    .initialization_script(desktop_bridge_script())
                     .on_navigation(
                         move |url| match classify_navigation(url, &navigation_state) {
                             NavAction::Allow => true,
@@ -249,13 +319,22 @@ fn main() {
                                 open_external(url);
                                 false
                             }
+                            NavAction::Reconfigure => {
+                                schedule_reconfigure(&navigation_app);
+                                false
+                            }
                             NavAction::Block => false,
                         },
                     )
                     .on_new_window(move |url, _features| {
-                        // Only keep the primary webview inside the shell; external links open in the system browser.
-                        if should_open_external(&url) {
-                            open_external(&url);
+                        // Only one privileged webview is kept inside the shell. Same-origin target=_blank
+                        // links stay in-app; external links open in the system browser.
+                        match classify_new_window(&url, &new_window_state) {
+                            NewWindowAction::NavigateInApp => {
+                                navigate_main_window(&new_window_app, url)
+                            }
+                            NewWindowAction::OpenExternal => open_external(&url),
+                            NewWindowAction::Block => {}
                         }
                         NewWindowResponse::Deny
                     })
@@ -296,8 +375,28 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Solune desktop shell");
+        .build(tauri::generate_context!())
+        .expect("error while building Solune desktop shell");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        {
+            // Clicking the Dock icon should restore a window that was hidden to the tray.
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = event
+            {
+                if !has_visible_windows {
+                    show_main_window(app_handle);
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app_handle, event);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -354,6 +453,10 @@ mod tests {
             NavAction::OpenExternal
         );
         // Only the explicit reconfigure action clears the lock and returns to the setup page.
+        assert_eq!(
+            classify_navigation(&parse(RECONFIGURE_URL), &state),
+            NavAction::Reconfigure
+        );
         state.reset_active_origin();
         assert_eq!(
             classify_navigation(&parse("tauri://localhost/index.html?setup=1"), &state),
@@ -398,5 +501,45 @@ mod tests {
             reset_url(&windows).as_str(),
             "http://tauri.localhost/index.html?setup=1"
         );
+    }
+
+    #[test]
+    fn same_origin_new_windows_stay_in_app_and_other_schemes_are_handled_safely() {
+        let state = ShellState::new();
+        assert_eq!(
+            classify_new_window(&parse("https://media.example.com/admin/"), &state),
+            NewWindowAction::OpenExternal
+        );
+        assert_eq!(
+            classify_navigation(&parse("https://media.example.com/"), &state),
+            NavAction::Allow
+        );
+        assert_eq!(
+            classify_new_window(&parse("https://media.example.com/"), &state),
+            NewWindowAction::NavigateInApp
+        );
+        assert_eq!(
+            classify_new_window(&parse("https://other.example.org/docs"), &state),
+            NewWindowAction::OpenExternal
+        );
+        assert_eq!(
+            classify_new_window(&parse("mailto:admin@example.com"), &state),
+            NewWindowAction::OpenExternal
+        );
+        assert_eq!(
+            classify_new_window(&parse("file:///etc/passwd"), &state),
+            NewWindowAction::Block
+        );
+        assert!(should_open_external(&parse("tel:+8613800138000")));
+        assert!(!should_open_external(&parse("javascript:alert(1)")));
+    }
+
+    #[test]
+    fn desktop_bridge_script_exposes_reconfigure_platform_and_version() {
+        let script = desktop_bridge_script();
+        assert!(script.contains("platform: 'tauri'"));
+        assert!(script.contains(RECONFIGURE_URL));
+        assert!(script.contains("openSetup"));
+        assert!(script.contains(env!("CARGO_PKG_VERSION")));
     }
 }

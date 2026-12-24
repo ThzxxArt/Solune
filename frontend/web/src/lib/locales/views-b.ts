@@ -443,6 +443,8 @@ const dict: Record<string, string> = {
   '重新填写服务器地址并连接另一台自托管 Solune 服务。':
     'Enter another server address to connect to a different self-hosted Solune instance.',
   '切换服务器': 'Switch server',
+  '已打开保存窗口': 'Save dialog opened',
+  '下载海报失败': 'Failed to download the poster',
   // Example search suggestions
   '让子弹飞': 'Let the Bullets Fly',
   '漫长的季节': 'The Long Season',

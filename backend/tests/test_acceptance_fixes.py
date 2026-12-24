@@ -310,11 +310,12 @@ def test_native_shell_setup_pages_are_configurable():
     assert "webDir: '../../native/shell'" in capacitor_config
     assert "errorPath: 'error.html'" in capacitor_config
     assert "androidScheme: 'http'" in capacitor_config
-    assert "SoluneMobile/0.1.4 iOS" in capacitor_config
+    assert "SoluneMobile/0.1.5 iOS" in capacitor_config
     assert "SoluneNative" in android_activity
     assert "ServerUrlPolicy" in android_activity
     assert "setServerUrl" in android_activity and "setErrorPath" in android_activity
     assert "OnBackPressedDispatcher" in android_activity
+    assert "saveFile" in android_activity and "openExternal" in android_activity
     assert (
         root / "mobile/capacitor/android/app/src/main/java/com/thzxxart/solune/ServerUrlPolicy.java"
     ).is_file()
@@ -324,9 +325,16 @@ def test_native_shell_setup_pages_are_configurable():
     assert "solune-tray" in tauri_main and "show_menu_on_left_click" in tauri_main
     assert 'android:allowBackup="false"' in android_manifest
     assert 'android:usesCleartextTraffic="true"' in android_manifest
-    assert 'versionName "0.1.4"' in android_gradle
+    assert 'versionName "0.1.5"' in android_gradle
     assert "NSAllowsArbitraryLoads" in ios_plist and "<string>audio</string>" in ios_plist
     assert "CapacitorBrowser" in ios_podfile
+    assert "initialization_script" in tauri_main and "__SOLUNE_SHELL__" in tauri_main
+    assert "SoluneFilePlugin" in (root / "mobile/capacitor/ios/App/App/AppDelegate.swift").read_text(
+        encoding="utf-8"
+    )
+    assert "MainViewController" in (
+        root / "mobile/capacitor/ios/App/App/Base.lproj/Main.storyboard"
+    ).read_text(encoding="utf-8")
 
 
 def test_admin_review_offset_and_dynamic_job_types(admin_client):

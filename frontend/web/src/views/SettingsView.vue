@@ -18,6 +18,7 @@ import {
   UserRound,
 } from 'lucide-vue-next'
 import { api, errorMessage, tokenStore } from '@/lib/api'
+import { copyText } from '@/lib/clipboard'
 import { locale, localizedDate, setLocale, t } from '@/lib/i18n'
 import { isNativeShell, openServerSettings } from '@/lib/native'
 import { isTvMode, setTvMode } from '@/lib/tv'
@@ -230,11 +231,10 @@ async function createKey() {
 }
 
 async function copyKey() {
-  try {
-    await navigator.clipboard.writeText(createdKey.value)
+  if (await copyText(createdKey.value)) {
     copied.value = true
     window.setTimeout(() => (copied.value = false), 1600)
-  } catch {
+  } else {
     ui.toast(t('复制失败，请手动选择密钥文本复制'), 'error')
   }
 }

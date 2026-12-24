@@ -12,15 +12,15 @@
 
   function readSavedUrl() {
     try {
-      const value = global.localStorage.getItem(STORAGE_KEY)
+      const value = normalize(global.localStorage.getItem(STORAGE_KEY))
       if (value) return value
     } catch (_) {
       /* ignore */
     }
     if (nativeBridge && typeof nativeBridge.getLastUrl === 'function') {
       try {
-        const value = nativeBridge.getLastUrl()
-        if (value) return String(value)
+        const value = normalize(nativeBridge.getLastUrl())
+        if (value) return value
       } catch (_) {
         /* ignore */
       }
@@ -46,7 +46,7 @@
     status.classList.toggle('success', tone === 'success')
   }
 
-  const saved = normalize(readSavedUrl())
+  const saved = readSavedUrl()
   if (saved && savedPanel && savedUrl) {
     savedUrl.textContent = saved
     savedPanel.hidden = false
@@ -54,7 +54,7 @@
 
   if (retryButton) {
     retryButton.addEventListener('click', () => {
-      const target = normalize(readSavedUrl())
+      const target = readSavedUrl()
       if (!target) {
         setStatus('没有可重试的服务器地址，请切换服务器重新配置。', 'error')
         return

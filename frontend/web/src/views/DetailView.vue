@@ -31,6 +31,7 @@ import PosterCard from '@/components/PosterCard.vue'
 import Row from '@/components/Row.vue'
 import { API_BASE, api, errorMessage, tokenRevision, tokenStore } from '@/lib/api'
 import { t, te } from '@/lib/i18n'
+import { saveBlob } from '@/lib/native'
 import {
   KIND_LABEL_FALLBACK,
   formatDuration,
@@ -69,6 +70,7 @@ const posterTemplates = ref<{ id: string; label: string; description?: string }[
 ])
 const posterTemplate = ref('classic')
 const posterAccent = ref('')
+const posterDownloadBusy = ref(false)
 const POSTER_ACCENTS = ['#F6B64B', '#E8B04A', '#8B6CFF', '#5B8CFF', '#E86A8A', '#3ECF8E']
 const canSubscribe = computed(() => {
   const current = item.value
@@ -338,6 +340,22 @@ async function openPoster() {
     if (res?.items?.length) posterTemplates.value = res.items
   } catch {
     /* keep built-in defaults */
+  }
+}
+
+async function downloadPoster() {
+  if (!item.value || posterDownloadBusy.value) return
+  posterDownloadBusy.value = true
+  try {
+    const res = await fetch(posterUrl.value, { credentials: 'include' })
+    if (!res.ok) throw new Error(t('下载海报失败'))
+    const blob = await res.blob()
+    const result = await saveBlob(`solune-${item.value.title}-poster.jpg`, 'image/jpeg', blob)
+    if (result === 'native') ui.toast(t('已打开保存窗口'), 'success', 1800)
+  } catch (e) {
+    ui.toast(errorMessage(e), 'error')
+  } finally {
+    posterDownloadBusy.value = false
   }
 }
 
@@ -946,8 +964,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onModalKeydown))
                 <img :src="posterUrl" :alt="t('{title} 分享海报', { title: item.title })" loading="eager" />
               </div>
               <div class="poster-actions">
-                <a class="btn btn-primary btn-sm" :href="posterUrl" :download="`solune-${item.title}-poster.jpg`">
-                  <Download :size="15" /> {{ t('下载海报') }}
+                <a
+                  class="btn btn-primary btn-sm"
+                  :href="posterUrl"
+                  :download="`solune-${item.title}-poster.jpg`"
+                  :aria-busy="posterDownloadBusy ? 'true' : 'false'"
+                  @click.prevent="downloadPoster"
+                >
+                  <Download :size="15" /> {{ posterDownloadBusy ? t('下载中…') : t('下载海报') }}
                 </a>
                 <button class="btn btn-ghost btn-sm" type="button" @click="posterOpen = false">{{ t('关闭') }}</button>
               </div>

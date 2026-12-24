@@ -20,7 +20,7 @@ import {
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
 import { t } from '@/lib/i18n'
-import { withBase } from '@/lib/runtime'
+import { ADMIN_PATH } from '@/lib/runtime'
 import { message } from '@/ui'
 
 const router = useRouter()
@@ -198,7 +198,7 @@ function modeLabel(mode: string): string {
               <span class="lib-bar__count">{{ lib.count }} <small>{{ t('部') }}</small></span>
             </button>
           </div>
-          <div v-else class="empty-line">{{ t('还没有媒体库，') }}<a :href="withBase('/admin/libraries')">{{ t('去创建第一个 →') }}</a></div>
+          <div v-else class="empty-line">{{ t('还没有媒体库，') }}<a :href="`${ADMIN_PATH}libraries`">{{ t('去创建第一个 →') }}</a></div>
         </section>
 
         <!-- System health -->

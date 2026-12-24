@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-VERSION = "0.1.4"
+VERSION = re.search(
+    r'__version__\s*=\s*"([^"]+)"',
+    (REPO / "backend" / "src" / "solune" / "__init__.py").read_text(encoding="utf-8"),
+).group(1)
 
 
 def _run_script(script: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -165,7 +169,7 @@ def test_release_asset_assembly_validates_and_checksums(tmp_path: Path):
 def test_single_package_asset_assembly_rejects_extra_python_distributions(tmp_path: Path):
     input_dir = tmp_path / "dist"
     _write_fake_assets(input_dir, VERSION)
-    (input_dir / "extra-0.1.4-py3-none-any.whl").write_bytes(b"extra")
+    (input_dir / f"extra-{VERSION}-py3-none-any.whl").write_bytes(b"extra")
     result = _run_script(
         "assemble_release_assets.py",
         "--input",
