@@ -1,7 +1,7 @@
 [plugin]
 id = "kinds.media"
 name = "影音相册 · 音乐 / 图片"
-version = "0.1.0"
+version = "0.1.1"
 solune_api = ">=1.0,<2.0"
 type = ["capability"]
 description = "定义音乐（专辑 → 曲目）与图片（相册 → 照片）两种媒体类型。音乐自动读取 ID3 标签，图片自动生成多尺寸缩略图。"

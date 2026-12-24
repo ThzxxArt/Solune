@@ -1381,7 +1381,7 @@ wheels = [
 
 [[package]]
 name = "solune"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "backend" }
 dependencies = [
     { name = "aiosqlite" },
@@ -1401,7 +1401,6 @@ dependencies = [
     { name = "pyjwt" },
     { name = "pypinyin" },
     { name = "python-multipart" },
-    { name = "solune-plugin-sdk" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "structlog" },
     { name = "uuid-utils" },
@@ -1410,29 +1409,6 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-official = [
-    { name = "solune-plugin-ai-openai" },
-    { name = "solune-plugin-danmaku-dandanplay" },
-    { name = "solune-plugin-example-hello-ui" },
-    { name = "solune-plugin-kinds-core" },
-    { name = "solune-plugin-kinds-extra" },
-    { name = "solune-plugin-kinds-media" },
-    { name = "solune-plugin-metadata-bangumi" },
-    { name = "solune-plugin-metadata-douban" },
-    { name = "solune-plugin-metadata-nfo" },
-    { name = "solune-plugin-metadata-tmdb" },
-    { name = "solune-plugin-notify-bark" },
-    { name = "solune-plugin-notify-webhook" },
-    { name = "solune-plugin-notify-wecom" },
-    { name = "solune-plugin-parser-zh" },
-    { name = "solune-plugin-recommend-similar" },
-    { name = "solune-plugin-storage-cloud" },
-    { name = "solune-plugin-storage-smb" },
-    { name = "solune-plugin-storage-webdav" },
-    { name = "solune-plugin-subtitles-assrt" },
-    { name = "solune-plugin-subtitles-opensubtitles" },
-    { name = "solune-plugin-theme-aurora" },
-]
 postgres = [
     { name = "asyncpg" },
     { name = "psycopg", extra = ["binary"] },
@@ -1459,39 +1435,17 @@ requires-dist = [
     { name = "pyjwt", specifier = ">=2.10" },
     { name = "pypinyin", specifier = ">=0.53" },
     { name = "python-multipart", specifier = ">=0.0.12" },
-    { name = "solune-plugin-ai-openai", marker = "extra == 'official'", editable = "plugins/ai-openai" },
-    { name = "solune-plugin-danmaku-dandanplay", marker = "extra == 'official'", editable = "plugins/danmaku-dandanplay" },
-    { name = "solune-plugin-example-hello-ui", marker = "extra == 'official'", editable = "plugins/example-hello-ui" },
-    { name = "solune-plugin-kinds-core", marker = "extra == 'official'", editable = "plugins/kinds-core" },
-    { name = "solune-plugin-kinds-extra", marker = "extra == 'official'", editable = "plugins/kinds-extra" },
-    { name = "solune-plugin-kinds-media", marker = "extra == 'official'", editable = "plugins/kinds-media" },
-    { name = "solune-plugin-metadata-bangumi", marker = "extra == 'official'", editable = "plugins/metadata-bangumi" },
-    { name = "solune-plugin-metadata-douban", marker = "extra == 'official'", editable = "plugins/metadata-douban" },
-    { name = "solune-plugin-metadata-nfo", marker = "extra == 'official'", editable = "plugins/metadata-nfo" },
-    { name = "solune-plugin-metadata-tmdb", marker = "extra == 'official'", editable = "plugins/metadata-tmdb" },
-    { name = "solune-plugin-notify-bark", marker = "extra == 'official'", editable = "plugins/notify-bark" },
-    { name = "solune-plugin-notify-webhook", marker = "extra == 'official'", editable = "plugins/notify-webhook" },
-    { name = "solune-plugin-notify-wecom", marker = "extra == 'official'", editable = "plugins/notify-wecom" },
-    { name = "solune-plugin-parser-zh", marker = "extra == 'official'", editable = "plugins/parser-zh" },
-    { name = "solune-plugin-recommend-similar", marker = "extra == 'official'", editable = "plugins/recommend-similar" },
-    { name = "solune-plugin-sdk", editable = "packages/sdk-python" },
-    { name = "solune-plugin-storage-cloud", marker = "extra == 'official'", editable = "plugins/storage-cloud" },
-    { name = "solune-plugin-storage-smb", marker = "extra == 'official'", editable = "plugins/storage-smb" },
-    { name = "solune-plugin-storage-webdav", marker = "extra == 'official'", editable = "plugins/storage-webdav" },
-    { name = "solune-plugin-subtitles-assrt", marker = "extra == 'official'", editable = "plugins/subtitles-assrt" },
-    { name = "solune-plugin-subtitles-opensubtitles", marker = "extra == 'official'", editable = "plugins/subtitles-opensubtitles" },
-    { name = "solune-plugin-theme-aurora", marker = "extra == 'official'", editable = "plugins/theme-aurora" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
     { name = "structlog", specifier = ">=24.4" },
     { name = "uuid-utils", specifier = ">=0.10" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
     { name = "watchdog", specifier = ">=6.0" },
 ]
-provides-extras = ["postgres", "official"]
+provides-extras = ["postgres"]
 
 [[package]]
 name = "solune-plugin-ai-openai"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/ai-openai" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1502,7 +1456,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-danmaku-dandanplay"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/danmaku-dandanplay" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1513,7 +1467,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-example-hello-ui"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/example-hello-ui" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1524,7 +1478,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-kinds-core"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/kinds-core" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1535,7 +1489,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-kinds-extra"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/kinds-extra" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1546,7 +1500,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-kinds-media"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/kinds-media" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1557,7 +1511,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-metadata-bangumi"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/metadata-bangumi" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1568,7 +1522,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-metadata-douban"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/metadata-douban" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1579,7 +1533,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-metadata-nfo"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/metadata-nfo" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1590,7 +1544,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-metadata-tmdb"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/metadata-tmdb" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1601,7 +1555,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-notify-bark"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/notify-bark" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1612,7 +1566,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-notify-webhook"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/notify-webhook" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1623,7 +1577,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-notify-wecom"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/notify-wecom" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1634,7 +1588,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-parser-zh"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/parser-zh" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1645,7 +1599,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-recommend-similar"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/recommend-similar" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1656,12 +1610,12 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-sdk"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/sdk-python" }
 
 [[package]]
 name = "solune-plugin-storage-cloud"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/storage-cloud" }
 dependencies = [
     { name = "httpx" },
@@ -1676,7 +1630,7 @@ requires-dist = [
 
 [[package]]
 name = "solune-plugin-storage-smb"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/storage-smb" }
 dependencies = [
     { name = "smbprotocol" },
@@ -1691,7 +1645,7 @@ requires-dist = [
 
 [[package]]
 name = "solune-plugin-storage-webdav"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/storage-webdav" }
 dependencies = [
     { name = "httpx" },
@@ -1706,7 +1660,7 @@ requires-dist = [
 
 [[package]]
 name = "solune-plugin-subtitles-assrt"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/subtitles-assrt" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1717,7 +1671,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-subtitles-opensubtitles"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/subtitles-opensubtitles" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1728,7 +1682,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-plugin-theme-aurora"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/theme-aurora" }
 dependencies = [
     { name = "solune-plugin-sdk" },
@@ -1739,7 +1693,7 @@ requires-dist = [{ name = "solune-plugin-sdk", editable = "packages/sdk-python" 
 
 [[package]]
 name = "solune-workspace"
-version = "0.1.0"
+version = "0.1.1"
 source = { virtual = "." }
 
 [package.dev-dependencies]

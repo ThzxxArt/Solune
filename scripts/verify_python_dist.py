@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Validate the Python sdist/wheel set produced for PyPI."""
+"""Validate the single ``solune`` sdist/wheel set produced for PyPI.
+
+The release ships as one distribution: the ``solune`` wheel bundles both compiled frontends,
+the plugin SDK, all 21 official plugins and their entry points. This script verifies the archive
+contents and metadata before upload, including the absence of external ``solune-plugin-*``
+dependencies.
+"""
 
 from __future__ import annotations
 
@@ -16,24 +22,47 @@ NAME_PATTERN = re.compile(r"^Name: (.+)$", re.MULTILINE)
 VERSION_PATTERN = re.compile(r"^Version: (.+)$", re.MULTILINE)
 LICENSE_PATTERN = re.compile(r"^License-Expression: (.+)$", re.MULTILINE)
 PYTHON_PATTERN = re.compile(r"^Requires-Python: (.+)$", re.MULTILINE)
+EXTERNAL_PLUGIN_DEP = re.compile(r"^Requires-Dist: solune-plugin", re.MULTILINE)
 
-
-def _workspace_projects(repo: Path) -> dict[str, Path]:
-    projects: dict[str, Path] = {}
-    candidates = [
-        repo / "backend" / "pyproject.toml",
-        *sorted((repo / "packages").glob("*/pyproject.toml")),
-        *sorted((repo / "plugins").glob("*/pyproject.toml")),
-    ]
-    for path in candidates:
-        with path.open("rb") as handle:
-            data = tomllib.load(handle)
-        projects[str(data["project"]["name"])] = path
-    return projects
+REQUIRED_SOLUNE_ASSETS = [
+    "solune/_static/web/index.html",
+    "solune/_static/web/manifest.webmanifest",
+    "solune/_static/admin/index.html",
+    "solune/migrations/env.py",
+    "solune/migrations/versions/0001_initial_schema.py",
+    "solune/migrations/versions/0002_intro_marks.py",
+    "solune/migrations/versions/0003_m3_ecosystem.py",
+    "solune_plugin_sdk/__init__.py",
+    "solune_plugin_sdk/py.typed",
+]
 
 
 def _dist_stem(name: str) -> str:
     return re.sub(r"[-_.]+", "_", name)
+
+
+def _official_plugins(repo: Path) -> list[tuple[str, str, str]]:
+    """Return ``(entry_point_name, module_name, entry_point_value)`` for official plugins."""
+
+    plugins: list[tuple[str, str, str]] = []
+    for pyproject in sorted((repo / "plugins").glob("*/pyproject.toml")):
+        with pyproject.open("rb") as handle:
+            data = tomllib.load(handle)
+        modules = sorted(
+            path.name
+            for path in (pyproject.parent / "src").iterdir()
+            if path.is_dir() and path.name != "__pycache__"
+        )
+        if len(modules) != 1:
+            raise ValueError(f"{pyproject}: expected one source module, found {modules}")
+        entries = (data.get("project", {}).get("entry-points", {}) or {}).get("solune.plugins", {}) or {}
+        if len(entries) != 1:
+            raise ValueError(f"{pyproject}: expected one solune.plugins entry point, found {entries}")
+        entry_name, entry_value = next(iter(entries.items()))
+        plugins.append((str(entry_name), modules[0], str(entry_value)))
+    if len(plugins) != 21:
+        raise ValueError(f"expected 21 official plugins, found {len(plugins)}")
+    return plugins
 
 
 def verify(dist: Path, repo: Path, version: str) -> list[str]:
@@ -41,106 +70,122 @@ def verify(dist: Path, repo: Path, version: str) -> list[str]:
     if not dist.is_dir():
         return [f"distribution directory not found: {dist}"]
 
-    projects = _workspace_projects(repo)
+    try:
+        plugins = _official_plugins(repo)
+    except Exception as exc:
+        return [f"invalid official plugin workspace: {exc}"]
+
     wheels = {path.name: path for path in dist.glob("*.whl")}
     sdists = {path.name: path for path in dist.glob("*.tar.gz")}
-    expected_wheels: set[str] = set()
-    expected_sdists: set[str] = set()
+    expected_wheel = f"solune-{version}-py3-none-any.whl"
+    expected_sdist = f"solune-{version}.tar.gz"
 
-    for name in sorted(projects):
-        stem = _dist_stem(name)
-        wheel_name = f"{stem}-{version}-py3-none-any.whl"
-        sdist_name = f"{stem}-{version}.tar.gz"
-        expected_wheels.add(wheel_name)
-        expected_sdists.add(sdist_name)
-
-        wheel_path = wheels.get(wheel_name)
-        sdist_path = sdists.get(sdist_name)
-        if wheel_path is None:
-            errors.append(f"missing wheel: {wheel_name}")
-            continue
-        if sdist_path is None:
-            errors.append(f"missing sdist: {sdist_name}")
-
-        try:
-            with zipfile.ZipFile(wheel_path) as archive:
-                names = archive.namelist()
-                metadata_name = next((n for n in names if n.endswith(".dist-info/METADATA")), None)
-                if metadata_name is None:
-                    errors.append(f"{wheel_name}: METADATA missing")
-                    continue
-                metadata = archive.read(metadata_name).decode("utf-8")
-                if NAME_PATTERN.search(metadata) is None:
-                    errors.append(f"{wheel_name}: Name missing from metadata")
-                elif NAME_PATTERN.search(metadata).group(1) != name:
-                    errors.append(f"{wheel_name}: unexpected Name {NAME_PATTERN.search(metadata).group(1)!r}")
-                if (
-                    VERSION_PATTERN.search(metadata) is None
-                    or VERSION_PATTERN.search(metadata).group(1) != version
-                ):
-                    errors.append(f"{wheel_name}: metadata version mismatch")
-                if (
-                    LICENSE_PATTERN.search(metadata) is None
-                    or LICENSE_PATTERN.search(metadata).group(1) != "MIT"
-                ):
-                    errors.append(f"{wheel_name}: License-Expression must be MIT")
-                if (
-                    PYTHON_PATTERN.search(metadata) is None
-                    or PYTHON_PATTERN.search(metadata).group(1) != ">=3.13"
-                ):
-                    errors.append(f"{wheel_name}: Requires-Python must be >=3.13")
-                if name == "solune":
-                    required = [
-                        "solune/_static/web/index.html",
-                        "solune/_static/admin/index.html",
-                        "solune/migrations/env.py",
-                        "solune/migrations/versions/0001_initial_schema.py",
-                        "solune/migrations/versions/0002_intro_marks.py",
-                        "solune/migrations/versions/0003_m3_ecosystem.py",
-                    ]
-                    for item in required:
-                        if item not in names:
-                            errors.append(f"{wheel_name}: missing bundled asset {item}")
-                elif name == "solune-plugin-sdk":
-                    if "solune_plugin_sdk/py.typed" not in names:
-                        errors.append(f"{wheel_name}: missing py.typed")
-                else:
-                    if not any(n.endswith("/solune-plugin.toml") for n in names):
-                        errors.append(f"{wheel_name}: missing solune-plugin.toml")
-                    if name == "solune-plugin-example-hello-ui" and not any(
-                        n.endswith("/ui/entry.js") for n in names
-                    ):
-                        errors.append(f"{wheel_name}: missing bundled ui/entry.js")
-        except zipfile.BadZipFile:
-            errors.append(f"{wheel_name}: invalid zip archive")
-
-        if sdist_path is not None:
-            try:
-                with tarfile.open(sdist_path, "r:gz") as archive:
-                    names = archive.getnames()
-                    if not any(n.endswith("/pyproject.toml") for n in names):
-                        errors.append(f"{sdist_name}: pyproject.toml missing")
-                    if name == "solune":
-                        for item in (
-                            "/src/solune/_static/web/index.html",
-                            "/src/solune/_static/admin/index.html",
-                            "/src/solune/migrations/env.py",
-                        ):
-                            if not any(n.endswith(item) for n in names):
-                                errors.append(f"{sdist_name}: missing {item}")
-            except tarfile.TarError:
-                errors.append(f"{sdist_name}: invalid tar archive")
-
-    extra_wheels = sorted(set(wheels) - expected_wheels)
-    extra_sdists = sorted(set(sdists) - expected_sdists)
+    extra_wheels = sorted(set(wheels) - {expected_wheel})
+    extra_sdists = sorted(set(sdists) - {expected_sdist})
     for item in extra_wheels:
         errors.append(f"unexpected wheel: {item}")
     for item in extra_sdists:
         errors.append(f"unexpected sdist: {item}")
 
+    wheel_path = wheels.get(expected_wheel)
+    if wheel_path is None:
+        errors.append(f"missing wheel: {expected_wheel}")
+    else:
+        try:
+            with zipfile.ZipFile(wheel_path) as archive:
+                names = archive.namelist()
+                name_set = set(names)
+                metadata_name = next((n for n in names if n.endswith(".dist-info/METADATA")), None)
+                if metadata_name is None:
+                    errors.append(f"{expected_wheel}: METADATA missing")
+                else:
+                    metadata = archive.read(metadata_name).decode("utf-8")
+                    if (
+                        NAME_PATTERN.search(metadata) is None
+                        or NAME_PATTERN.search(metadata).group(1) != "solune"
+                    ):
+                        errors.append(f"{expected_wheel}: unexpected Name")
+                    if (
+                        VERSION_PATTERN.search(metadata) is None
+                        or VERSION_PATTERN.search(metadata).group(1) != version
+                    ):
+                        errors.append(f"{expected_wheel}: metadata version mismatch")
+                    if (
+                        LICENSE_PATTERN.search(metadata) is None
+                        or LICENSE_PATTERN.search(metadata).group(1) != "MIT"
+                    ):
+                        errors.append(f"{expected_wheel}: License-Expression must be MIT")
+                    if (
+                        PYTHON_PATTERN.search(metadata) is None
+                        or PYTHON_PATTERN.search(metadata).group(1) != ">=3.13"
+                    ):
+                        errors.append(f"{expected_wheel}: Requires-Python must be >=3.13")
+                    external = EXTERNAL_PLUGIN_DEP.findall(metadata)
+                    if external:
+                        errors.append(
+                            f"{expected_wheel}: must not depend on separate plugin packages: {external}"
+                        )
+
+                for item in REQUIRED_SOLUNE_ASSETS:
+                    if item not in name_set:
+                        errors.append(f"{expected_wheel}: missing bundled asset {item}")
+
+                for entry_name, module, entry_value in plugins:
+                    if f"{module}/__init__.py" not in name_set:
+                        errors.append(f"{expected_wheel}: missing official plugin module {module}")
+                    if f"{module}/solune-plugin.toml" not in name_set:
+                        errors.append(f"{expected_wheel}: missing manifest for {module}")
+                    if module == "solune_example_hello_ui" and f"{module}/ui/entry.js" not in name_set:
+                        errors.append(f"{expected_wheel}: missing bundled ui/entry.js")
+                    _ = entry_name, entry_value
+
+                entry_points_name = next(
+                    (n for n in names if n.endswith(".dist-info/entry_points.txt")), None
+                )
+                if entry_points_name is None:
+                    errors.append(f"{expected_wheel}: entry_points.txt missing")
+                else:
+                    entry_points = archive.read(entry_points_name).decode("utf-8")
+                    if "[solune.plugins]" not in entry_points:
+                        errors.append(f"{expected_wheel}: [solune.plugins] entry point group missing")
+                    for entry_name, _module, entry_value in plugins:
+                        line = f"{entry_name} = {entry_value}"
+                        if line not in entry_points.splitlines():
+                            errors.append(f"{expected_wheel}: missing entry point {line!r}")
+
+                if any("__pycache__" in name or name.endswith((".pyc", ".pyo")) for name in names):
+                    errors.append(f"{expected_wheel}: contains bytecode cache files")
+        except zipfile.BadZipFile:
+            errors.append(f"{expected_wheel}: invalid zip archive")
+
+    sdist_path = sdists.get(expected_sdist)
+    if sdist_path is None:
+        errors.append(f"missing sdist: {expected_sdist}")
+    else:
+        try:
+            with tarfile.open(sdist_path, "r:gz") as archive:
+                names = archive.getnames()
+                if not any(n.endswith("/pyproject.toml") for n in names):
+                    errors.append(f"{expected_sdist}: pyproject.toml missing")
+                for item in (
+                    "/src/solune/_static/web/index.html",
+                    "/src/solune/_static/admin/index.html",
+                    "/src/solune/migrations/env.py",
+                    "/src/solune_plugin_sdk/py.typed",
+                ):
+                    if not any(n.endswith(item) for n in names):
+                        errors.append(f"{expected_sdist}: missing {item}")
+                for _entry_name, module, _entry_value in plugins:
+                    if not any(n.endswith(f"/src/{module}/solune-plugin.toml") for n in names):
+                        errors.append(f"{expected_sdist}: missing manifest for {module}")
+                    if not any(n.endswith(f"/src/{module}/__init__.py") for n in names):
+                        errors.append(f"{expected_sdist}: missing plugin module {module}")
+        except tarfile.TarError:
+            errors.append(f"{expected_sdist}: invalid tar archive")
+
     print(
-        f"checked {len(wheels)} wheels + {len(sdists)} sdists for "
-        f"{len(projects)} workspace packages (version {version})"
+        f"checked 1 wheel + 1 sdist for solune (version {version}) "
+        f"with {len(plugins)} bundled official plugins"
     )
     return errors
 

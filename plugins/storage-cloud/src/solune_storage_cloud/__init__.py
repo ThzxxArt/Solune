@@ -231,7 +231,7 @@ class Cloud115Adapter(CloudAdapter):
             raise RuntimeError("115 存储缺少 cookie")
 
     def _headers(self) -> dict[str, str]:
-        return {"Cookie": self.cookie, "User-Agent": "Solune/0.1.0"}
+        return {"Cookie": self.cookie, "User-Agent": "Solune/0.1.1"}
 
     def _list_folder(self, cid: str) -> list[dict[str, Any]]:
         response = self.client.get(
@@ -327,7 +327,7 @@ class QuarkAdapter(CloudAdapter):
             raise RuntimeError("夸克网盘存储缺少 cookie")
 
     def _headers(self) -> dict[str, str]:
-        return {"Cookie": self.cookie, "User-Agent": "Solune/0.1.0"}
+        return {"Cookie": self.cookie, "User-Agent": "Solune/0.1.1"}
 
     def _list_folder(self, fid: str) -> list[dict[str, Any]]:
         response = self.client.get(

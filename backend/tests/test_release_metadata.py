@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+VERSION = "0.1.1"
 
 
 def _run_script(script: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -22,12 +24,12 @@ def test_release_versions_are_consistent():
     result = _run_script("verify_release.py")
     assert result.returncode == 0, result.stderr
     assert "verified across" in result.stdout
-    assert result.stdout.strip().splitlines()[-1].startswith("release version 0.1.0 verified")
+    assert result.stdout.strip().splitlines()[-1].startswith(f"release version {VERSION} verified")
 
-    tag_result = _run_script("verify_release.py", "--tag", "v0.1.0")
+    tag_result = _run_script("verify_release.py", "--tag", f"v{VERSION}")
     assert tag_result.returncode == 0, tag_result.stderr
     print_result = _run_script("verify_release.py", "--print-version")
-    assert print_result.returncode == 0 and print_result.stdout.strip() == "0.1.0"
+    assert print_result.returncode == 0 and print_result.stdout.strip() == VERSION
 
 
 def test_release_version_mismatch_and_bad_tag_are_rejected():
@@ -64,8 +66,10 @@ def test_release_workflow_and_installer_inputs_are_present():
         "release-notes.md",
         "--require-ios",
         "scripts/assemble_release_assets.py",
+        "uv build --package solune --out-dir dist/python",
     ):
         assert required in release_workflow, required
+    assert (REPO / ".github" / "workflows" / "pypi-resume.yml").exists() is False
 
     android_gradle = (REPO / "mobile" / "capacitor" / "android" / "app" / "build.gradle").read_text(
         encoding="utf-8"
@@ -74,16 +78,24 @@ def test_release_workflow_and_installer_inputs_are_present():
     assert "preReleaseBuild" in android_gradle and "GradleException" in android_gradle
     dockerfile = (REPO / "deploy" / "Dockerfile").read_text(encoding="utf-8")
     assert "USER solune" in dockerfile and "org.opencontainers.image.source" in dockerfile
-    backend_pyproject = (REPO / "backend" / "pyproject.toml").read_text(encoding="utf-8")
-    assert (
-        "official = [" in backend_pyproject and 'artifacts = ["src/solune/_static/**"]' in backend_pyproject
-    )
+
+    backend_pyproject_text = (REPO / "backend" / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'artifacts = ["src/solune/_static/**"]' in backend_pyproject_text
+    assert "solune-plugin-sdk" not in backend_pyproject_text
+    assert "official = [" not in backend_pyproject_text
+    backend_pyproject = tomllib.loads(backend_pyproject_text)
+    entry_points = backend_pyproject["project"]["entry-points"]["solune.plugins"]
+    assert len(entry_points) == 21
+    assert entry_points["example-hello-ui"] == "solune_example_hello_ui:plugin"
+    wheel_packages = backend_pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"]
+    assert "src/solune" in wheel_packages and "src/solune_plugin_sdk" in wheel_packages
+    assert len(wheel_packages) == 23
 
 
 def _write_fake_assets(input_dir: Path, version: str) -> list[str]:
     names = [
-        *(f"solune_pkg_{index}-{version}-py3-none-any.whl" for index in range(23)),
-        *(f"solune_pkg_{index}-{version}.tar.gz" for index in range(23)),
+        f"solune-{version}-py3-none-any.whl",
+        f"solune-{version}.tar.gz",
         f"Solune_{version}_amd64.deb",
         f"Solune-{version}-1.x86_64.rpm",
         f"Solune_{version}_amd64.AppImage",
@@ -104,7 +116,7 @@ def _write_fake_assets(input_dir: Path, version: str) -> list[str]:
 def test_release_asset_assembly_validates_and_checksums(tmp_path: Path):
     input_dir = tmp_path / "dist"
     output_dir = tmp_path / "release"
-    names = _write_fake_assets(input_dir, "0.1.0")
+    names = _write_fake_assets(input_dir, VERSION)
 
     result = _run_script(
         "assemble_release_assets.py",
@@ -113,13 +125,13 @@ def test_release_asset_assembly_validates_and_checksums(tmp_path: Path):
         "--output",
         str(output_dir),
         "--version",
-        "0.1.0",
+        VERSION,
         "--require-ios",
     )
     assert result.returncode == 0, result.stderr
     checksums = (output_dir / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
     assert len(checksums) == len(names)
-    assert any(line.endswith("  Solune-0.1.0-ios.ipa") for line in checksums)
+    assert any(line.endswith(f"  Solune-{VERSION}-ios.ipa") for line in checksums)
 
     missing_ios = tmp_path / "missing-ios"
     for path in input_dir.rglob("*"):
@@ -134,7 +146,7 @@ def test_release_asset_assembly_validates_and_checksums(tmp_path: Path):
         "--output",
         str(tmp_path / "strict-out"),
         "--version",
-        "0.1.0",
+        VERSION,
         "--require-ios",
     )
     assert strict.returncode != 0 and "iOS IPA" in strict.stderr
@@ -145,6 +157,23 @@ def test_release_asset_assembly_validates_and_checksums(tmp_path: Path):
         "--output",
         str(tmp_path / "relaxed-out"),
         "--version",
-        "0.1.0",
+        VERSION,
     )
     assert relaxed.returncode == 0, relaxed.stderr
+
+
+def test_single_package_asset_assembly_rejects_extra_python_distributions(tmp_path: Path):
+    input_dir = tmp_path / "dist"
+    _write_fake_assets(input_dir, VERSION)
+    (input_dir / "extra-0.1.1-py3-none-any.whl").write_bytes(b"extra")
+    result = _run_script(
+        "assemble_release_assets.py",
+        "--input",
+        str(input_dir),
+        "--output",
+        str(tmp_path / "out"),
+        "--version",
+        VERSION,
+    )
+    assert result.returncode != 0
+    assert "expected 1 Python wheel" in result.stderr

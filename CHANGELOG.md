@@ -2,6 +2,20 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.1] - 2026-12-24
+
+打包与发布修正版本：将内核、插件 SDK 与 21 个官方插件合并为单个 `solune` 发行包，解决 v0.1.0 拆分 23 个 PyPI 包触发的新项目限流问题。
+
+### 变更
+
+- **单包发布**：`solune` wheel/sdist 内置编译后的用户侧 / 管理侧前端、`solune_plugin_sdk` 与全部 21 个官方插件及其入口点；`pip install solune` 即可获得完整功能，不再需要 `solune[official]` 或单独安装 `solune-plugin-*` 包。
+- **打包流程**：`scripts/prepare_python_dist.py` 在构建时把工作区 `packages/sdk-python` 与 `plugins/*/src` 暂存到 `backend/src`，`backend/src/solune_*` 已加入 `.gitignore`；构建结束后自动清理。`verify_python_dist.py` / `smoke_python_dist.py` / `assemble_release_assets.py` 改为校验单个 `solune` 发行包（1 个 wheel + 1 个 sdist）以及 21 个插件入口、模块、清单与前端资源。
+- **开发工作区**：`plugins/*` 与 `packages/sdk-python` 继续保留用于开发、测试与自定义源码构建；`PluginRuntime` 对开发环境重复暴露的官方插件入口点自动去重。
+- **版本**：所有版本标记更新为 `0.1.1`；Android `versionCode` 2、iOS `CURRENT_PROJECT_VERSION` 2；移除仅供 v0.1.0 拆分包使用的 `pypi-resume.yml` 工作流。
+- **发布产物**：PyPI 仅发布 `solune` 0.1.1（已有项目的新版本，不受新项目限额影响）；GitHub Release 仍包含完整桌面 / 移动 / Python 附件与 `SHA256SUMS.txt`。
+
+[0.1.1]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.1
+
 ## [0.1.0] - 2026-12-23
 
 Solune（拾光）首个正式版本：面向中文用户、一切皆插件的自托管媒体中心。

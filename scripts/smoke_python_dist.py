@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Install built Solune wheels in a clean virtualenv and smoke-test the running server.
+"""Install the built ``solune`` wheel in a clean virtualenv and smoke-test the running server.
 
 This catches packaging mistakes that archive-level checks cannot: missing package data,
-broken dependency metadata, missing entry points and frontend assets not served by the
-installed wheel.
+broken dependency metadata, missing bundled plugins/entry points and frontend assets not
+served by the installed wheel.
 """
 
 from __future__ import annotations
@@ -74,15 +74,9 @@ def _wait_health(base: str, process: subprocess.Popen[str], log_path: Path, time
 
 
 def smoke(dist: Path, version: str) -> None:
-    wheels = {
-        "solune": dist / f"solune-{version}-py3-none-any.whl",
-        "sdk": dist / f"solune_plugin_sdk-{version}-py3-none-any.whl",
-        "example": dist / f"solune_plugin_example_hello_ui-{version}-py3-none-any.whl",
-        "kinds": dist / f"solune_plugin_kinds_core-{version}-py3-none-any.whl",
-    }
-    for name, path in wheels.items():
-        if not path.is_file():
-            raise SystemExit(f"missing {name} wheel: {path}")
+    wheel = dist / f"solune-{version}-py3-none-any.whl"
+    if not wheel.is_file():
+        raise SystemExit(f"missing solune wheel: {wheel}")
 
     with tempfile.TemporaryDirectory(prefix="solune-wheel-smoke-") as tmp:
         tmp_path = Path(tmp)
@@ -99,13 +93,27 @@ def smoke(dist: Path, version: str) -> None:
                 str(venv / "bin" / "python"),
                 "--find-links",
                 str(dist),
-                str(wheels["solune"]),
-                str(wheels["sdk"]),
-                str(wheels["example"]),
-                str(wheels["kinds"]),
+                str(wheel),
             ],
             check=True,
         )
+        entry_check = subprocess.run(
+            [
+                str(venv / "bin" / "python"),
+                "-c",
+                (
+                    "from importlib.metadata import distribution; "
+                    "eps=[e for e in distribution('solune').entry_points if e.group=='solune.plugins']; "
+                    "assert len(eps)==21, [e.name for e in eps]"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if entry_check.returncode != 0:
+            raise SystemExit(
+                "solune wheel must expose 21 bundled plugin entry points:\n" + entry_check.stderr
+            )
 
         port = _free_port()
         base = f"http://127.0.0.1:{port}"
@@ -163,9 +171,16 @@ def smoke(dist: Path, version: str) -> None:
                     if plugins_status == 200
                     else set()
                 )
-                if "example.hello-ui" not in plugin_ids or "kinds.core" not in plugin_ids:
+                if len(plugin_ids) != 21 or not {
+                    "example.hello-ui",
+                    "kinds.core",
+                    "metadata.tmdb",
+                    "subtitle.opensubtitles",
+                    "theme.aurora",
+                }.issubset(plugin_ids):
                     raise SystemExit(
-                        f"installed plugin entry points not discovered: HTTP {plugins_status} {plugin_ids}"
+                        f"installed plugin entry points not discovered (expected 21): "
+                        f"HTTP {plugins_status} count={len(plugin_ids)} ids={sorted(i for i in plugin_ids if i)}"
                     )
 
                 version_out = subprocess.run(

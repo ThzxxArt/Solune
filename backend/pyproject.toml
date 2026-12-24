@@ -1,7 +1,7 @@
 [project]
 name = "solune"
-version = "0.1.0"
-description = "Solune (拾光) — self-hosted media center kernel & server. Everything is a plugin."
+version = "0.1.1"
+description = "Solune (拾光) — self-hosted media center kernel, plugin SDK and official plugins bundled in one package."
 readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
@@ -19,7 +19,6 @@ classifiers = [
 ]
 
 dependencies = [
-    "solune-plugin-sdk>=0.1.0,<0.2.0",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "granian>=2.0",
@@ -46,29 +45,29 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.30", "psycopg[binary]>=3.2"]
-official = [
-    "solune-plugin-ai-openai>=0.1.0,<0.2.0",
-    "solune-plugin-danmaku-dandanplay>=0.1.0,<0.2.0",
-    "solune-plugin-example-hello-ui>=0.1.0,<0.2.0",
-    "solune-plugin-kinds-core>=0.1.0,<0.2.0",
-    "solune-plugin-kinds-extra>=0.1.0,<0.2.0",
-    "solune-plugin-kinds-media>=0.1.0,<0.2.0",
-    "solune-plugin-metadata-bangumi>=0.1.0,<0.2.0",
-    "solune-plugin-metadata-douban>=0.1.0,<0.2.0",
-    "solune-plugin-metadata-nfo>=0.1.0,<0.2.0",
-    "solune-plugin-metadata-tmdb>=0.1.0,<0.2.0",
-    "solune-plugin-notify-bark>=0.1.0,<0.2.0",
-    "solune-plugin-notify-webhook>=0.1.0,<0.2.0",
-    "solune-plugin-notify-wecom>=0.1.0,<0.2.0",
-    "solune-plugin-parser-zh>=0.1.0,<0.2.0",
-    "solune-plugin-recommend-similar>=0.1.0,<0.2.0",
-    "solune-plugin-storage-cloud>=0.1.0,<0.2.0",
-    "solune-plugin-storage-smb>=0.1.0,<0.2.0",
-    "solune-plugin-storage-webdav>=0.1.0,<0.2.0",
-    "solune-plugin-subtitles-assrt>=0.1.0,<0.2.0",
-    "solune-plugin-subtitles-opensubtitles>=0.1.0,<0.2.0",
-    "solune-plugin-theme-aurora>=0.1.0,<0.2.0",
-]
+
+[project.entry-points."solune.plugins"]
+ai-openai = "solune_ai_openai:plugin"
+danmaku-dandanplay = "solune_danmaku_dandanplay:plugin"
+example-hello-ui = "solune_example_hello_ui:plugin"
+kinds-core = "solune_kinds_core:plugin"
+kinds-extra = "solune_kinds_extra:plugin"
+kinds-media = "solune_kinds_media:plugin"
+metadata-bangumi = "solune_metadata_bangumi:plugin"
+metadata-douban = "solune_metadata_douban:plugin"
+metadata-nfo = "solune_metadata_nfo:plugin"
+metadata-tmdb = "solune_metadata_tmdb:plugin"
+notify-bark = "solune_notify_bark:plugin"
+notify-webhook = "solune_notify_webhook:plugin"
+notify-wecom = "solune_notify_wecom:plugin"
+parser-zh = "solune_parser_zh:plugin"
+recommend-similar = "solune_recommend_similar:plugin"
+storage-cloud = "solune_storage_cloud:plugin"
+storage-smb = "solune_storage_smb:plugin"
+storage-webdav = "solune_storage_webdav:plugin"
+subtitles-assrt = "solune_subtitles_assrt:plugin"
+subtitles-opensubtitles = "solune_subtitles_opensubtitles:plugin"
+theme-aurora = "solune_theme_aurora:plugin"
 
 [project.urls]
 Homepage = "https://github.com/ThzxxArt/Solune"
@@ -90,7 +89,33 @@ build-backend = "hatchling.build"
 artifacts = ["src/solune/_static/**"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/solune"]
+# scripts/prepare_python_dist.py stages the plugin SDK and all official plugins into backend/src
+# before building, so the single `solune` wheel ships the complete default installation.
+packages = [
+    "src/solune",
+    "src/solune_plugin_sdk",
+    "src/solune_ai_openai",
+    "src/solune_danmaku_dandanplay",
+    "src/solune_example_hello_ui",
+    "src/solune_kinds_core",
+    "src/solune_kinds_extra",
+    "src/solune_kinds_media",
+    "src/solune_metadata_bangumi",
+    "src/solune_metadata_douban",
+    "src/solune_metadata_nfo",
+    "src/solune_metadata_tmdb",
+    "src/solune_notify_bark",
+    "src/solune_notify_webhook",
+    "src/solune_notify_wecom",
+    "src/solune_parser_zh",
+    "src/solune_recommend_similar",
+    "src/solune_storage_cloud",
+    "src/solune_storage_smb",
+    "src/solune_storage_webdav",
+    "src/solune_subtitles_assrt",
+    "src/solune_subtitles_opensubtitles",
+    "src/solune_theme_aurora",
+]
 
 [tool.hatch.build.targets.sdist]
 include = ["src", "alembic.ini", "README.md"]

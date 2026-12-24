@@ -45,6 +45,7 @@ mobile/capacitor/ios/App/App.xcodeproj/xcuserdata/
 
 # Staged release assets
 backend/src/solune/_static/
+backend/src/solune_*/
 
 # Runtime data
 .solune-data/

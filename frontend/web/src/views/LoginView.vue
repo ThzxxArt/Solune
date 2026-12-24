@@ -18,7 +18,7 @@ const router = useRouter()
 
 const checking = ref(true)
 const setupRequired = ref(false)
-const version = ref('0.1.0')
+const version = ref('0.1.1')
 const siteName = ref('拾光')
 const submitting = ref(false)
 const error = ref('')
@@ -53,7 +53,7 @@ onMounted(async () => {
   try {
     const status = await api('/auth/status', { auth: false })
     setupRequired.value = !!status.setupRequired
-    version.value = status.version || '0.1.0'
+    version.value = status.version || '0.1.1'
     siteName.value = status.siteName || '拾光'
   } catch (e) {
     error.value = errorMessage(e)

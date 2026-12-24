@@ -102,7 +102,7 @@ async function submit() {
         </n-form>
         <p class="login-foot">
           <a :href="withBase('/')">{{ t('← 返回用户侧') }}</a>
-          <span>v0.1.0 · MIT</span>
+          <span>v0.1.1 · MIT</span>
         </p>
       </template>
     </div>

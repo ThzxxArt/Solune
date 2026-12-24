@@ -39,7 +39,7 @@ describe('loadUiPlugins', () => {
     expect(mockedApi).toHaveBeenCalledWith('/plugins/ui')
     expect(pluginUi.loaded).toBe(true)
     expect(pluginUi.manifest.themes).toHaveLength(1)
-    expect((window as any).Solune.version).toBe('0.1.0')
+    expect((window as any).Solune.version).toBe('0.1.1')
     expect((window as any).Solune.vue).toBeTruthy()
     expect(pluginUi.manifest.themes).toHaveLength(1)
     const links = document.head.querySelectorAll('link[data-solune-plugin="demo"]')

@@ -435,7 +435,7 @@ class MetadataService:
                     timeout=httpx.Timeout(20.0, connect=8.0),
                     follow_redirects=True,
                     headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.0; +https://github.com/ThzxxArt/Solune)"
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.1; +https://github.com/ThzxxArt/Solune)"
                     },
                 ) as client,
                 client.stream("GET", url) as response,

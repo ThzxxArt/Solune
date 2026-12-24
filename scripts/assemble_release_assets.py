@@ -60,10 +60,10 @@ def assemble(input_dir: Path, output_dir: Path, version: str, *, require_ios: bo
         for item in matches:
             if version not in item.name:
                 errors.append(f"{item.name} does not contain release version {version}")
-        if label == "Python wheels" and len(matches) != 23:
-            errors.append(f"expected 23 Python wheels, found {len(matches)}")
-        if label == "Python sdists" and len(matches) != 23:
-            errors.append(f"expected 23 Python sdists, found {len(matches)}")
+        if label == "Python wheels" and len(matches) != 1:
+            errors.append(f"expected 1 Python wheel (solune), found {len(matches)}")
+        if label == "Python sdists" and len(matches) != 1:
+            errors.append(f"expected 1 Python sdist (solune), found {len(matches)}")
 
     ios_matches = sorted(output_dir.glob("*-ios.ipa"))
     if not ios_matches:

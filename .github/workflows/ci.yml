@@ -131,7 +131,7 @@ jobs:
         run: |
           version="$(python3 scripts/verify_release.py --print-version)"
           python3 scripts/prepare_python_dist.py
-          uv build --all-packages --out-dir dist/python
+          uv build --package solune --out-dir dist/python
           python3 scripts/verify_python_dist.py --dist dist/python --version "$version"
           uvx twine check dist/python/*
           python3 scripts/smoke_python_dist.py --dist dist/python --version "$version"
@@ -344,4 +344,4 @@ jobs:
           test "$(docker inspect -f '{{.Config.User}}' solune-ci)" = "solune"
           curl -fsS http://127.0.0.1:18000/ | grep -q '拾光 · Solune'
           curl -fsS http://127.0.0.1:18000/admin/ | grep -q 'Solune 管理后台'
-          curl -fsS http://127.0.0.1:18000/healthz | grep -q '"version":"0.1.0"'
+          curl -fsS http://127.0.0.1:18000/healthz | grep -q '"version":"0.1.1"'

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Stage built Web/Admin frontends inside the Python package for PyPI wheels.
+"""Stage runtime assets and bundled official plugins inside the ``solune`` package.
 
-The repository build serves ``frontend/*/dist`` directly. Published wheels need to be
-self-contained, so this script copies both production builds into
-``backend/src/solune/_static/{web,admin}`` before ``uv build`` and can clean them later.
+Solune ships as a single Python distribution: the kernel wheel contains both built frontends,
+the plugin SDK and all official plugins so ``pip install solune`` is immediately functional and
+only one PyPI project needs to be maintained. The workspace packages under ``plugins/`` and
+``packages/sdk-python`` remain the source of truth for development and are copied into
+``backend/src`` only while building the release artifacts.
 """
 
 from __future__ import annotations
@@ -14,11 +16,36 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 STATIC = REPO / "backend" / "src" / "solune" / "_static"
+BACKEND_SRC = REPO / "backend" / "src"
+SDK_SOURCE = REPO / "packages" / "sdk-python" / "src" / "solune_plugin_sdk"
+PLUGINS_ROOT = REPO / "plugins"
+
+
+def bundled_sources() -> list[tuple[Path, str]]:
+    """Return ``(source_dir, destination_name)`` for the SDK and every official plugin."""
+
+    sources: list[tuple[Path, str]] = []
+    if not SDK_SOURCE.is_dir():
+        raise SystemExit(f"missing plugin SDK source: {SDK_SOURCE}")
+    sources.append((SDK_SOURCE, SDK_SOURCE.name))
+    for source in sorted(PLUGINS_ROOT.glob("*/src/*")):
+        if not source.is_dir():
+            continue
+        if not (source / "__init__.py").is_file() or not (source / "solune-plugin.toml").is_file():
+            raise SystemExit(f"invalid official plugin source directory: {source}")
+        sources.append((source, source.name))
+    if len(sources) != 22:
+        raise SystemExit(f"expected plugin SDK + 21 official plugins, found {len(sources) - 1} plugins")
+    return sources
 
 
 def clean() -> None:
     if STATIC.exists():
         shutil.rmtree(STATIC)
+    for _source, name in bundled_sources():
+        target = BACKEND_SRC / name
+        if target.exists():
+            shutil.rmtree(target)
 
 
 def stage() -> None:
@@ -35,14 +62,24 @@ def stage() -> None:
         files = sum(1 for path in target.rglob("*") if path.is_file())
         print(f"staged {name}: {files} files -> {target.relative_to(REPO)}")
 
+    sources = bundled_sources()
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+    plugin_count = 0
+    for source, name in sources:
+        target = BACKEND_SRC / name
+        shutil.copytree(source, target, ignore=ignore)
+        if name != SDK_SOURCE.name:
+            plugin_count += 1
+    print(f"staged plugin sdk + {plugin_count} official plugins -> {BACKEND_SRC.relative_to(REPO)}")
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--clean", action="store_true", help="remove staged frontend assets")
+    parser.add_argument("--clean", action="store_true", help="remove staged release assets and plugins")
     args = parser.parse_args(argv)
     if args.clean:
         clean()
-        print("removed staged frontend assets")
+        print("removed staged release assets and bundled plugins")
     else:
         stage()
     return 0

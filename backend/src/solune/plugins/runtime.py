@@ -319,7 +319,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.0 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.1 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:
@@ -485,7 +485,14 @@ class PluginRuntime:
     def discover(self) -> dict[str, DiscoveredPlugin]:
         found: dict[str, DiscoveredPlugin] = {}
 
+        seen_entry_points: set[tuple[str, str]] = set()
         for ep in importlib_metadata.entry_points(group=ENTRYPOINT_GROUP):
+            # Development installs may expose the same official plugin entry point from both the
+            # workspace plugin package and the bundled solune distribution; load each target once.
+            key = (ep.name, ep.value)
+            if key in seen_entry_points:
+                continue
+            seen_entry_points.add(key)
             fallback_id = ep.name.replace("-", ".")
             try:
                 obj = ep.load()

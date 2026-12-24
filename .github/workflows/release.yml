@@ -81,7 +81,7 @@ jobs:
         run: |
           version="${{ needs.meta.outputs.version }}"
           python3 scripts/prepare_python_dist.py
-          uv build --all-packages --out-dir dist/python
+          uv build --package solune --out-dir dist/python
           python3 scripts/verify_python_dist.py --dist dist/python --version "$version"
           uvx twine check dist/python/*
           python3 scripts/smoke_python_dist.py --dist dist/python --version "$version"
