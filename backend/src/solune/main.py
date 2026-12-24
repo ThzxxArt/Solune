@@ -261,6 +261,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await ctx.transcode.stop()
             await ctx.runtime.stop_all()
             await ctx.events.stop()
+            ctx.storages.close_all()
             await ctx.engine.dispose()
 
     app = FastAPI(

@@ -6,7 +6,7 @@ Solune 是一款面向中文用户、**一切皆插件**的现代化自托管媒
 
 ```bash
 # Python 3.13+；转码/探测需要系统安装 ffmpeg / ffprobe
-pip install "solune[official]"     # 同时安装 21 个官方插件；只装内核用 pip install solune
+pip install solune                # 内置 21 个官方插件、插件 SDK 与双前端
 solune serve --host 0.0.0.0 --port 8000 --data-dir ~/.solune
 ```
 

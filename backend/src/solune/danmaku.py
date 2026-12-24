@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -16,6 +17,7 @@ logger = structlog.get_logger("solune.danmaku")
 
 MAX_COMMENTS = 8000
 CACHE_TTL = 600.0
+MAX_CACHE_ENTRIES = 128
 
 
 def normalize_comment(raw: Any) -> dict[str, Any] | None:
@@ -58,7 +60,9 @@ class DanmakuService:
 
     def __init__(self, ctx: AppContext) -> None:
         self.ctx = ctx
-        self._cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+        self._cache: OrderedDict[tuple[str, tuple[str, ...]], tuple[float, list[dict[str, Any]]]] = (
+            OrderedDict()
+        )
 
     async def context_for(self, db: Any, item: MediaItem) -> dict[str, Any]:
         context: dict[str, Any] = {
@@ -92,8 +96,12 @@ class DanmakuService:
 
     async def fetch(self, db: Any, item: MediaItem, *, refresh: bool = False) -> dict[str, Any]:
         now = time.monotonic()
-        cached = self._cache.get(item.id)
-        if not refresh and cached is not None and now - cached[0] < CACHE_TTL:
+        providers = self.providers()
+        signature = tuple(name for name, _impl in providers)
+        cache_key = (item.id, signature)
+        cached = self._cache.get(cache_key)
+        if cached is not None and not refresh and now - cached[0] < CACHE_TTL:
+            self._cache.move_to_end(cache_key)
             return {
                 "itemId": item.id,
                 "comments": cached[1],
@@ -101,8 +109,9 @@ class DanmakuService:
                 "providers": ["cache"],
                 "cached": True,
             }
+        if cached is not None and (refresh or now - cached[0] >= CACHE_TTL):
+            self._cache.pop(cache_key, None)
         context = await self.context_for(db, item)
-        providers = self.providers()
         merged: list[dict[str, Any]] = []
         used: list[str] = []
         seen: set[tuple[float, str]] = set()
@@ -126,7 +135,10 @@ class DanmakuService:
                 merged.append(comment)
         merged.sort(key=lambda c: c["time"])
         comments = merged[:MAX_COMMENTS]
-        self._cache[item.id] = (now, comments)
+        self._cache[cache_key] = (now, comments)
+        self._cache.move_to_end(cache_key)
+        while len(self._cache) > MAX_CACHE_ENTRIES:
+            self._cache.popitem(last=False)
         return {
             "itemId": item.id,
             "comments": comments,

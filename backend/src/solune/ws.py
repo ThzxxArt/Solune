@@ -27,45 +27,55 @@ FORWARD_EVENTS = {
 
 
 class WsHub:
+    ADMIN_EVENTS = {"job.updated"}
+
     def __init__(self) -> None:
         self._connections: set[WebSocket] = set()
         self._owners: dict[WebSocket, str] = {}
-        self._tickets: dict[str, tuple[str, float]] = {}
+        self._admins: set[WebSocket] = set()
+        self._tickets: dict[str, tuple[str, bool, float]] = {}
 
     # -- tickets ------------------------------------------------------------------
 
     def _purge(self) -> None:
         now = time.monotonic()
-        for key in [k for k, (_, exp) in self._tickets.items() if exp < now]:
+        for key in [k for k, (_, _, exp) in self._tickets.items() if exp < now]:
             self._tickets.pop(key, None)
 
-    def issue_ticket(self, user_id: str) -> str:
+    def issue_ticket(self, user_id: str, *, is_admin: bool = False) -> str:
         self._purge()
         ticket = secrets.token_urlsafe(24)
-        self._tickets[ticket] = (user_id, time.monotonic() + 60.0)
+        self._tickets[ticket] = (user_id, bool(is_admin), time.monotonic() + 60.0)
         return ticket
 
-    def consume_ticket(self, ticket: str) -> str | None:
+    def consume_ticket_info(self, ticket: str) -> tuple[str, bool] | None:
         self._purge()
         item = self._tickets.pop(ticket, None)
         if item is None:
             return None
-        user_id, expires = item
+        user_id, is_admin, expires = item
         if expires < time.monotonic():
             return None
-        return user_id
+        return user_id, is_admin
+
+    def consume_ticket(self, ticket: str) -> str | None:
+        info = self.consume_ticket_info(ticket)
+        return info[0] if info is not None else None
 
     # -- connections ----------------------------------------------------------------
 
-    async def connect(self, ws: WebSocket, user_id: str | None = None) -> None:
+    async def connect(self, ws: WebSocket, user_id: str | None = None, *, is_admin: bool = False) -> None:
         await ws.accept()
         self._connections.add(ws)
         if user_id:
             self._owners[ws] = user_id
+            if is_admin:
+                self._admins.add(ws)
 
     def disconnect(self, ws: WebSocket) -> None:
         self._connections.discard(ws)
         self._owners.pop(ws, None)
+        self._admins.discard(ws)
 
     def bind_events(self, events: Any) -> None:
         events.subscribe_all(self._on_event)
@@ -73,6 +83,7 @@ class WsHub:
     async def _on_event(self, event_type: str, payload: dict[str, Any]) -> None:
         if event_type not in FORWARD_EVENTS or not self._connections:
             return
+        admin_only = event_type in self.ADMIN_EVENTS
         message = json.dumps(
             {"type": "event", "event": event_type, "payload": payload},
             ensure_ascii=False,
@@ -81,6 +92,8 @@ class WsHub:
         dead: list[WebSocket] = []
         for ws in list(self._connections):
             owner = self._owners.get(ws)
+            if admin_only and owner is not None and ws not in self._admins:
+                continue
             target_user = payload.get("userId")
             if owner is not None and target_user is not None and str(target_user) != owner:
                 continue
@@ -91,5 +104,6 @@ class WsHub:
         for ws in dead:
             self._connections.discard(ws)
             self._owners.pop(ws, None)
+            self._admins.discard(ws)
             with contextlib.suppress(Exception):
                 await ws.close()

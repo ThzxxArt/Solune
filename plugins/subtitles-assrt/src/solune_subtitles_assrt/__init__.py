@@ -60,7 +60,7 @@ class AssrtProvider:
         return {
             "Authorization": f"Bearer {self.ctx.config.get('token') or ''}",
             "Accept": "application/json",
-            "User-Agent": "Solune/0.1.1",
+            "User-Agent": "Solune/0.1.2",
         }
 
     async def search(self, context: dict[str, Any]) -> list[dict[str, Any]]:
@@ -110,7 +110,7 @@ class AssrtProvider:
         if not url:
             raise RuntimeError("Assrt 字幕地址为空")
         file_response = await self.ctx.http.get(
-            urljoin(self.base_url + "/", url), headers={"User-Agent": "Solune/0.1.1"}
+            urljoin(self.base_url + "/", url), headers={"User-Agent": "Solune/0.1.2"}
         )
         if file_response.status_code >= 400:
             raise RuntimeError("Assrt 字幕文件下载失败")

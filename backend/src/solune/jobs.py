@@ -246,6 +246,7 @@ class JobQueue:
             if job is None or job.status not in {"failed", "cancelled"}:
                 return None
             job.status = "pending"
+            self._cancelled.discard(job.id)
             job.attempts = 0
             job.progress = 0.0
             job.error = None
@@ -344,6 +345,7 @@ class JobQueue:
                 error=None,
                 result=result or {},
             )
+            self._cancelled.discard(job.id)
         except JobCancelled:
             self._cancelled.discard(job.id)
             await self.update_job(job.id, status="cancelled", message="已取消", finished_at=utcnow())
@@ -363,6 +365,7 @@ class JobQueue:
                     error=error_text,
                 )
             else:
+                self._cancelled.discard(job.id)
                 await self.update_job(
                     job.id,
                     status="failed",

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import inspect
+import json
 import os
 import tempfile
 from collections.abc import Iterator
@@ -121,6 +124,8 @@ class StorageManager:
         self.settings = settings
         self.registry: object | None = None
         self._backends: dict[str, object] = {"local": LocalStorageBackend()}
+        self._cache: dict[tuple[str, str, str], object] = {}
+        self._max_cached = 64
 
     def bind(self, registry: object) -> None:
         self.registry = registry
@@ -129,6 +134,41 @@ class StorageManager:
     def cache_root(self) -> Path:
         base = getattr(self.settings, "cache_dir", None) or (Path(tempfile.gettempdir()) / "solune-cache")
         return Path(base) / "storage"
+
+    @staticmethod
+    def _config_digest(config: dict | None) -> str:
+        payload = json.dumps(config or {}, sort_keys=True, ensure_ascii=False, default=str)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _close_backend(backend: object) -> None:
+        close = getattr(backend, "close", None)
+        if not callable(close):
+            return
+        try:
+            result = close()
+            if inspect.isawaitable(result):
+                try:
+                    asyncio.get_running_loop().create_task(result)
+                except RuntimeError:
+                    asyncio.run(result)
+        except Exception:
+            pass
+
+    def _drop_key(self, key: tuple[str, str, str]) -> None:
+        backend = self._cache.pop(key, None)
+        if backend is not None:
+            self._close_backend(backend)
+
+    def invalidate(self, storage_id: str) -> None:
+        """Close and forget cached backends for one storage instance (config change / delete)."""
+
+        for key in [k for k in self._cache if k[0] == storage_id]:
+            self._drop_key(key)
+
+    def close_all(self) -> None:
+        for key in list(self._cache):
+            self._drop_key(key)
 
     def backend_for(
         self, plugin_id: str, config: dict | None = None, *, storage_id: str = "local"
@@ -143,13 +183,29 @@ class StorageManager:
             record = None
         if record is None:
             return None
+        key = (str(storage_id or "default"), str(plugin_id), self._config_digest(config))
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._cache.pop(key)
+            self._cache[key] = cached
+            return cached
+        for stale in [k for k in self._cache if k[0] == key[0] and k[1] == key[1]]:
+            self._drop_key(stale)
         impl = record.impl
         cache_root = self.cache_root / (storage_id or "default")
         if hasattr(impl, "for_config"):
-            return impl.for_config(config or {}, cache_root=cache_root, storage_id=storage_id)
-        if callable(impl):
-            return impl(config or {}, cache_root=cache_root, storage_id=storage_id)
-        return impl
+            backend = impl.for_config(config or {}, cache_root=cache_root, storage_id=storage_id)
+        elif callable(impl):
+            backend = impl(config or {}, cache_root=cache_root, storage_id=storage_id)
+        else:
+            backend = impl
+        if backend is None:
+            return None
+        while len(self._cache) >= self._max_cached:
+            oldest = next(iter(self._cache))
+            self._drop_key(oldest)
+        self._cache[key] = backend
+        return backend
 
     def get(self, plugin_id: str = "local") -> LocalStorageBackend:
         """Backwards-compatible lookup: unknown ids fall back to local disk."""
@@ -172,9 +228,12 @@ class StorageManager:
         root_path = str(getattr(file, "root_path", ""))
         rel_path = str(getattr(file, "rel_path", ""))
         storage_id = str(getattr(file, "storage_id", "local") or "local")
+        if storage_id in ("", "local"):
+            try:
+                return safe_join(Path(root_path).expanduser(), rel_path)
+            except ValueError:
+                return self._unavailable_path(rel_path)
         fallback = Path(root_path).expanduser() / rel_path
-        if storage_id == "local":
-            return fallback
         try:
             from .models import Storage
 

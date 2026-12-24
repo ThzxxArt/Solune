@@ -105,6 +105,7 @@ class AppContext:
         return ctx
 
     async def dispose(self) -> None:
+        self.storages.close_all()
         await self.engine.dispose()
 
 

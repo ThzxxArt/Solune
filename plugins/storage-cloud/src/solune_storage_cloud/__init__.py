@@ -71,8 +71,9 @@ class CloudAdapter:
 
     def remote_exists(self, root_path: str) -> bool:
         try:
-            if not _segments(root_path):
-                self.list_tree("/")
+            resolver = getattr(self, "_resolve_folder", None)
+            if callable(resolver):
+                resolver(_segments(root_path))
                 return True
             return self.list_tree(root_path) is not None
         except Exception:
@@ -95,6 +96,7 @@ class AliyunAdapter(CloudAdapter):
         )
         self.drive_id = str(self.config.get("drive_id") or "")
         self._access_token = str(self.config.get("access_token") or "")
+        self._refresh_token = str(self.config.get("refresh_token") or "")
         self._token_time = time.monotonic() if self._access_token else 0.0
 
     def _headers(self) -> dict[str, str]:
@@ -104,10 +106,10 @@ class AliyunAdapter(CloudAdapter):
             "x-canary": "client=web,app=adrive,version=v4.7.0",
         }
 
-    def _ensure_token(self) -> None:
-        if self._access_token and time.monotonic() - self._token_time < 1800:
+    def _ensure_token(self, *, force: bool = False) -> None:
+        if not force and self._access_token and time.monotonic() - self._token_time < 1800:
             return
-        refresh = str(self.config.get("refresh_token") or "").strip()
+        refresh = self._refresh_token.strip()
         if not refresh:
             raise RuntimeError("阿里云盘存储缺少 refresh_token")
         response = self.client.post(
@@ -125,11 +127,22 @@ class AliyunAdapter(CloudAdapter):
         if not token:
             raise RuntimeError("阿里云盘未返回 access_token")
         self._access_token = str(token)
+        rotated = data.get("refresh_token")
+        if rotated:
+            self._refresh_token = str(rotated)
         self._token_time = time.monotonic()
 
-    def _children(self, parent_id: str) -> list[dict[str, Any]]:
+    def _post_api(self, url: str, body: dict[str, Any]) -> Any:
         self._ensure_token()
+        response = self.client.post(url, json=body, headers=self._headers())
+        if response.status_code in (401, 403) and self._refresh_token.strip():
+            self._ensure_token(force=True)
+            response = self.client.post(url, json=body, headers=self._headers())
+        return response
+
+    def _children(self, parent_id: str) -> list[dict[str, Any]]:
         if not self.drive_id:
+            self._ensure_token()
             raise RuntimeError("阿里云盘存储缺少 drive_id")
         items: list[dict[str, Any]] = []
         marker = ""
@@ -143,9 +156,7 @@ class AliyunAdapter(CloudAdapter):
             }
             if marker:
                 body["marker"] = marker
-            response = self.client.post(
-                f"{self.base_url}/adrive/v3/file/list", json=body, headers=self._headers()
-            )
+            response = self._post_api(f"{self.base_url}/adrive/v3/file/list", body)
             if response.status_code >= 400:
                 raise RuntimeError(f"阿里云盘列目录失败（HTTP {response.status_code}）")
             data = response.json()
@@ -201,12 +212,10 @@ class AliyunAdapter(CloudAdapter):
         return out
 
     def download(self, remote_id: str, local_path: Path) -> None:
-        self._ensure_token()
         file_id, _, filename = remote_id.partition("|")
-        response = self.client.post(
+        response = self._post_api(
             f"{self.base_url}/v2/file/get_download_url",
-            json={"drive_id": self.drive_id, "file_id": file_id, "expire_sec": 900},
-            headers=self._headers(),
+            {"drive_id": self.drive_id, "file_id": file_id, "expire_sec": 900},
         )
         if response.status_code >= 400:
             raise RuntimeError(f"阿里云盘获取下载地址失败（HTTP {response.status_code}）")
@@ -231,29 +240,40 @@ class Cloud115Adapter(CloudAdapter):
             raise RuntimeError("115 存储缺少 cookie")
 
     def _headers(self) -> dict[str, str]:
-        return {"Cookie": self.cookie, "User-Agent": "Solune/0.1.1"}
+        return {"Cookie": self.cookie, "User-Agent": "Solune/0.1.2"}
 
     def _list_folder(self, cid: str) -> list[dict[str, Any]]:
-        response = self.client.get(
-            f"{self.base_url}/files",
-            params={
-                "aid": 1,
-                "cid": cid,
-                "show_dir": 1,
-                "limit": 1000,
-                "offset": 0,
-                "o": "user_ptime",
-                "asc": 0,
-            },
-            headers=self._headers(),
-        )
-        if response.status_code >= 400:
-            raise RuntimeError(f"115 列目录失败（HTTP {response.status_code}）")
-        data = response.json()
-        if isinstance(data, dict) and data.get("state") is False:
-            raise RuntimeError(f"115 接口返回错误：{data.get('error') or data.get('message') or 'unknown'}")
-        rows = data.get("data") if isinstance(data, dict) else data
-        return [item for item in (rows or []) if isinstance(item, dict)]
+        rows: list[dict[str, Any]] = []
+        offset = 0
+        page_size = 1000
+        for _page in range(50):
+            response = self.client.get(
+                f"{self.base_url}/files",
+                params={
+                    "aid": 1,
+                    "cid": cid,
+                    "show_dir": 1,
+                    "limit": page_size,
+                    "offset": offset,
+                    "o": "user_ptime",
+                    "asc": 0,
+                },
+                headers=self._headers(),
+            )
+            if response.status_code >= 400:
+                raise RuntimeError(f"115 列目录失败（HTTP {response.status_code}）")
+            data = response.json()
+            if isinstance(data, dict) and data.get("state") is False:
+                raise RuntimeError(
+                    f"115 接口返回错误：{data.get('error') or data.get('message') or 'unknown'}"
+                )
+            page = data.get("data") if isinstance(data, dict) else data
+            batch = [item for item in (page or []) if isinstance(item, dict)]
+            rows.extend(batch)
+            if len(batch) < page_size:
+                break
+            offset += len(batch)
+        return rows
 
     @staticmethod
     def _is_folder(item: dict[str, Any]) -> bool:
@@ -327,31 +347,38 @@ class QuarkAdapter(CloudAdapter):
             raise RuntimeError("夸克网盘存储缺少 cookie")
 
     def _headers(self) -> dict[str, str]:
-        return {"Cookie": self.cookie, "User-Agent": "Solune/0.1.1"}
+        return {"Cookie": self.cookie, "User-Agent": "Solune/0.1.2"}
 
     def _list_folder(self, fid: str) -> list[dict[str, Any]]:
-        response = self.client.get(
-            f"{self.base_url}/1/clouddrive/file/sort",
-            params={
-                "pr": "ucpro",
-                "fr": "pc",
-                "pdir_fid": fid or "0",
-                "_page": 1,
-                "_size": 100,
-                "_fetch_total": 1,
-                "_fetch_sub_dirs": 0,
-                "_sort": "file_type:asc,updated_at:desc",
-            },
-            headers=self._headers(),
-        )
-        if response.status_code >= 400:
-            raise RuntimeError(f"夸克网盘列目录失败（HTTP {response.status_code}）")
-        data = response.json()
-        if isinstance(data, dict) and data.get("code") not in (None, 0):
-            raise RuntimeError(f"夸克网盘接口返回错误：{data.get('message') or data.get('code')}")
-        payload = data.get("data") if isinstance(data, dict) else {}
-        rows = payload.get("list") if isinstance(payload, dict) else []
-        return [item for item in (rows or []) if isinstance(item, dict)]
+        rows: list[dict[str, Any]] = []
+        page_size = 100
+        for page in range(1, 51):
+            response = self.client.get(
+                f"{self.base_url}/1/clouddrive/file/sort",
+                params={
+                    "pr": "ucpro",
+                    "fr": "pc",
+                    "pdir_fid": fid or "0",
+                    "_page": page,
+                    "_size": page_size,
+                    "_fetch_total": 1,
+                    "_fetch_sub_dirs": 0,
+                    "_sort": "file_type:asc,updated_at:desc",
+                },
+                headers=self._headers(),
+            )
+            if response.status_code >= 400:
+                raise RuntimeError(f"夸克网盘列目录失败（HTTP {response.status_code}）")
+            data = response.json()
+            if isinstance(data, dict) and data.get("code") not in (None, 0):
+                raise RuntimeError(f"夸克网盘接口返回错误：{data.get('message') or data.get('code')}")
+            payload = data.get("data") if isinstance(data, dict) else {}
+            raw_rows = payload.get("list") if isinstance(payload, dict) else []
+            batch = [item for item in (raw_rows or []) if isinstance(item, dict)]
+            rows.extend(batch)
+            if len(batch) < page_size:
+                break
+        return rows
 
     @staticmethod
     def _is_folder(item: dict[str, Any]) -> bool:

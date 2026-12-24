@@ -344,4 +344,4 @@ jobs:
           test "$(docker inspect -f '{{.Config.User}}' solune-ci)" = "solune"
           curl -fsS http://127.0.0.1:18000/ | grep -q '拾光 · Solune'
           curl -fsS http://127.0.0.1:18000/admin/ | grep -q 'Solune 管理后台'
-          curl -fsS http://127.0.0.1:18000/healthz | grep -q '"version":"0.1.1"'
+          curl -fsS http://127.0.0.1:18000/healthz | grep -q '"version":"0.1.2"'

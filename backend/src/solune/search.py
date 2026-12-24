@@ -222,7 +222,7 @@ class SearchService:
             text(
                 "SELECT id FROM media_items WHERE deleted_at IS NULL AND ("
                 "lower(title) LIKE :like OR lower(coalesce(original_title, '')) LIKE :like "
-                "OR lower(coalesce(aliases, '')) LIKE :like) LIMIT :lim"
+                "OR lower(coalesce(CAST(aliases AS TEXT), '')) LIKE :like) LIMIT :lim"
             ),
             {"like": f"%{query}%", "lim": limit},
         )

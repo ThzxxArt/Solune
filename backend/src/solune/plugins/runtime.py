@@ -319,7 +319,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.1 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.2 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:
@@ -710,7 +710,7 @@ class PluginRuntime:
         state.error = None
         return state
 
-    async def uninstall(self, plugin_id: str) -> bool:
+    async def uninstall(self, plugin_id: str, *, keep_config: bool = False) -> bool:
         """Remove a data-dir plugin from the runtime and database (built-ins are protected)."""
 
         state = self._states.get(plugin_id)
@@ -730,9 +730,10 @@ class PluginRuntime:
             record = await session.get(PluginRecord, plugin_id)
             if record is not None:
                 await session.delete(record)
-            config = await session.get(PluginConfig, plugin_id)
-            if config is not None:
-                await session.delete(config)
+            if not keep_config:
+                config = await session.get(PluginConfig, plugin_id)
+                if config is not None:
+                    await session.delete(config)
             await session.commit()
         return True
 
@@ -892,6 +893,12 @@ class PluginRuntime:
         for state in self._states.values():
             pid = state.record.id
             meta = state.manifest.get("plugin", {})
+            defaults = state.manifest.get("config")
+            stored = configs.get(pid)
+            config = {
+                **(defaults if isinstance(defaults, dict) else {}),
+                **(stored if isinstance(stored, dict) else {}),
+            }
             out.append(
                 {
                     "id": pid,
@@ -917,7 +924,7 @@ class PluginRuntime:
                         }
                         for cap in state.manifest.get("capabilities", [])
                     ],
-                    "config": configs.get(pid, {}),
+                    "config": config,
                     "configSchema": state.manifest.get("config_schema") or {},
                     "hasUi": bool((state.manifest.get("ui") or {}).get("entry")),
                 }
@@ -1060,6 +1067,11 @@ class PluginRuntime:
             logger.info("plugin started", plugin=pid, version=state.record.version)
         except Exception as exc:
             logger.exception("plugin failed to start", plugin=pid)
+            if state.plugin is not None:
+                try:
+                    await state.plugin.on_disable()
+                except Exception:
+                    logger.exception("plugin cleanup after failed start failed", plugin=pid)
             self.registry.remove_plugin(pid)
             self.events.unsubscribe_plugin(pid)
             self.tasks.unregister_plugin(pid)

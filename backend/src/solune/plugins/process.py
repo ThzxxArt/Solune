@@ -130,9 +130,11 @@ class ProcessRpc:
         self._reader_task: asyncio.Task[None] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._write_lock = asyncio.Lock()
+        self._failed_reason: str | None = None
 
     async def _teardown_launch(self) -> None:
         process = self.process
+        self._failed_reason = None
         self._fail_pending(RuntimeError("插件启动失败"))
         if process is not None and process.returncode is None:
             with contextlib.suppress(Exception):
@@ -160,6 +162,7 @@ class ProcessRpc:
     async def _launch_and_ping(self) -> None:
         argv, env, preexec, backend = self.sandbox.launch()
         self.sandbox_backend = backend
+        self._failed_reason = None
         kwargs: dict[str, Any] = {
             "cwd": str(self.cwd),
             "env": env,
@@ -213,15 +216,28 @@ class ProcessRpc:
             try:
                 line = await process.stdout.readline()
             except (ValueError, asyncio.LimitOverrunError):
-                self._fail_pending(RuntimeError("插件响应超过大小限制"))
+                reason = "插件响应超过大小限制"
+                self._failed_reason = reason
+                self._fail_pending(RuntimeError(reason))
+                with contextlib.suppress(Exception):
+                    process.kill()
                 return
             if not line:
-                self._fail_pending(RuntimeError("插件进程已退出"))
+                reason = "插件进程已退出"
+                self._failed_reason = reason
+                self._fail_pending(RuntimeError(reason))
                 return
             try:
                 message = json.loads(line.decode("utf-8", "replace"))
             except ValueError:
                 logger.warning("invalid JSON from plugin", plugin=self.plugin_id)
+                continue
+            if not isinstance(message, dict):
+                logger.warning(
+                    "invalid RPC message shape from plugin",
+                    plugin=self.plugin_id,
+                    type=type(message).__name__,
+                )
                 continue
             request_id = message.get("id")
             future = self._pending.pop(request_id, None)
@@ -246,6 +262,8 @@ class ProcessRpc:
         timeout: float = RPC_TIMEOUT,  # noqa: ASYNC109
     ) -> Any:
         process = self.process
+        if self._failed_reason:
+            raise RuntimeError(self._failed_reason)
         if process is None or process.stdin is None or process.returncode is not None:
             raise RuntimeError("插件进程未运行")
         self._next_id += 1
@@ -268,6 +286,7 @@ class ProcessRpc:
 
     async def close(self) -> None:
         process = self.process
+        self._failed_reason = "插件已停止"
         self._fail_pending(RuntimeError("插件已停止"))
         if process is not None and process.returncode is None:
             with contextlib.suppress(Exception):

@@ -138,7 +138,7 @@ function openConfig(plugin: any) {
     const value = plugin.config?.[key]
     configForm[key] = value !== undefined ? value : schema[key]?.default ?? (type === 'boolean' ? false : '')
   }
-  useRaw.value = keys.length === 0
+  useRaw.value = Object.keys(schema).length === 0
   configRaw.value = JSON.stringify(plugin.config || {}, null, 2)
   drawerOpen.value = true
 }

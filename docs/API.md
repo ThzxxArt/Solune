@@ -65,7 +65,7 @@
 | GET | `/posters/templates` | 海报模板列表 `{ items: [{ id, label, description }] }` |
 | GET | `/items/{id}/danmaku?refresh=` | 聚合弹幕提供方返回 `{ itemId, comments: [{ time, mode, color, text }], count, providers, cached }`（按条目缓存 10 分钟） |
 
-`Item` 关键字段：`id, kind, title, originalTitle, year, poster, backdrop, rating, ratings, genres, tags, overview, durationMs, libraryId, seriesId, parentId, seasonNumber, episodeNumber, airDate, extra, status, progress, favorite, playable, files, cast, children, childrenTotal, library, series, season`。
+`Item` 关键字段：`id, kind, title, originalTitle, year, poster, backdrop, rating, ratings, genres, tags, overview, durationMs, libraryId, seriesId, parentId, seasonNumber, episodeNumber, airDate, extra, externalIds, status, progress, favorite, playable, files, cast, children, childrenTotal, library, series, season`。`externalIds` 为归一化后的外部 ID 映射（`imdb` / `tvdb` / `tmdb` / `nfo` 等 provider 键）。
 
 `poster` / `backdrop` 是内容哈希，拼接 `/api/v1/media/images/{hash}?size=sm|md|lg|orig&token=…` 获取；图片条目的 `poster` 形如 `file:<fileId>`，对应 `/api/v1/media/photos/{fileId}?size=…&token=…`。
 
@@ -223,7 +223,7 @@
 2. 连接 `/api/v1/ws?ticket=<ticket>`（支持 `ws://` / `wss://`，同源）；
 3. 服务端推送：`{ "type": "event", "event": "job.updated", "payload": {…} }`。
 
-转发的事件：`job.updated`、`library.scanned`、`item.imported`、`item.metadata.updated`、`playback.started`、`playback.stopped`、`playback.sync`。客户端可发送 `ping` 收到 `{"type":"pong"}`。
+转发的事件：`job.updated`、`library.scanned`、`item.imported`、`item.metadata.updated`、`playback.started`、`playback.stopped`、`playback.sync`（其中 `job.updated` 仅向管理员连接转发；含 `userId` 的播放事件仅发给对应用户连接）。客户端可发送 `ping` 收到 `{"type":"pong"}`。
 
 ### 7.1 一起看 Watch Party
 

@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune v0.1.1"
+USER_AGENT = "Solune v0.1.2"
 
 
 def normalize_search(payload: Any, context: dict[str, Any]) -> list[dict[str, Any]]:

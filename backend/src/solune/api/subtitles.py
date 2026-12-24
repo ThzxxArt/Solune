@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import secrets
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -15,6 +17,8 @@ from ..models import MediaItem, MediaStream
 from .deps import CtxDep, CurrentUser, DbDep, RawToken, api_error
 
 router = APIRouter(tags=["subtitles"])
+
+MAX_TRANSLATION_BYTES = 5 * 1024 * 1024
 
 
 class SubtitleDownloadRequest(BaseModel):
@@ -102,12 +106,16 @@ async def translate_subtitle(
     safe_lang = "".join(ch for ch in body.targetLanguage if ch.isalnum() or ch in "-_")[:24] or "zh"
     cache_path: Path = cache_dir / f"{stream.id}_{safe_lang}.vtt"
     if cache_path.is_file() and not body.force:
-        return {
-            "vtt": cache_path.read_text(encoding="utf-8"),
-            "language": body.targetLanguage,
-            "provider": "cache",
-            "cached": True,
-        }
+        try:
+            with contextlib.suppress(OSError):
+                return {
+                    "vtt": await asyncio.to_thread(cache_path.read_text, encoding="utf-8"),
+                    "language": body.targetLanguage,
+                    "provider": "cache",
+                    "cached": True,
+                }
+        except Exception:
+            pass
     vtt = await ctx.subtitle_search.load_stream_vtt(db, stream)
     if not vtt:
         raise api_error(422, "subtitle_missing", "字幕内容不可用或无法提取")
@@ -132,5 +140,15 @@ async def translate_subtitle(
         )
     if not translated.lstrip().upper().startswith("WEBVTT"):
         translated = "WEBVTT\n\n" + translated.lstrip()
-    await asyncio.to_thread(cache_path.write_text, translated, encoding="utf-8")
+    encoded = translated.encode("utf-8")
+    if len(encoded) > MAX_TRANSLATION_BYTES:
+        raise api_error(502, "translate_too_large", "翻译后的字幕超过 5 MiB 大小限制")
+    tmp = cache_path.with_name(f"{cache_path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        await asyncio.to_thread(tmp.write_bytes, encoded)
+        await asyncio.to_thread(tmp.replace, cache_path)
+    finally:
+        if tmp.exists():
+            with contextlib.suppress(OSError):
+                tmp.unlink()
     return {"vtt": translated, "language": body.targetLanguage, "provider": provider_name, "cached": False}

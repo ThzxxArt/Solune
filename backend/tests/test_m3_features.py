@@ -1642,6 +1642,13 @@ def test_marketplace_signed_install_update_mirror_and_uninstall(admin_client, mo
         assert plugins[plugin_id]["version"] == "1.0.0"
         # UI manifest now exposes the installed theme
         assert any(theme["id"] == "ocean" for theme in tc.get("/api/v1/plugins/ui").json()["themes"])
+        # Persist a plugin config value; marketplace updates must keep it.
+        configured = tc.put(
+            f"/api/v1/admin/plugins/{plugin_id}/config",
+            json={"config": {"accent_color": "#123456", "refresh_minutes": 30}},
+        )
+        assert configured.status_code == 200, configured.text
+        assert configured.json()["config"]["accent_color"] == "#123456"
 
         listed = tc.get("/api/v1/admin/market", params={"refresh": True}).json()
         entry = next(e for e in listed["plugins"] if e["id"] == plugin_id)
@@ -1661,6 +1668,9 @@ def test_marketplace_signed_install_update_mirror_and_uninstall(admin_client, mo
         assert updated.json()["version"] == "2.0.0" and updated.json()["status"] == "running"
         plugin_dir = ctx.settings.plugins_dir / plugin_id.replace(".", "-")
         assert plugin_dir.is_dir() and "Ocean Theme 2.0.0" in (plugin_dir / "solune-plugin.toml").read_text()
+        after_update = {p["id"]: p for p in tc.get("/api/v1/admin/plugins").json()["items"]}[plugin_id]
+        assert after_update["config"]["accent_color"] == "#123456"
+        assert after_update["config"]["refresh_minutes"] == 30
         # Update when already latest → 422
         ctx.settings.market_mirrors = []
         ctx.marketplace._index = None
@@ -1675,6 +1685,14 @@ def test_marketplace_signed_install_update_mirror_and_uninstall(admin_client, mo
         assert not plugin_dir.exists()
         assert all(p["id"] != plugin_id for p in tc.get("/api/v1/admin/plugins").json()["items"])
         assert all(theme["id"] != "ocean" for theme in tc.get("/api/v1/plugins/ui").json()["themes"])
+        # Ordinary marketplace uninstall still removes the stored plugin config.
+        from solune.models import PluginConfig
+
+        async def config_exists() -> bool:
+            async with ctx.sessionmaker() as session:
+                return await session.get(PluginConfig, plugin_id) is not None
+
+        assert tc.portal.call(config_exists) is False
 
         # Archive safety unit tests
         malicious = io.BytesIO()

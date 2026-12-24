@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import __version__
@@ -75,12 +75,20 @@ async def _issue_tokens(
 ) -> dict[str, Any]:
     access = create_access_token(ctx.secret, user.id, user.role, ctx.settings.access_token_minutes)
     raw_refresh, refresh_hash = new_refresh_token()
+    now = utcnow()
+    # Keep the refresh-token table bounded: expired or already-revoked rows can never be used again.
+    await db.execute(
+        delete(RefreshToken).where(
+            RefreshToken.user_id == user.id,
+            or_(RefreshToken.revoked.is_(True), RefreshToken.expires_at <= now),
+        )
+    )
     db.add(
         RefreshToken(
             user_id=user.id,
             token_hash=refresh_hash,
             device_name=(device_name or "")[:120],
-            expires_at=utcnow() + timedelta(days=ctx.settings.refresh_token_days),
+            expires_at=now + timedelta(days=ctx.settings.refresh_token_days),
         )
     )
     await db.commit()

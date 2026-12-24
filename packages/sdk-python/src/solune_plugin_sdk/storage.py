@@ -10,7 +10,10 @@ import fnmatch
 import hashlib
 import json
 import logging
+import os
 import re
+import secrets
+import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -102,6 +105,7 @@ class RemoteCacheBackend:
         self.storage_id = storage_id
         self.cache_root.mkdir(parents=True, exist_ok=True)
         self._manifest_path = self.cache_root / "manifest.json"
+        self._manifest_lock = threading.RLock()
         self._manifest: dict[str, dict] = self._load_manifest()
 
     @classmethod
@@ -121,11 +125,21 @@ class RemoteCacheBackend:
 
     def _save_manifest(self) -> None:
         try:
-            tmp = self._manifest_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._manifest), encoding="utf-8")
-            tmp.replace(self._manifest_path)
+            with self._manifest_lock:
+                snapshot = json.dumps(self._manifest)
+                tmp = self._manifest_path.with_name(
+                    f"manifest.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(3)}.tmp"
+                )
+                tmp.write_text(snapshot, encoding="utf-8")
+                tmp.replace(self._manifest_path)
         except OSError:
             logger.warning("failed to persist storage cache manifest: %s", self._manifest_path)
+
+    @staticmethod
+    def _part_path(local: Path) -> Path:
+        return local.with_name(
+            f"{local.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(3)}.part"
+        )
 
     @staticmethod
     def _root_hash(root_path: str) -> str:
@@ -163,9 +177,10 @@ class RemoteCacheBackend:
             return self.cache_root / self._root_hash(root_path)
         local = self._cache_path(root_path, rel_path)
         if not local.is_file():
-            entry = self._manifest.get(f"{self._root_hash(root_path)}:{rel_path}")
+            with self._manifest_lock:
+                entry = self._manifest.get(f"{self._root_hash(root_path)}:{rel_path}")
             if entry and entry.get("remote_id"):
-                tmp = local.with_name(local.name + ".part")
+                tmp = self._part_path(local)
                 try:
                     local.parent.mkdir(parents=True, exist_ok=True)
                     self.download_remote(str(entry["remote_id"]), root_path, rel_path, tmp)
@@ -210,26 +225,29 @@ class RemoteCacheBackend:
                 or cached.get("size") != remote.size
                 or abs(float(cached.get("mtime") or 0) - remote.mtime) >= 0.005
             ):
+                tmp: Path | None = None
                 try:
                     local.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = local.with_name(local.name + ".part")
+                    tmp = self._part_path(local)
                     self.download_remote(remote.remote_id, root_path, rel, tmp)
                     tmp.replace(local)
                 except Exception as exc:
+                    if tmp is not None:
+                        tmp.unlink(missing_ok=True)
                     logger.warning(
                         "remote file download failed (%s) %s: %s",
                         self.storage_id,
                         remote.rel_path,
                         exc,
                     )
-                    local.with_name(local.name + ".part").unlink(missing_ok=True)
                     continue
-                self._manifest[entry_key] = {
-                    "size": remote.size,
-                    "mtime": remote.mtime,
-                    "remote_id": remote.remote_id,
-                }
-                dirty = True
+                with self._manifest_lock:
+                    self._manifest[entry_key] = {
+                        "size": remote.size,
+                        "mtime": remote.mtime,
+                        "remote_id": remote.remote_id,
+                    }
+                    dirty = True
             if ext in extensions:
                 yield FoundFile(
                     rel_path=rel,

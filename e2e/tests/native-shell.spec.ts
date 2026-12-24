@@ -63,7 +63,7 @@ async function storedServer(context: BrowserContext): Promise<string> {
 test.describe('原生壳连接设置页', () => {
   test('校验地址、拒绝无效协议与凭据、归一化子路径地址', async ({ page }) => {
     await openSetup(page)
-    await expect(page.locator('#shell-version')).toContainText('v0.1.1')
+    await expect(page.locator('#shell-version')).toContainText('v0.1.2')
 
     const normalized = await page.evaluate(() => {
       const api = (window as any).__soluneShell
@@ -95,11 +95,11 @@ test.describe('原生壳连接设置页', () => {
           ok: true,
           status: 200,
           url: 'https://secure.example.com/solune/healthz?probe=1',
-          json: async () => ({ status: 'ok', version: '0.1.1' }),
+          json: async () => ({ status: 'ok', version: '0.1.2' }),
         }),
       })
     })
-    expect(redirected).toMatchObject({ ok: true, url: 'https://secure.example.com/solune', version: '0.1.1' })
+    expect(redirected).toMatchObject({ ok: true, url: 'https://secure.example.com/solune', version: '0.1.2' })
 
     await page.locator('#server-url').fill('ftp://example.com')
     await page.locator('#connect-form').evaluate((form) => (form as HTMLFormElement).requestSubmit())
@@ -190,7 +190,7 @@ test.describe('原生壳连接设置页', () => {
       const html = await api.probeServer('http://127.0.0.1:9')
       return { ok, wrong, html }
     }, soluneBasePath)
-    expect(probes.ok).toMatchObject({ ok: true, version: '0.1.1' })
+    expect(probes.ok).toMatchObject({ ok: true, version: '0.1.2' })
     expect(probes.wrong.ok).toBe(false)
     expect(probes.html.ok).toBe(false)
 

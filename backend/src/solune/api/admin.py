@@ -548,6 +548,7 @@ async def admin_update_library(
             await db.execute(
                 update(MediaFile)
                 .where(
+                    MediaFile.item_id.in_(select(MediaItem.id).where(MediaItem.library_id == library.id)),
                     MediaFile.storage_id == storage_id,
                     MediaFile.root_path == removed_root,
                     MediaFile.missing_at.is_(None),
@@ -690,6 +691,7 @@ async def admin_update_storage(
     _audit(db, admin, "storage.update", row.name, {"enabled": bool(row.enabled)}, request)
     await db.commit()
     await db.refresh(row)
+    ctx.storages.invalidate(storage_id)
     return {"storage": _storage_public(row)}
 
 
@@ -728,6 +730,7 @@ async def admin_delete_storage(
     await db.delete(row)
     _audit(db, admin, "storage.delete", name, {"pluginId": row.plugin_id}, request)
     await db.commit()
+    ctx.storages.invalidate(storage_id)
     return {"ok": True}
 
 

@@ -44,6 +44,7 @@ SILENCE_RMS = 18.0
 MIN_MATCH_FRAMES = 4
 MATCH_THRESHOLD = 0.82
 MAX_SHIFT_FRAMES = 120
+MAX_EPISODES = 6
 
 _CHAPTER_KEYWORDS = {
     "intro": (
@@ -490,6 +491,24 @@ class IntroDetectionService:
         rows: list[MediaItem]
         if target.kind.endswith(".episode"):
             rows = [target]
+        elif target.kind.endswith(".season"):
+            rows = list(
+                (
+                    await session.execute(
+                        select(MediaItem)
+                        .where(
+                            MediaItem.parent_id == target.id,
+                            MediaItem.kind.like("%.episode"),
+                            MediaItem.deleted_at.is_(None),
+                        )
+                        .order_by(MediaItem.season_number, MediaItem.episode_number)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not rows:
+                rows = [target]
         else:
             rows = list(
                 (
@@ -508,6 +527,7 @@ class IntroDetectionService:
             )
             if not rows:
                 rows = [target]
+        rows = rows[:MAX_EPISODES]
         out: list[tuple[str, Any, int]] = []
         for episode in rows:
             file = (

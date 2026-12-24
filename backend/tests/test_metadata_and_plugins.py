@@ -372,7 +372,7 @@ def test_metadata_series_seasons_cast_avatars_and_age_rating(admin_client, serie
         assert response.status_code == 200, response.text
         detail = get_item(tc, series["id"])
         assert detail["extra"]["tagline"] == "主题标语"
-        assert detail["externalIds"]["imdb_id"] == "tt9999999"
+        assert detail["externalIds"]["imdb"] == "tt9999999"
         assert detail["ageRating"] == 12
         member = next(c for c in detail["cast"] if c["name"] == "头像演员")
         assert member["avatar"]

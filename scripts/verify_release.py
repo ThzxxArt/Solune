@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/verify_release.py
-    python3 scripts/verify_release.py --version 0.1.1
-    python3 scripts/verify_release.py --tag v0.1.1
+    python3 scripts/verify_release.py --version 0.1.2
+    python3 scripts/verify_release.py --tag v0.1.2
     python3 scripts/verify_release.py --print-version
 """
 
@@ -145,7 +145,7 @@ def check_release(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", help="expected release version (without leading v)")
-    parser.add_argument("--tag", help="release tag, e.g. v0.1.1")
+    parser.add_argument("--tag", help="release tag, e.g. v0.1.2")
     parser.add_argument("--print-version", action="store_true", help="print the repository version and exit")
     parser.add_argument("--repo", type=Path, default=REPO)
     args = parser.parse_args(argv)

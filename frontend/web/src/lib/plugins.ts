@@ -67,7 +67,7 @@ export async function loadUiPlugins(force = false): Promise<void> {
         clearThemeTokens()
       }
       pluginUi.manifest = manifest
-      window.Solune = { vue: Vue, version: '0.1.1' }
+      window.Solune = { vue: Vue, version: '0.1.2' }
       // Reset slot registry on (re)load.
       for (const key of Object.keys(pluginUi.slots)) delete pluginUi.slots[key]
       for (const plugin of manifest.plugins) {

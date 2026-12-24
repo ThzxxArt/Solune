@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import secrets
@@ -228,7 +229,10 @@ class PartyManager:
 
     async def send_to(self, websocket: Any, message: dict[str, Any]) -> bool:
         try:
-            await websocket.send_text(json.dumps(message, ensure_ascii=False))
+            await asyncio.wait_for(
+                websocket.send_text(json.dumps(message, ensure_ascii=False)),
+                timeout=2.0,
+            )
             return True
         except Exception:
             return False

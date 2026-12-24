@@ -39,6 +39,24 @@ logger = structlog.get_logger("solune.metadata")
 REVIEW_THRESHOLD = 0.45
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _RATING_PRIORITY = ("douban", "tmdb", "bangumi", "imdb")
+_EXTERNAL_ID_ALIASES = {
+    "imdb": "imdb",
+    "imdb_id": "imdb",
+    "imdbid": "imdb",
+    "tvdb": "tvdb",
+    "tvdb_id": "tvdb",
+    "tvdbid": "tvdb",
+    "tmdb": "tmdb",
+    "tmdb_id": "tmdb",
+    "tmdbid": "tmdb",
+}
+
+
+def normalize_external_provider(provider: str) -> str:
+    """Normalise provider-specific external id keys (``imdb_id`` → ``imdb``)."""
+
+    low = str(provider or "").strip().lower()
+    return _EXTERNAL_ID_ALIASES.get(low, low)
 
 
 def _safe_int(value: Any) -> int | None:
@@ -416,7 +434,11 @@ class MetadataService:
             for provider, external_id in ext_ids.items():
                 if external_id:
                     await self._upsert_external_id(
-                        session, item.id, str(provider), str(external_id), result.title
+                        session,
+                        item.id,
+                        normalize_external_provider(str(provider)),
+                        str(external_id),
+                        result.title,
                     )
 
         item.status = "ready"
@@ -435,7 +457,7 @@ class MetadataService:
                     timeout=httpx.Timeout(20.0, connect=8.0),
                     follow_redirects=True,
                     headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.1; +https://github.com/ThzxxArt/Solune)"
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.2; +https://github.com/ThzxxArt/Solune)"
                     },
                 ) as client,
                 client.stream("GET", url) as response,
@@ -489,25 +511,27 @@ class MetadataService:
     async def _upsert_external_id(
         self, session: AsyncSession, item_id: str, provider: str, external_id: str, title: str
     ) -> None:
-        row = (
-            await session.execute(
-                select(ExternalId).where(ExternalId.item_id == item_id, ExternalId.provider == provider)
-            )
-        ).scalar_one_or_none()
-        if row is None:
+        provider = normalize_external_provider(provider)
+        if not provider or not external_id:
+            return
+        rows = (
+            (await session.execute(select(ExternalId).where(ExternalId.item_id == item_id))).scalars().all()
+        )
+        related = [row for row in rows if normalize_external_provider(row.provider) == provider]
+        target = next((row for row in related if row.provider == provider), related[0] if related else None)
+        for row in related:
+            if row is not target:
+                await session.delete(row)
+        if target is None:
             session.add(
                 ExternalId(
                     item_id=item_id, provider=provider, external_id=external_id, payload={"title": title}
                 )
             )
         else:
-            row.external_id = external_id
-            row.payload = {"title": title}
-        if provider not in {"nfo"}:
-            extra = (
-                await session.execute(select(MediaItem.extra).where(MediaItem.id == item_id))
-            ).scalar_one_or_none()
-            _ = extra  # external ids live in their own table
+            target.provider = provider
+            target.external_id = external_id
+            target.payload = {"title": title}
 
     async def _replace_credits(
         self, session: AsyncSession, item: MediaItem, cast: list[dict[str, str]]

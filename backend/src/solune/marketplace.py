@@ -327,7 +327,7 @@ class MarketplaceService:
                 if existing_state.source != "data-dir":
                     raise MarketError("内置插件不可被市场包覆盖")
                 old_path = Path(existing_state.record.path) if existing_state.record.path else None
-                await self.ctx.runtime.uninstall(plugin_id)
+                await self.ctx.runtime.uninstall(plugin_id, keep_config=True)
                 if old_path is not None and old_path.parent == plugins_dir and old_path.exists():
                     shutil.rmtree(old_path, ignore_errors=True)
             if target.exists():

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
 from sqlalchemy import func, select
 
+from .metadata import normalize_external_provider
 from .models import ExternalId, MediaFile, MediaItem, MediaStream
 from .storage import safe_join
 from .subtitles import decode_subtitle_bytes, subtitle_to_vtt
@@ -19,6 +21,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger("solune.subtitles")
 
+MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 _FORMAT_BY_EXT = {"vtt": "vtt", "srt": "srt", "ass": "ass", "ssa": "ass"}
 
 
@@ -58,7 +61,20 @@ class SubtitleSearchService:
             "episodeNumber": None,
             "imdbId": "",
             "tmdbId": "",
+            "tvdbId": "",
         }
+
+        async def collect(target_id: str) -> dict[str, str]:
+            ext_rows = (
+                (await db.execute(select(ExternalId).where(ExternalId.item_id == target_id))).scalars().all()
+            )
+            found: dict[str, str] = {}
+            for row in ext_rows:
+                key = normalize_external_provider(row.provider)
+                if key in {"imdb", "tmdb", "tvdb"} and row.external_id:
+                    found[key] = row.external_id
+            return found
+
         if (item.kind or "").endswith(".episode") and item.series_id:
             series = await db.get(MediaItem, item.series_id)
             if series is not None:
@@ -68,16 +84,17 @@ class SubtitleSearchService:
                 context["episodeTitle"] = item.title
                 context["seasonNumber"] = item.season_number
                 context["episodeNumber"] = item.episode_number
-                ext_rows = (
-                    (await db.execute(select(ExternalId).where(ExternalId.item_id == series.id)))
-                    .scalars()
-                    .all()
-                )
-                for row in ext_rows:
-                    if row.provider == "tmdb":
-                        context["tmdbId"] = row.external_id
-                    elif row.provider == "imdb":
-                        context["imdbId"] = row.external_id
+                ids = await collect(series.id)
+                if item.id != series.id:
+                    ids = {**(await collect(item.id)), **ids}
+                context["tmdbId"] = ids.get("tmdb", "")
+                context["imdbId"] = ids.get("imdb", "")
+                context["tvdbId"] = ids.get("tvdb", "")
+        else:
+            ids = await collect(item.id)
+            context["tmdbId"] = ids.get("tmdb", "")
+            context["imdbId"] = ids.get("imdb", "")
+            context["tvdbId"] = ids.get("tvdb", "")
         return context
 
     async def search(
@@ -151,11 +168,20 @@ class SubtitleSearchService:
         fmt = _guess_format(filename, text)
         language = str(downloaded.get("language") or "")
         label = str(downloaded.get("title") or language or provider)
+        encoded = text.encode("utf-8")
+        if len(encoded) > MAX_SUBTITLE_BYTES:
+            raise RuntimeError("字幕内容超过 2 MiB 大小限制")
         target_dir = self.ctx.settings.cache_dir / "subtitles" / "online"
         target_dir.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r"[^a-zA-Z0-9._-]", "_", f"{provider}_{result_id}_{file.id}")[:80]
         target = target_dir / f"{safe_id}.{fmt}"
-        await asyncio.to_thread(target.write_text, text, encoding="utf-8")
+        tmp = target.with_name(f"{target.name}.{secrets.token_hex(4)}.tmp")
+        try:
+            await asyncio.to_thread(tmp.write_bytes, encoded)
+            await asyncio.to_thread(tmp.replace, target)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
         max_idx = (
             await db.execute(
                 select(func.coalesce(func.max(MediaStream.idx), 0)).where(MediaStream.file_id == file.id)

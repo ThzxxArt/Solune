@@ -2,6 +2,29 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.2] - 2026-12-24
+
+内核与官方插件加固版本：聚焦存储与媒体库一致性、元数据与字幕链路、插件生命周期和后台任务稳定性，不改变对外 API 兼容版本（`solune_api` 仍为 `1.0`）。
+
+### 修复
+
+- **媒体库路径与存储**：编辑媒体库移除路径时只标记该媒体库下的 `MediaFile` 缺失，不再误伤共享同一 `(storage, root_path)` 的其它媒体库；`StorageManager.path_for` 对本地路径使用 `safe_join` 拒绝路径穿越。
+- **远程存储缓存**：`StorageManager` 按 `(storage_id, plugin_id, config摘要)` 复用并缓存存储后端实例，配置更新/删除或应用退出时关闭旧客户端；`RemoteCacheBackend` 使用唯一 `.part` 临时文件与线程安全 manifest 原子写入，避免并发下载互相覆盖或缓存目录读取到半写文件。
+- **云盘存储插件**：阿里云盘支持 401/403 自动刷新令牌后重试并保留轮换后的 refresh token；115 与夸克网盘支持目录分页（此前夸克每目录超过 100 项会被截断）；远程路径存在性检查只解析目标目录，不再为校验路径遍历整个云盘目录树。
+- **元数据外部 ID 与字幕搜索**：`imdb_id` / `tvdb_id` / `tmdb_id` 统一归一化为 `imdb` / `tvdb` / `tmdb` 并合并迁移旧记录；在线字幕搜索上下文现在为电影/剧集条目本身以及剧集分集正确填入 `imdbId` / `tmdbId` / `tvdbId`。
+- **PostgreSQL 搜索兜底**：`SearchService._like_ids` 对 JSON `aliases` 列显式转换为文本，修复 PostgreSQL（及 SQLite）在 `LIKE` 兜底查询时的类型错误。
+- **插件生命周期与更新**：插件启动失败（`setup` / `on_enable` / 路由挂载异常）时补调用 `on_disable` 清理资源，避免进程外插件子进程泄漏；插件市场更新插件时保留已保存的 `PluginConfig`（普通卸载仍清理配置）；`/admin/plugins` 返回与 manifest 默认值合并后的生效配置，修复管理后台打开配置抽屉直接保存会清空默认值的问题；管理后台无 `configSchema` 时始终使用原始 JSON 编辑模式。
+- **进程外插件 RPC**：忽略非对象的 JSON 响应行而不使读取循环崩溃，响应超限/进程退出记录失败原因并使后续调用快速失败，避免 30 秒挂起。
+- **弹幕、片头探测与字幕**：弹幕缓存改为按 provider 集合区分签名、TTL 清理并限制 128 条的有界 LRU，避免长期运行内存增长；片头片尾自动探测最多分析 6 集并支持直接对季条目调用；在线字幕下载限制 2 MiB、AI 翻译结果限制 5 MiB，字幕与翻译缓存均改为临时文件原子替换。
+- **会话、任务与实时通道**：签发刷新令牌时清理已撤销/过期记录；任务成功、终态失败或重试时清理协作取消标记；一起看广播单连接发送增加 2 秒超时，避免慢客户端阻塞广播；全局 `/api/v1/ws` 的 `job.updated` 仅向管理员连接转发，普通用户仅接收与其 `userId` 匹配的播放事件。
+
+### 版本与质量
+
+- **版本**：所有 63 个版本标记更新为 `0.1.2`；Android `versionCode` 3 / `versionName 0.1.2`，iOS `CURRENT_PROJECT_VERSION` 3 / `MARKETING_VERSION 0.1.2`。
+- **测试**：后端 162 项 pytest（覆盖率 ≥ 85%，当前 87.23%）、前端 537 项 Vitest（Web 386 / Admin 151）、66 项 Playwright E2E 与 42 张视觉基线、5 项 Tauri Rust 单测、5 项 Android JVM 单测、455–456 项真实服务器系统检查、单包 `solune` sdist/wheel 构建与干净环境冒烟测试；新增 `backend/tests/test_v012_improvements.py` 13 项回归用例覆盖上述修复。
+
+[0.1.2]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.2
+
 ## [0.1.1] - 2026-12-24
 
 打包与发布修正版本：将内核、插件 SDK 与 21 个官方插件合并为单个 `solune` 发行包，解决 v0.1.0 拆分 23 个 PyPI 包触发的新项目限流问题。
