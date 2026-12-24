@@ -310,7 +310,7 @@ def test_native_shell_setup_pages_are_configurable():
     assert "webDir: '../../native/shell'" in capacitor_config
     assert "errorPath: 'error.html'" in capacitor_config
     assert "androidScheme: 'http'" in capacitor_config
-    assert "SoluneMobile/0.1.5 iOS" in capacitor_config
+    assert "SoluneMobile/0.1.6 iOS" in capacitor_config
     assert "SoluneNative" in android_activity
     assert "ServerUrlPolicy" in android_activity
     assert "setServerUrl" in android_activity and "setErrorPath" in android_activity
@@ -325,7 +325,7 @@ def test_native_shell_setup_pages_are_configurable():
     assert "solune-tray" in tauri_main and "show_menu_on_left_click" in tauri_main
     assert 'android:allowBackup="false"' in android_manifest
     assert 'android:usesCleartextTraffic="true"' in android_manifest
-    assert 'versionName "0.1.5"' in android_gradle
+    assert 'versionName "0.1.6"' in android_gradle
     assert "NSAllowsArbitraryLoads" in ios_plist and "<string>audio</string>" in ios_plist
     assert "CapacitorBrowser" in ios_podfile
     assert "initialization_script" in tauri_main and "__SOLUNE_SHELL__" in tauri_main

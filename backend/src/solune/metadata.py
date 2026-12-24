@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import difflib
 import hashlib
+import math
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
@@ -247,7 +248,7 @@ class MetadataService:
                         select(MediaFile)
                         .where(MediaFile.item_id.in_(child_ids), MediaFile.missing_at.is_(None))
                         .order_by(MediaFile.rel_path)
-                        .limit(80)
+                        .limit(300)
                     )
                 )
                 .scalars()
@@ -392,10 +393,17 @@ class MetadataService:
         if result.overview and editable("overview"):
             item.overview = result.overview
         if result.ratings and editable("ratings"):
-            merged = {
-                **(item.ratings or {}),
-                **{k: float(v) for k, v in result.ratings.items() if v is not None},
-            }
+            clean_ratings: dict[str, float] = {}
+            for key, value in result.ratings.items():
+                if value is None:
+                    continue
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(number):
+                    clean_ratings[str(key)] = round(max(0.0, min(10.0, number)), 4)
+            merged = {**(item.ratings or {}), **clean_ratings}
             item.ratings = merged
             preferred = next((merged[k] for k in _RATING_PRIORITY if k in merged), None)
             if preferred is None and merged:
@@ -427,7 +435,7 @@ class MetadataService:
                 extra[key] = value
             item.extra = extra
         if result.age_rating is not None and editable("age_rating") and not item.age_rating:
-            item.age_rating = int(result.age_rating)
+            item.age_rating = max(0, min(21, int(result.age_rating)))
 
         await self._apply_artwork(session, item, result, force=force)
         if result.cast:
@@ -468,7 +476,7 @@ class MetadataService:
                     timeout=httpx.Timeout(20.0, connect=8.0),
                     follow_redirects=True,
                     headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.5; +https://github.com/ThzxxArt/Solune)"
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.6; +https://github.com/ThzxxArt/Solune)"
                     },
                 ) as client,
                 client.stream("GET", url) as response,
@@ -547,31 +555,64 @@ class MetadataService:
     async def _replace_credits(
         self, session: AsyncSession, item: MediaItem, cast: list[dict[str, str]]
     ) -> None:
-        await session.execute(delete(MediaCredit).where(MediaCredit.item_id == item.id))
-        for index, member in enumerate(cast or []):
+        entries: list[tuple[str, str, str, str]] = []
+        for member in cast or []:
             name = (member.get("name") or "").strip()
             if not name:
                 continue
-            person = (
-                await session.execute(select(Person).where(Person.name == name).limit(1))
-            ).scalar_one_or_none()
+            role = (member.get("role") or "actor").strip() or "actor"
+            character = (member.get("character") or "").strip()[:255]
+            avatar = (member.get("avatar") or "").strip()
+            entries.append((name, role, character, avatar))
+        names = {entry[0] for entry in entries}
+        persons: dict[str, Person] = {}
+        if names:
+            rows = (await session.execute(select(Person).where(Person.name.in_(names)))).scalars().all()
+            for person in rows:
+                persons.setdefault(person.name, person)
+        # Download/import remote avatars before opening the write transaction; network stalls
+        # must never hold the SQLite writer lock for other requests.
+        pending_avatars: dict[str, str] = {}
+        for name, _role, _character, avatar in entries:
+            if not avatar:
+                continue
+            existing = persons.get(name)
+            if existing is not None and existing.avatar:
+                continue
+            pending_avatars.setdefault(name, avatar)
+        avatar_keys: dict[str, str] = {}
+        if pending_avatars:
+            semaphore = asyncio.Semaphore(4)
+
+            async def prepare_avatar(name: str, url: str) -> None:
+                async with semaphore:
+                    data = await self._download_image(url)
+                    if not data:
+                        return
+                    try:
+                        avatar_keys[name] = await asyncio.to_thread(self.ctx.images.import_bytes, data)
+                    except Exception:
+                        return
+
+            await asyncio.gather(
+                *(prepare_avatar(name, url) for name, url in list(pending_avatars.items())[:32])
+            )
+        await session.execute(delete(MediaCredit).where(MediaCredit.item_id == item.id))
+        for index, (name, role, character, _avatar) in enumerate(entries):
+            person = persons.get(name)
             if person is None:
                 person = Person(name=name)
                 session.add(person)
                 await session.flush()
-            avatar_url = (member.get("avatar") or "").strip()
-            if avatar_url and not person.avatar:
-                data = await self._download_image(avatar_url)
-                if data:
-                    with contextlib.suppress(Exception):
-                        person.avatar = await asyncio.to_thread(self.ctx.images.import_bytes, data)
-            current_role = (member.get("role") or "actor").strip() or "actor"
+                persons[name] = person
+            if person.avatar is None and name in avatar_keys:
+                person.avatar = avatar_keys[name]
             session.add(
                 MediaCredit(
                     item_id=item.id,
                     person_id=person.id,
-                    role=current_role,
-                    character_=(member.get("character") or "").strip()[:255],
+                    role=role,
+                    character_=character,
                     sort_order=index,
                 )
             )

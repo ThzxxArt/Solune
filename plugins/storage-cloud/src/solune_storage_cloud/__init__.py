@@ -18,7 +18,7 @@ import httpx
 from solune_plugin_sdk import Plugin, PluginContext
 from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
 
-USER_AGENT = "Solune/0.1.5"
+USER_AGENT = "Solune/0.1.6"
 
 
 def _timeout_seconds(config: dict[str, Any]) -> float:
@@ -173,6 +173,7 @@ class AliyunAdapter(CloudAdapter):
         items: list[dict[str, Any]] = []
         marker = ""
         seen_markers: set[str] = set()
+        completed = False
         for _ in range(50):
             body: dict[str, Any] = {
                 "drive_id": self.drive_id,
@@ -194,8 +195,11 @@ class AliyunAdapter(CloudAdapter):
             items.extend(batch)
             marker = str(data.get("next_marker") or "")
             if not marker or not batch or marker in seen_markers:
+                completed = True
                 break
             seen_markers.add(marker)
+        if not completed:
+            raise RuntimeError("阿里云盘目录分页超过 50 页上限，已中止遍历以免误标缺失")
         return items
 
     def _resolve_folder(self, segments: list[str]) -> str:
@@ -221,8 +225,10 @@ class AliyunAdapter(CloudAdapter):
         visited: set[str] = set()
         while stack:
             folder_id, prefix = stack.pop(0)
-            if folder_id in visited or len(visited) > 2000:
+            if folder_id in visited:
                 continue
+            if len(visited) >= 2000:
+                raise RuntimeError("云盘目录数量超过 2000 上限，已中止遍历以免误标缺失")
             visited.add(folder_id)
             for item in self._children(folder_id):
                 name = str(item.get("name") or "")
@@ -284,8 +290,10 @@ class Cloud115Adapter(CloudAdapter):
 
     def _list_folder(self, cid: str) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
         offset = 0
         page_size = 1000
+        completed = False
         for _page in range(50):
             response = self.client.get(
                 f"{self.base_url}/files",
@@ -313,16 +321,44 @@ class Cloud115Adapter(CloudAdapter):
             batch = (
                 [item for item in (page or []) if isinstance(item, dict)] if isinstance(page, list) else []
             )
-            rows.extend(batch)
-            if len(batch) < page_size:
+            if not batch:
+                completed = True
                 break
+            fresh: list[dict[str, Any]] = []
+            for item in batch:
+                key = str(
+                    item.get("fid")
+                    or item.get("cid")
+                    or item.get("pick_code")
+                    or item.get("pickcode")
+                    or item.get("n")
+                    or item.get("name")
+                    or ""
+                )
+                if key and key in seen_keys:
+                    continue
+                if key:
+                    seen_keys.add(key)
+                fresh.append(item)
+            if not fresh:
+                completed = True
+                break
+            rows.extend(fresh)
             offset += len(batch)
+        if not completed:
+            raise RuntimeError("115 目录分页超过 50 页上限，已中止遍历以免误标缺失")
         return rows
+
+    @staticmethod
+    def _as_bool(value: Any) -> bool:
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "y"}
+        return bool(value)
 
     @staticmethod
     def _is_folder(item: dict[str, Any]) -> bool:
         if item.get("is_dir") is not None:
-            return bool(item.get("is_dir"))
+            return Cloud115Adapter._as_bool(item.get("is_dir"))
         return not item.get("fid")
 
     def _resolve_folder(self, segments: list[str]) -> str:
@@ -348,8 +384,10 @@ class Cloud115Adapter(CloudAdapter):
         visited: set[str] = set()
         while stack:
             folder_id, prefix = stack.pop(0)
-            if folder_id in visited or len(visited) > 2000:
+            if folder_id in visited:
                 continue
+            if len(visited) >= 2000:
+                raise RuntimeError("115 目录数量超过 2000 上限，已中止遍历以免误标缺失")
             visited.add(folder_id)
             for item in self._list_folder(folder_id):
                 name = str(item.get("n") or item.get("name") or "")
@@ -408,6 +446,8 @@ class Cloud115Adapter(CloudAdapter):
                     headers={"User-Agent": USER_AGENT, "Referer": "https://115.com/"},
                 )
                 return
+            if any(token in content_type for token in ("text/html", "text/plain", "application/xml")):
+                raise RuntimeError("115 下载返回了错误页面而非媒体文件")
             with Path(local_path).open("wb") as output:
                 for chunk in response.iter_bytes(65536):
                     output.write(chunk)
@@ -434,6 +474,7 @@ class QuarkAdapter(CloudAdapter):
     def _list_folder(self, fid: str) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         page_size = 100
+        completed = False
         for page in range(1, 51):
             response = self.client.get(
                 f"{self.base_url}/1/clouddrive/file/sort",
@@ -461,12 +502,20 @@ class QuarkAdapter(CloudAdapter):
             batch = [item for item in (raw_rows or []) if isinstance(item, dict)]
             rows.extend(batch)
             if len(batch) < page_size:
+                completed = True
                 break
+        if not completed:
+            raise RuntimeError("夸克网盘目录分页超过 50 页上限，已中止遍历以免误标缺失")
         return rows
 
     @staticmethod
     def _is_folder(item: dict[str, Any]) -> bool:
-        return bool(item.get("dir")) or item.get("file_type") == 0
+        directory = item.get("dir")
+        if directory is not None:
+            if isinstance(directory, str):
+                return directory.strip().lower() in {"1", "true", "yes", "y"}
+            return bool(directory)
+        return item.get("file_type") in {0, "0"}
 
     def _resolve_folder(self, segments: list[str]) -> str:
         folder = "0"
@@ -491,8 +540,10 @@ class QuarkAdapter(CloudAdapter):
         visited: set[str] = set()
         while stack:
             folder_id, prefix = stack.pop(0)
-            if folder_id in visited or len(visited) > 2000:
+            if folder_id in visited:
                 continue
+            if len(visited) >= 2000:
+                raise RuntimeError("夸克网盘目录数量超过 2000 上限，已中止遍历以免误标缺失")
             visited.add(folder_id)
             for item in self._list_folder(folder_id):
                 name = str(item.get("file_name") or item.get("name") or "")

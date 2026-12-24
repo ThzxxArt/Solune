@@ -1,7 +1,7 @@
 [plugin]
 id = "recommend.similar"
 name = "相似推荐打分器"
-version = "0.1.5"
+version = "0.1.6"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 entry = "solune_recommend_similar:plugin"

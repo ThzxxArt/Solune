@@ -24,14 +24,16 @@ LICENSE_PATTERN = re.compile(r"^License-Expression: (.+)$", re.MULTILINE)
 PYTHON_PATTERN = re.compile(r"^Requires-Python: (.+)$", re.MULTILINE)
 EXTERNAL_PLUGIN_DEP = re.compile(r"^Requires-Dist: solune-plugin", re.MULTILINE)
 
+MIGRATION_ASSETS = [
+    path.relative_to(REPO / "backend" / "src").as_posix()
+    for path in sorted((REPO / "backend" / "src" / "solune" / "migrations" / "versions").glob("*.py"))
+]
 REQUIRED_SOLUNE_ASSETS = [
     "solune/_static/web/index.html",
     "solune/_static/web/manifest.webmanifest",
     "solune/_static/admin/index.html",
     "solune/migrations/env.py",
-    "solune/migrations/versions/0001_initial_schema.py",
-    "solune/migrations/versions/0002_intro_marks.py",
-    "solune/migrations/versions/0003_m3_ecosystem.py",
+    *MIGRATION_ASSETS,
     "solune_plugin_sdk/__init__.py",
     "solune_plugin_sdk/py.typed",
 ]

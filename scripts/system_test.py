@@ -691,15 +691,18 @@ class FakeServices:
             handler._json({"choices": [{"message": {"content": content}}]})
             return
         if path == "/dandanplay/api/v2/search/episodes" and method == "GET":
+            if not handler.headers.get("X-AppId") or not handler.headers.get("X-Signature"):
+                handler._json({"error": "missing auth"}, status=403)
+                return
             handler._json({"animes": [{"episodes": [{"episodeId": 777, "episodeTitle": "第1集"}]}]})
             return
         if path.startswith("/dandanplay/api/v2/comment/") and method == "GET":
             handler._json(
                 {
                     "comments": [
-                        {"t": 0.1, "c": 16777215, "m": 1, "content": "弹幕一"},
-                        {"t": 0.1, "c": 16777215, "m": 1, "content": "弹幕一"},
-                        {"t": 1.2, "c": 16711680, "m": 1, "content": "弹幕二"},
+                        {"cid": 1, "p": "0.1,1,16777215,1", "m": "弹幕一"},
+                        {"cid": 2, "p": "0.1,1,16777215,2", "m": "弹幕一"},
+                        {"cid": 3, "p": "1.2,1,16711680,3", "m": "弹幕二"},
                     ]
                 }
             )
@@ -1758,8 +1761,8 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
             {
                 "enabled": True,
                 "base_url": f"{fake.base_url}/dandanplay",
-                "app_id": "",
-                "app_secret": "",
+                "app_id": "test-app",
+                "app_secret": "test-secret",
             },
         )
         danmaku_live = api.get(f"/api/v1/items/{episode['id']}/danmaku", params={"refresh": "true"}).json()

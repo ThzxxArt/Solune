@@ -405,6 +405,12 @@ async def _run_quiet(args: list[str], timeout: float = 30.0) -> tuple[int, bytes
             proc.kill()
         await proc.wait()
         return 124, b""
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        raise
     return proc.returncode or 0, out or b""
 
 
@@ -464,7 +470,7 @@ async def extract_frames(
     code, out = await _run_quiet(args, timeout=timeout)
     if code != 0 or not out:
         return []
-    return pcm_to_frames(out)
+    return await asyncio.to_thread(pcm_to_frames, out)
 
 
 # --------------------------------------------------------------------------- #
@@ -477,6 +483,7 @@ class IntroDetectionService:
 
     def __init__(self, ctx: AppContext) -> None:
         self.ctx = ctx
+        self._locks: dict[str, asyncio.Lock] = {}
 
     @staticmethod
     def cache_key(target_id: str) -> str:
@@ -594,7 +601,8 @@ class IntroDetectionService:
                 count=len(hits),
             )
         elif len(intro_frames) >= 2:
-            result.intro = detect_cross_episode(
+            result.intro = await asyncio.to_thread(
+                detect_cross_episode,
                 intro_frames,
                 window_seconds=min(float(SCAN_WINDOW_SECONDS), 180.0),
                 episode_durations_ms=intro_durations,
@@ -610,7 +618,8 @@ class IntroDetectionService:
                 count=len(hits),
             )
         elif len(outro_frames) >= 2:
-            result.outro = detect_cross_episode(
+            result.outro = await asyncio.to_thread(
+                detect_cross_episode,
                 outro_frames,
                 window_seconds=min(float(SCAN_WINDOW_SECONDS), 180.0),
                 episode_durations_ms=outro_durations,
@@ -626,14 +635,21 @@ class IntroDetectionService:
     async def detect_and_cache(
         self, session: AsyncSession, item: MediaItem, target_id: str, *, refresh: bool = False
     ) -> dict[str, Any]:
-        if not refresh:
-            cached = await self.detect_cached(session, target_id)
-            if cached:
-                return cached
-        result = await self.detect(session, item)
-        payload = result.to_dict()
-        await self.ctx.metadata.cache_set(
-            session, self.cache_key(target_id), "intro-detect", payload, ttl_days=7
-        )
-        await session.commit()
-        return payload
+        # Single-flight per target so concurrent requests do not launch duplicate ffmpeg pipelines.
+        lock = self._locks.setdefault(target_id, asyncio.Lock())
+        async with lock:
+            if not refresh:
+                cached = await self.detect_cached(session, target_id)
+                if cached:
+                    return cached
+            result = await self.detect(session, item)
+            payload = result.to_dict()
+            await self.ctx.metadata.cache_set(
+                session, self.cache_key(target_id), "intro-detect", payload, ttl_days=7
+            )
+            await session.commit()
+            if len(self._locks) > 256:
+                for key in list(self._locks):
+                    if key != target_id and not self._locks[key].locked():
+                        self._locks.pop(key, None)
+            return payload

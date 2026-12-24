@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.5"
+USER_AGENT = "Solune/0.1.6"
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 
 
@@ -30,32 +30,36 @@ def normalize_search(payload: Any, context: dict[str, Any]) -> list[dict[str, An
         else:
             language = str(lang or "")
         file_list = row.get("filelist") if isinstance(row.get("filelist"), list) else []
-        first_file = file_list[0] if file_list and isinstance(file_list[0], dict) else {}
-        filename = str(
-            first_file.get("f_name")
-            or first_file.get("f")
-            or first_file.get("filename")
-            or row.get("filename")
-            or row.get("f_name")
-            or row.get("videoname")
-            or row.get("native_name")
-            or ""
-        )
+        file_entries = [item for item in file_list if isinstance(item, dict)] or [{}]
         try:
             downloads = int(row.get("vote_score") or 0)
         except (TypeError, ValueError):
             downloads = 0
-        out.append(
-            {
-                "id": str(row["id"]),
-                "title": str(row.get("videoname") or row.get("native_name") or context.get("title") or ""),
-                "language": language,
-                "release": str(row.get("videoname") or row.get("native_name") or filename),
-                "format": filename.rsplit(".", 1)[-1].lower() if "." in filename else "",
-                "downloads": downloads,
-                "payload": {"id": row["id"]},
-            }
-        )
+        for index, first_file in enumerate(file_entries):
+            filename = str(
+                first_file.get("f_name")
+                or first_file.get("f")
+                or first_file.get("filename")
+                or row.get("filename")
+                or row.get("f_name")
+                or row.get("videoname")
+                or row.get("native_name")
+                or ""
+            )
+            result_id = str(row["id"]) if len(file_entries) == 1 else f"{row['id']}:{index}"
+            out.append(
+                {
+                    "id": result_id,
+                    "title": str(
+                        row.get("videoname") or row.get("native_name") or context.get("title") or ""
+                    ),
+                    "language": language,
+                    "release": str(row.get("videoname") or row.get("native_name") or filename),
+                    "format": filename.rsplit(".", 1)[-1].lower() if "." in filename else "",
+                    "downloads": downloads,
+                    "payload": {"id": row["id"], "file_name": filename, "index": index},
+                }
+            )
     return out
 
 
@@ -115,21 +119,60 @@ class AssrtProvider:
         sub = data.get("sub") if isinstance(data, dict) else None
         subs = sub.get("subs") if isinstance(sub, dict) else None
         files: list[dict[str, Any]] = []
+        seen_files: set[str] = set()
         for entry in subs or []:
             if not isinstance(entry, dict):
                 continue
             if isinstance(entry.get("filelist"), list):
-                files.extend(item for item in entry["filelist"] if isinstance(item, dict) and item.get("url"))
+                for item in entry["filelist"]:
+                    if not isinstance(item, dict) or not item.get("url"):
+                        continue
+                    mark = str(item.get("url"))
+                    if mark in seen_files:
+                        continue
+                    seen_files.add(mark)
+                    files.append(item)
             if entry.get("url"):
+                mark = str(entry.get("url"))
+                if mark not in seen_files:
+                    seen_files.add(mark)
+                    files.append(
+                        {
+                            "url": entry.get("url"),
+                            "f_name": entry.get("f_name") or entry.get("f") or entry.get("filename") or "",
+                        }
+                    )
+        if not files and isinstance(sub, dict):
+            # Older/alternate detail responses put the file fields directly under ``sub``.
+            direct_files = sub.get("filelist") if isinstance(sub.get("filelist"), list) else []
+            for item in direct_files:
+                if isinstance(item, dict) and item.get("url"):
+                    files.append(item)
+            if sub.get("url"):
                 files.append(
                     {
-                        "url": entry.get("url"),
-                        "f_name": entry.get("f_name") or entry.get("f") or entry.get("filename") or "",
+                        "url": sub.get("url"),
+                        "f_name": sub.get("f_name") or sub.get("f") or sub.get("filename") or "",
                     }
                 )
         if not files:
             raise RuntimeError("Assrt 未返回可下载的字幕文件")
-        target = files[0]
+        wanted_name = str(payload.get("file_name") or "").strip().casefold()
+        target = None
+        if wanted_name:
+            target = next(
+                (
+                    item
+                    for item in files
+                    if str(item.get("f_name") or item.get("f") or item.get("filename") or "")
+                    .strip()
+                    .casefold()
+                    == wanted_name
+                ),
+                None,
+            )
+        if target is None:
+            target = files[0]
         url = str(target.get("url") or "")
         if not url:
             raise RuntimeError("Assrt 字幕地址为空")

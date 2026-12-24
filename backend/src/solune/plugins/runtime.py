@@ -38,14 +38,6 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger("solune.plugins")
 
-_TABLE_REF = re.compile(
-    r"(?i)\b(from|join|into|update|table(?:\s+if\s+(?:not\s+)?exists)?|exists)\s+"
-    r"(?:if\s+(?:not\s+)?exists\s+)?(?:main\s*\.\s*)?[`\"\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\]]?"
-)
-_INDEX_ON = re.compile(
-    r"(?i)\bindex\b[\s\S]*?\bon\s+(?:main\s*\.\s*)?[`\"\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\]]?"
-)
-_SQL_COMMENT_RE = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
 _ALLOWED_SQL_STARTS = {
     "select",
     "with",
@@ -57,7 +49,6 @@ _ALLOWED_SQL_STARTS = {
     "drop",
     "alter",
 }
-_CREATE_OBJECTS = {"table", "index", "unique", "temp", "temporary"}
 _SQL_WORDS = {
     "select",
     "values",
@@ -86,10 +77,15 @@ _SQL_WORDS = {
 # --------------------------------------------------------------------------- #
 
 
-def _sql_tokens(sql: str) -> list[tuple[str, str]]:
-    """Small SQL lexer used to spot comma-separated tables in FROM clauses."""
+def _lex_sql(sql: str) -> list[tuple[str, str, int, int]]:
+    """Tokenize SQL while ignoring comments and preserving string literals.
 
-    tokens: list[tuple[str, str]] = []
+    Each token is ``(kind, value, start, end)``.  Comments are skipped so a table
+    name mentioned in a comment or a string literal is never misread as a table
+    reference, while semicolons inside literals/comments are not statement breaks.
+    """
+
+    tokens: list[tuple[str, str, int, int]] = []
     index = 0
     length = len(sql)
     while index < length:
@@ -97,8 +93,16 @@ def _sql_tokens(sql: str) -> list[tuple[str, str]]:
         if char.isspace():
             index += 1
             continue
+        if char == "-" and index + 1 < length and sql[index + 1] == "-":
+            newline = sql.find("\n", index + 2)
+            index = length if newline == -1 else newline + 1
+            continue
+        if char == "/" and index + 1 < length and sql[index + 1] == "*":
+            end = sql.find("*/", index + 2)
+            index = length if end == -1 else end + 2
+            continue
         if char == "'":
-            # SQL string literal ('' escapes a quote); content is not SQL structure.
+            start = index
             index += 1
             while index < length:
                 if sql[index] == "'":
@@ -108,9 +112,10 @@ def _sql_tokens(sql: str) -> list[tuple[str, str]]:
                     index += 1
                     break
                 index += 1
-            tokens.append(("string", ""))
+            tokens.append(("string", "", start, index))
             continue
         if char == '"':
+            start = index
             index += 1
             value: list[str] = []
             while index < length:
@@ -123,39 +128,47 @@ def _sql_tokens(sql: str) -> list[tuple[str, str]]:
                     break
                 value.append(sql[index])
                 index += 1
-            tokens.append(("ident", "".join(value)))
+            tokens.append(("ident", "".join(value), start, index))
             continue
         if char == "`":
+            start = index
             end = sql.find("`", index + 1)
             if end == -1:
-                tokens.append(("ident", sql[index + 1 :]))
+                tokens.append(("ident", sql[index + 1 :], start, length))
                 break
-            tokens.append(("ident", sql[index + 1 : end]))
+            tokens.append(("ident", sql[index + 1 : end], start, end + 1))
             index = end + 1
             continue
         if char == "[":
+            start = index
             end = sql.find("]", index + 1)
             if end == -1:
-                tokens.append(("ident", sql[index + 1 :]))
+                tokens.append(("ident", sql[index + 1 :], start, length))
                 break
-            tokens.append(("ident", sql[index + 1 : end]))
+            tokens.append(("ident", sql[index + 1 : end], start, end + 1))
             index = end + 1
             continue
         if char.isalpha() or char == "_":
             start = index
             while index < length and (sql[index].isalnum() or sql[index] in "_$"):
                 index += 1
-            tokens.append(("word", sql[start:index]))
+            tokens.append(("word", sql[start:index], start, index))
             continue
         if char.isdigit():
             start = index
             while index < length and (sql[index].isalnum() or sql[index] == "."):
                 index += 1
-            tokens.append(("number", sql[start:index]))
+            tokens.append(("number", sql[start:index], start, index))
             continue
-        tokens.append(("punct", char))
+        tokens.append(("punct", char, index, index + 1))
         index += 1
     return tokens
+
+
+def _sql_tokens(sql: str) -> list[tuple[str, str]]:
+    """Small SQL lexer used to inspect identifiers outside strings/comments."""
+
+    return [(kind, value) for kind, value, _start, _end in _lex_sql(sql)]
 
 
 class PluginDB:
@@ -167,9 +180,12 @@ class PluginDB:
     """
 
     def __init__(self, plugin_id: str, sessionmaker: Any) -> None:
-        safe = re.sub(r"[^a-z0-9]", "_", plugin_id.lower())
+        safe = re.sub(r"[^a-z0-9_]", "_", plugin_id.lower())[:40]
+        # SDK ids may contain '.', '-' and '_', which a simple replacement maps to the same
+        # prefix (metadata.tmdb / metadata-tmdb / metadata_tmdb). A digest keeps namespaces unique.
+        digest = hashlib.sha256(plugin_id.encode("utf-8")).hexdigest()[:8]
         self.plugin_id = plugin_id
-        self.prefix = f"px_{safe}__"
+        self.prefix = f"px_{safe}_{digest}__"
         self._sessionmaker = sessionmaker
 
     def _check_comma_tables(self, sql: str) -> None:
@@ -207,8 +223,28 @@ class PluginDB:
                 cursor = index + 1
                 if cursor >= len(tokens):
                     continue
-                if tokens[cursor] == ("punct", "("):
+                probe = cursor
+                while probe < len(tokens) and tokens[probe] == ("punct", "("):
+                    probe += 1
+                if (
+                    probe < len(tokens)
+                    and tokens[probe][0] == "word"
+                    and tokens[probe][1].lower()
+                    in {
+                        "select",
+                        "with",
+                        "values",
+                    }
+                ):
                     continue  # subquery: its own FROM clause is checked separately
+                if probe < len(tokens) and tokens[probe] == ("punct", "("):
+                    continue
+                if probe < len(tokens) and tokens[probe][0] in {"word", "ident"}:
+                    cursor = probe
+                elif cursor < len(tokens) and tokens[cursor][0] in {"word", "ident"}:
+                    pass
+                else:
+                    continue
                 if (
                     tokens[cursor][0] in {"word", "ident"}
                     and tokens[cursor][1].lower() == "main"
@@ -230,27 +266,40 @@ class PluginDB:
         if not isinstance(sql, str) or not sql.strip():
             raise PermissionError("SQL statement is empty")
         prepared = sql.replace("{p}", self.prefix).strip()
-        while prepared.endswith(";"):
-            prepared = prepared[:-1].rstrip()
-        cleaned = _SQL_COMMENT_RE.sub(" ", prepared).strip()
-        if ";" in cleaned:
-            raise PermissionError(f"plugin {self.plugin_id!r} may only execute a single SQL statement")
-        words = re.findall(r"[A-Za-z_]+", cleaned)
-        if not words:
+        lexed = _lex_sql(prepared)
+        tokens = [(kind, value) for kind, value, _start, _end in lexed]
+        if not tokens:
             raise PermissionError("SQL statement is empty")
-        first = words[0].lower()
+
+        semicolons = [index for index, (kind, value) in enumerate(tokens) if kind == "punct" and value == ";"]
+        if semicolons:
+            trailing = len(tokens)
+            while trailing > 0 and tokens[trailing - 1] == ("punct", ";"):
+                trailing -= 1
+            if any(index < trailing for index in semicolons):
+                raise PermissionError(f"plugin {self.plugin_id!r} may only execute a single SQL statement")
+            # Drop trailing semicolons (and only those) while preserving comments/literals.
+            spans = [lexed[index][2:4] for index in semicolons]
+            for start, end in reversed(spans):
+                prepared = prepared[:start] + prepared[end:]
+            prepared = prepared.strip()
+
+        first_kind, first_value = tokens[0]
+        if first_kind != "word":
+            raise PermissionError(f"plugin {self.plugin_id!r} may only execute SQL statements")
+        first = first_value.lower()
         if first not in _ALLOWED_SQL_STARTS:
             raise PermissionError(f"plugin {self.plugin_id!r} may not run {first.upper()} statements")
-        second = words[1].lower() if len(words) > 1 else ""
+        second = tokens[1][1].lower() if len(tokens) > 1 and tokens[1][0] in {"word", "ident"} else ""
         if first == "create":
-            target = words[2].lower() if len(words) > 2 else ""
+            third = tokens[2][1].lower() if len(tokens) > 2 and tokens[2][0] in {"word", "ident"} else ""
             if second in {"temp", "temporary"}:
-                if target != "table":
+                if third != "table":
                     raise PermissionError(
                         f"plugin {self.plugin_id!r} may only create tables/indexes in its namespace"
                     )
             elif second == "unique":
-                if target != "index":
+                if third != "index":
                     raise PermissionError(
                         f"plugin {self.plugin_id!r} may only create tables/indexes in its namespace"
                     )
@@ -262,24 +311,93 @@ class PluginDB:
             raise PermissionError(
                 f"plugin {self.plugin_id!r} may only manage tables/indexes in its namespace"
             )
-        for match in _TABLE_REF.finditer(cleaned):
-            name = match.group(2).lower()
-            if name in _SQL_WORDS:
+
+        self._check_table_references(tokens)
+        self._check_comma_tables(prepared)
+        return prepared
+
+    def _read_table_name(self, tokens: list[tuple[str, str]], start: int) -> str | None:
+        index = start
+        while (
+            index < len(tokens)
+            and tokens[index][0] == "word"
+            and tokens[index][1].lower()
+            in {
+                "if",
+                "not",
+                "exists",
+                "only",
+            }
+        ):
+            index += 1
+        if index >= len(tokens):
+            return None
+        kind, value = tokens[index]
+        if kind == "punct" and value == "(":
+            # ``FROM (users)`` is valid SQLite table syntax; only treat it as a subquery
+            # when the first keyword inside the parentheses is SELECT/WITH/VALUES.
+            probe = index
+            while probe < len(tokens) and tokens[probe] == ("punct", "("):
+                probe += 1
+            if (
+                probe < len(tokens)
+                and tokens[probe][0] == "word"
+                and tokens[probe][1].lower()
+                in {
+                    "select",
+                    "with",
+                    "values",
+                }
+            ):
+                return None
+            if probe >= len(tokens):
+                return None
+            kind, value = tokens[probe]
+        if kind not in {"word", "ident"}:
+            return None
+        if (
+            value.lower() == "main"
+            and index + 2 < len(tokens)
+            and tokens[index + 1] == ("punct", ".")
+            and tokens[index + 2][0] in {"word", "ident"}
+        ):
+            return tokens[index + 2][1].lower()
+        if value.lower() in _SQL_WORDS:
+            return None
+        return value.lower()
+
+    def _require_prefix(self, name: str) -> None:
+        if name in _SQL_WORDS or name.startswith(self.prefix):
+            return
+        raise PermissionError(
+            f"plugin {self.plugin_id!r} may only touch tables prefixed with {self.prefix!r}"
+        )
+
+    def _check_table_references(self, tokens: list[tuple[str, str]]) -> None:
+        for index, (kind, value) in enumerate(tokens):
+            if kind != "word":
                 continue
-            if not name.startswith(self.prefix):
-                raise PermissionError(
-                    f"plugin {self.plugin_id!r} may only touch tables prefixed with {self.prefix!r}"
-                )
-        for match in _INDEX_ON.finditer(cleaned):
-            name = match.group(1).lower()
-            if name in _SQL_WORDS:
-                continue
-            if not name.startswith(self.prefix):
-                raise PermissionError(
-                    f"plugin {self.plugin_id!r} may only touch tables prefixed with {self.prefix!r}"
-                )
-        self._check_comma_tables(cleaned)
-        return cleaned
+            low = value.lower()
+            if low in {"from", "join", "into", "update", "table"}:
+                name = self._read_table_name(tokens, index + 1)
+                if name is not None:
+                    self._require_prefix(name)
+            elif low == "rename":
+                if (
+                    index + 1 < len(tokens)
+                    and tokens[index + 1][0] == "word"
+                    and tokens[index + 1][1].lower() == "to"
+                ):
+                    name = self._read_table_name(tokens, index + 2)
+                    if name is not None:
+                        self._require_prefix(name)
+            elif low == "index":
+                for cursor in range(index + 1, len(tokens)):
+                    if tokens[cursor][0] == "word" and tokens[cursor][1].lower() == "on":
+                        name = self._read_table_name(tokens, cursor + 1)
+                        if name is not None:
+                            self._require_prefix(name)
+                        break
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> int:
         prepared = self._prepare(sql)
@@ -289,9 +407,17 @@ class PluginDB:
             return int(result.rowcount or 0)
 
     async def executescript(self, sql: str) -> None:
-        for statement in [part.strip() for part in sql.split(";")]:
-            if statement:
-                await self.execute(statement)
+        statements: list[str] = []
+        last = 0
+        for kind, value, start, end in _lex_sql(sql):
+            if kind == "punct" and value == ";":
+                statements.append(sql[last:start])
+                last = end
+        statements.append(sql[last:])
+        for statement in statements:
+            if not _sql_tokens(statement):
+                continue
+            await self.execute(statement)
 
     async def fetch_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         prepared = self._prepare(sql)
@@ -320,7 +446,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.5 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.6 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:
@@ -378,20 +504,19 @@ class GuardedHttp:
             next_host = (urlparse(next_url).hostname or "").lower().rstrip(".")
             if next_host != original_host:
                 headers = request_kwargs.get("headers")
-                if isinstance(headers, dict):
-                    request_kwargs["headers"] = {
-                        key: value
-                        for key, value in headers.items()
-                        if key.lower()
-                        not in {
-                            "authorization",
-                            "cookie",
-                            "api-key",
-                            "x-api-key",
-                            "x-auth-token",
-                            "proxy-authorization",
-                        }
+                if headers is not None:
+                    entries = headers.items() if hasattr(headers, "items") else headers
+                    sensitive = {
+                        "authorization",
+                        "cookie",
+                        "api-key",
+                        "x-api-key",
+                        "x-auth-token",
+                        "proxy-authorization",
                     }
+                    request_kwargs["headers"] = [
+                        (str(key), str(value)) for key, value in entries if str(key).lower() not in sensitive
+                    ]
             with contextlib.suppress(Exception):
                 await last_response.aclose()
             current_url = next_url
@@ -705,6 +830,11 @@ class PluginRuntime:
         state.record.enabled = True
         if plugin_id in self._discovered:
             state.plugin = self._discovered[plugin_id].obj
+            if self._discovered[plugin_id].error:
+                state.status = "error"
+                state.error = self._discovered[plugin_id].error
+                await self._set_status(plugin_id, "error", state.error)
+                return state
         await self._start_plugin(state)
         return state
 
@@ -872,6 +1002,8 @@ class PluginRuntime:
                     continue
                 was_running = state.status == "running"
                 previous_plugin = state.plugin
+                # Keep state pointing at the freshly loaded record so permissions/version stay in sync.
+                state.record = record
                 state.manifest = discovered.manifest
                 state.source = discovered.source
                 state.ui_dir = Path(discovered.path) if discovered.path else None
@@ -1021,6 +1153,12 @@ class PluginRuntime:
     async def _start_plugin(self, state: PluginState) -> None:
         pid = state.record.id
         manifest = state.manifest
+        if state.plugin is None:
+            msg = state.error or "plugin entry could not be loaded"
+            state.status = "error"
+            state.error = msg
+            await self._set_status(pid, "error", msg)
+            return
         if self._states_dependency_error(state):
             msg = self._states_dependency_error(state) or ""
             state.status = "error"

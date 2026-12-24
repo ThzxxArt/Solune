@@ -83,6 +83,9 @@ def parse_device_description(xml_text: str, location: str) -> CastDevice | None:
             udn = text
         elif name == "deviceType" and text and "MediaRenderer" in text:
             device_type = "MediaRenderer"
+    parsed_location = urlparse(location)
+    if parsed_location.scheme not in {"http", "https"} or not parsed_location.hostname:
+        return None
     # Find the AVTransport service block.
     for service in root.iter():
         if _local_name(service.tag) != "service":
@@ -97,11 +100,17 @@ def parse_device_description(xml_text: str, location: str) -> CastDevice | None:
             elif child_name == "controlURL":
                 service_control = value
         if "AVTransport" in service_type and service_control:
-            control_url = urljoin(location, service_control)
+            candidate = urljoin(location, service_control)
+            parsed_control = urlparse(candidate)
+            if (
+                parsed_control.scheme in {"http", "https"}
+                and (parsed_control.hostname or "").lower() == (parsed_location.hostname or "").lower()
+            ):
+                control_url = candidate
             break
     if not friendly or not control_url:
         return None
-    parsed = urlparse(location)
+    parsed = parsed_location
     device_id = udn.rsplit(":", 1)[-1] if udn else parsed.hostname or friendly
     return CastDevice(
         id=device_id,
@@ -199,11 +208,14 @@ class CastService:
                 return list(self._devices.values())
             locations = await asyncio.to_thread(_ssdp_discover, timeout)
             devices: dict[str, CastDevice] = {}
-            async with httpx.AsyncClient(timeout=httpx.Timeout(4.0)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(4.0), follow_redirects=False) as client:
                 for location in locations:
+                    parsed_location = urlparse(location)
+                    if parsed_location.scheme not in {"http", "https"} or not parsed_location.hostname:
+                        continue
                     try:
                         response = await client.get(location)
-                        if response.status_code != 200:
+                        if response.status_code != 200 or len(response.text) > 256 * 1024:
                             continue
                         device = parse_device_description(response.text, location)
                     except Exception as exc:

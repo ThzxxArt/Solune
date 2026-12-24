@@ -10,6 +10,7 @@ from typing import Any
 
 from solune_plugin_sdk import Plugin, PluginContext
 
+DEFAULT_BASE_URL = "https://api.openai.com/v1"
 ALLOWED_KINDS = ["movie", "series", "variety", "short_drama", "short_video", "music", "photo"]
 MAX_CHUNK_CHARS = 120_000
 INTERPRET_CACHE_TTL = 7 * 86400
@@ -69,12 +70,16 @@ def normalize_interpretation(data: dict[str, Any]) -> dict[str, Any]:
             return None
         return year if 1900 <= year <= 2100 else None
 
+    year_from = _year(data.get("yearFrom"))
+    year_to = _year(data.get("yearTo"))
+    if year_from is not None and year_to is not None and year_from > year_to:
+        year_from, year_to = year_to, year_from
     return {
         "keywords": keywords,
         "kinds": kinds,
         "genres": genres,
-        "yearFrom": _year(data.get("yearFrom")),
-        "yearTo": _year(data.get("yearTo")),
+        "yearFrom": year_from,
+        "yearTo": year_to,
         "explanation": str(data.get("explanation") or ""),
     }
 
@@ -154,16 +159,19 @@ class AiProvider:
 
     @property
     def base_url(self) -> str:
-        return str(self.ctx.config.get("base_url") or "https://api.openai.com/v1").rstrip("/")
+        return str(self.ctx.config.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
 
     @property
     def model(self) -> str:
         return str(self.ctx.config.get("model") or "gpt-4o-mini").strip() or "gpt-4o-mini"
 
     def _ready(self) -> bool:
-        return bool(self.ctx.config.get("enabled", True)) and bool(
-            str(self.ctx.config.get("api_key") or "").strip()
-        )
+        if not self.ctx.config.get("enabled", True):
+            return False
+        if str(self.ctx.config.get("api_key") or "").strip():
+            return True
+        # Self-hosted OpenAI-compatible endpoints (Ollama / LM Studio / vLLM) commonly need no key.
+        return self.base_url != DEFAULT_BASE_URL
 
     @staticmethod
     def _content_text(content: Any) -> str:
@@ -186,12 +194,12 @@ class AiProvider:
             timeout = 40.0
         timeout = max(1.0, min(300.0, timeout))
         api_key = str(self.ctx.config.get("api_key") or "").strip()
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
         response = await self.ctx.http.post(
             f"{self.base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
+            headers=headers,
             json={"model": self.model, "messages": messages, "temperature": 0.2},
             timeout=timeout,
         )

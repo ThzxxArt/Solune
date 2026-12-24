@@ -134,6 +134,12 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
             proc.kill()
         await proc.wait()
         return None
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        raise
     if proc.returncode != 0 or not stdout:
         return None
     try:
@@ -327,6 +333,12 @@ async def extract_video_frame(
             proc.kill()
         await proc.wait()
         return False
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        raise
     return proc.returncode == 0 and target.exists() and target.stat().st_size > 0
 
 
@@ -336,9 +348,22 @@ async def ffmpeg_available(settings: Settings) -> bool:
             proc = await asyncio.create_subprocess_exec(
                 binary, "-version", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
             )
+        except (FileNotFoundError, OSError):
+            return False
+        try:
             code = await asyncio.wait_for(proc.wait(), timeout=5)
-            if code != 0:
-                return False
-        except (FileNotFoundError, OSError, TimeoutError):
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
+            return False
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
+            raise
+        if code != 0:
             return False
     return True

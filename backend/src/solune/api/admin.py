@@ -34,7 +34,7 @@ from ..models import (
     User,
     utcnow,
 )
-from ..naming import to_sort_title
+from ..naming import like_contains, to_sort_title
 from ..plugins.sandbox import sandbox_status
 from ..probe import ffmpeg_available
 from ..security import hash_password
@@ -85,7 +85,7 @@ class LibraryUpdateRequest(BaseModel):
     icon: str | None = Field(default=None, max_length=64)
     sortOrder: int | None = None
     options: dict[str, Any] | None = None
-    paths: list[LibraryPathInput] | None = None
+    paths: list[LibraryPathInput] | None = Field(default=None, min_length=1)
     visibility: str | None = None
     allowedUserIds: list[str] | None = None
 
@@ -167,14 +167,14 @@ async def _validate_paths(
         storage = storages.get(storage_id)
         if storage is None:
             raise api_error(422, "invalid_storage", f"存储不存在：{storage_id}")
+        if not getattr(storage, "enabled", True):
+            raise api_error(422, "invalid_path", f"存储已停用：{storage.name}")
         if storage.plugin_id in ("", "local"):
             expanded = Path(raw).expanduser()
             if not expanded.is_dir():
                 raise api_error(422, "invalid_path", f"路径不存在或不是目录：{raw}")
             resolved = str(expanded.resolve())
         else:
-            if not getattr(storage, "enabled", True):
-                raise api_error(422, "invalid_path", f"存储已停用：{storage.name}")
             remote_path = raw if raw.startswith("/") else f"/{raw}"
             try:
                 backend = ctx.storages.backend_for(
@@ -200,6 +200,14 @@ async def _validate_paths(
         else:
             exclude = [item.strip() for item in entry.exclude if item.strip()]
         out.append((storage_id, resolved, exclude))
+    for index, (storage_id, root_path, _exclude) in enumerate(out):
+        current = Path(root_path)
+        for other_id, other_root, _other_exclude in out[index + 1 :]:
+            if other_id != storage_id:
+                continue
+            other = Path(other_root)
+            if current == other or current in other.parents or other in current.parents:
+                raise api_error(422, "duplicate_path", f"路径重复或相互包含：{root_path} 与 {other_root}")
     return out
 
 
@@ -925,8 +933,11 @@ async def admin_list_items(
     if status:
         conditions.append(MediaItem.status == status)
     if q and q.strip():
-        like = f"%{q.strip()}%"
-        conditions.append(MediaItem.title.like(like) | func.coalesce(MediaItem.original_title, "").like(like))
+        like = like_contains(q.strip())
+        conditions.append(
+            MediaItem.title.like(like, escape="!")
+            | func.coalesce(MediaItem.original_title, "").like(like, escape="!")
+        )
     total = int(
         (await db.execute(select(func.count()).select_from(MediaItem).where(*conditions))).scalar_one()
     )
@@ -986,7 +997,7 @@ async def admin_create_user(
     user = User(
         username=username,
         display_name=(body.displayName or username).strip()[:64] or username,
-        password_hash=hash_password(body.password),
+        password_hash=await asyncio.to_thread(hash_password, body.password),
         role=body.role,
         preferences={},
     )
@@ -1026,7 +1037,7 @@ async def admin_update_user(
         user.disabled = body.disabled
         changes["disabled"] = body.disabled
     if body.password:
-        user.password_hash = hash_password(body.password)
+        user.password_hash = await asyncio.to_thread(hash_password, body.password)
         await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
         changes["password"] = "reset"
     if body.preferences is not None:

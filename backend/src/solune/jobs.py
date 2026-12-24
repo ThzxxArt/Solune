@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .events import EventBus
-from .models import Job, as_utc, utcnow
+from .models import Job, utcnow
 
 logger = structlog.get_logger("solune.jobs")
 
@@ -114,6 +114,7 @@ class JobQueue:
         self._wake = asyncio.Event()
         self._claim_lock = asyncio.Lock()
         self._cancelled: set[str] = set()
+        self._type_sems: dict[str, asyncio.Semaphore] = {}
         self._started = False
 
     # -- lifecycle --------------------------------------------------------------
@@ -167,7 +168,8 @@ class JobQueue:
         payload = payload or {}
         if queue not in self.QUEUE_SIZES:
             queue = "default"
-        async with self._sessionmaker() as session:
+        # Serialize dedupe check + insert so concurrent callers cannot create duplicate active jobs.
+        async with self._claim_lock, self._sessionmaker() as session:
             if dedupe:
                 active = (
                     (
@@ -297,15 +299,24 @@ class JobQueue:
     async def _claim(self, queue: str) -> Job | None:
         async with self._claim_lock, self._sessionmaker() as session:
             now = utcnow()
-            rows = (
-                (await session.execute(select(Job).where(Job.queue == queue, Job.status == "pending")))
+            due = (
+                (
+                    await session.execute(
+                        select(Job)
+                        .where(
+                            Job.queue == queue,
+                            Job.status == "pending",
+                            Job.run_after <= now,
+                        )
+                        .order_by(Job.priority.desc(), Job.created_at.asc())
+                        .limit(1)
+                    )
+                )
                 .scalars()
                 .all()
             )
-            due = [job for job in rows if (as_utc(job.run_after) or now) <= now]
             if not due:
                 return None
-            due.sort(key=lambda j: (-j.priority, j.created_at))
             job = due[0]
             job.status = "running"
             job.started_at = now
@@ -338,7 +349,12 @@ class JobQueue:
         try:
             if spec is None:
                 raise RuntimeError(f"no handler registered for job type {job.type!r}")
-            result = await spec.handler(job.payload, ctx)
+            semaphore = self._type_sems.get(spec.type)
+            if semaphore is None:
+                semaphore = asyncio.Semaphore(max(1, int(spec.max_concurrent or 1)))
+                self._type_sems[spec.type] = semaphore
+            async with semaphore:
+                result = await spec.handler(job.payload, ctx)
             await self.update_job(
                 job.id,
                 status="succeeded",
@@ -358,7 +374,17 @@ class JobQueue:
         except Exception as exc:
             logger.exception("job failed", job_id=job.id, type=job.type)
             error_text = f"{type(exc).__name__}: {exc}"
-            if job.attempts < job.max_attempts:
+            if job.id in self._cancelled:
+                # A cancellation request wins over automatic retry: never reschedule a cancelled job.
+                self._cancelled.discard(job.id)
+                await self.update_job(
+                    job.id,
+                    status="cancelled",
+                    message="已取消",
+                    error=error_text,
+                    finished_at=utcnow(),
+                )
+            elif job.attempts < job.max_attempts:
                 delay = min(300, 5 * (2 ** (job.attempts - 1)))
                 await self.update_job(
                     job.id,

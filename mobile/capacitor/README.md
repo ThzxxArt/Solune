@@ -9,7 +9,7 @@
 - **iOS 原生能力**：内置配置页通过严格 CSP 与 `/healthz` 探测连接自托管服务；`server.allowNavigation: ['*']` 允许动态服务器 origin 在 WebView 内加载，Web 端会把外部 `http/https` 链接交给 `@capacitor/browser`（`SFSafariViewController`），同源 `target="_blank"` 留在应用内；`SoluneFilePlugin`（`MainViewController` 在 `capacitorDidLoad` 注册）通过系统文件导出面板保存下载文件；`AppDelegate` 设置 `.playback` 音频会话以配合后台音频声明。
 - **离线错误恢复**：`server.errorPath: 'error.html'` 在服务器不可达或 HTTP 错误时显示本地错误页，展示当前服务器、一键重试或返回配置页切换服务器；Android 的本地 `localhost` 始终在白名单内。
 - **原生体验**：Android 处理系统返回键（错误页最小化；普通页面 WebView 后退 → 否则最小化任务）、状态栏 / 导航栏墨夜配色、启动页与品牌图标（由 `assets/branding/icon-512.png` 生成）、屏幕安全区域适配；iOS 开启后台音频能力（`UIBackgroundModes: audio`）、深色状态栏与启动图 / 图标；Web 端提供 Media Session 锁屏 / 媒体键控制与离线提示，并修复移动端播放器顶栏布局、安全区与触控手势冲突。
-- **安全设置**：Android `allowBackup=false`；Android 默认仅白名单本地 `localhost`（外部链接走系统浏览器）；为支持用户填写的局域网 HTTP 自托管地址，Android `usesCleartextTraffic=true` 与 iOS `NSAllowsArbitraryLoads=true` 均为全局生效，公网部署强烈建议使用 HTTPS。应用版本 `0.1.5`（`versionCode 6` / iOS `CURRENT_PROJECT_VERSION 6`），包名 `com.thzxxart.solune`，minSdk 22（Android 5.1）、targetSdk 34、iOS 部署目标 13.0。
+- **安全设置**：Android `allowBackup=false`；Android 默认仅白名单本地 `localhost`（外部链接走系统浏览器）；为支持用户填写的局域网 HTTP 自托管地址，Android `usesCleartextTraffic=true` 与 iOS `NSAllowsArbitraryLoads=true` 均为全局生效，公网部署强烈建议使用 HTTPS。应用版本 `0.1.6`（`versionCode 7` / iOS `CURRENT_PROJECT_VERSION 7`），包名 `com.thzxxart.solune`，minSdk 22（Android 5.1）、targetSdk 34、iOS 部署目标 13.0。
 - **前台日志**：`loggingBehavior: 'debug'`（仅 debug 构建输出 Capacitor 日志）。
 
 ## 目录
@@ -37,7 +37,7 @@ cd android
 # 发布请先配置签名 keystore，再执行 ./gradlew assembleRelease 或 bundleRelease
 ```
 
-CI 在 Ubuntu runner 上安装 JDK 17 与 Android SDK 34 后执行 `testDebugUnitTest assembleDebug` 校验 Java / 资源 / Manifest 编译并上传 debug APK（含 `ServerUrlPolicyTest` 6 项 URL 策略单测、`DownloadPolicyTest` 2 项文件保存策略单测及 1 项 Capacitor 模板单元测试，共 9 项）；`release.yml` 在正式 tag 发布时解码 `ANDROID_KEYSTORE_BASE64` Secret 为 `ANDROID_KEYSTORE_FILE` 并配合 `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 构建并签名发布 APK + AAB（`assembleRelease bundleRelease`），并用 `apksigner` 校验 APK、`jarsigner -verify`（校验输出 `jar verified.`）校验 AAB 签名；`app/build.gradle` 在缺少任一签名环境变量时于 `preReleaseBuild` 直接失败，不会静默产出未签名 release 包。正式 tag 缺失必需签名 Secrets 会失败；dry-run 未配置 `ANDROID_KEYSTORE_BASE64` 时会生成临时 keystore 验证整条签名构建链路（配置了正式凭据时则直接用正式 keystore）。
+CI 在 Ubuntu runner 上安装 JDK 17 与 Android SDK 34 后执行 `testDebugUnitTest assembleDebug` 校验 Java / 资源 / Manifest 编译并上传 debug APK（含 `ServerUrlPolicyTest` 6 项 URL 策略单测、`DownloadPolicyTest` 2 项文件保存策略单测及 1 项 Capacitor 模板单元测试，共 9 项）；`release.yml` 在正式 tag 发布时解码 `ANDROID_KEYSTORE_BASE64` Secret 为 `ANDROID_KEYSTORE_FILE` 并配合 `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 构建并签名发布 APK + AAB（`assembleRelease bundleRelease`），并用 `apksigner` 校验 APK、`jarsigner -verify`（校验输出 `jar verified.`）校验 AAB 签名；`app/build.gradle` 在缺少任一签名环境变量时于 `preReleaseBuild` 直接失败，不会静默产出未签名 release 包。正式 tag 缺失必需签名 Secrets 会失败；dry-run 未配置 `ANDROID_KEYSTORE_BASE64` 时会生成临时 keystore 验证整条签名构建链路（配置了正式凭据时则直接用正式 keystore）；若只配置了部分 Android 签名 Secrets（1–3 个），工作流会明确失败提示缺失项。
 
 ## iOS 构建（需 macOS）
 

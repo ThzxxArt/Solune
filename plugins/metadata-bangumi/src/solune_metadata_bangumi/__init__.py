@@ -14,8 +14,15 @@ from solune_plugin_sdk import (
     PluginContext,
 )
 
-USER_AGENT = "Solune/0.1.5 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.6 (https://github.com/ThzxxArt/Solune)"
 SUBJECT_TYPE_ANIME = 2
+SUBJECT_TYPE_LIVE_ACTION = 6
+SUBJECT_TYPES_BY_KIND = {
+    "movie": [SUBJECT_TYPE_ANIME, SUBJECT_TYPE_LIVE_ACTION],
+    "series": [SUBJECT_TYPE_ANIME, SUBJECT_TYPE_LIVE_ACTION],
+    "variety": [SUBJECT_TYPE_ANIME, SUBJECT_TYPE_LIVE_ACTION],
+    "short_drama": [SUBJECT_TYPE_ANIME, SUBJECT_TYPE_LIVE_ACTION],
+}
 EPISODE_PAGE_SIZE = 100
 MAX_EPISODE_PAGES = 20
 SEARCH_CACHE_TTL = 7 * 86400
@@ -163,6 +170,7 @@ class BangumiProvider:
         if not self._enabled() or not query.title.strip():
             return []
         title = query.title.strip()
+        subject_type = SUBJECT_TYPES_BY_KIND.get(query.kind, SUBJECT_TYPE_ANIME)
         cache_key = f"bangumi:search:{self.base_url}:{query.kind}:{title}"
         raw_hits = await self.ctx.kv.get(cache_key)
         if not isinstance(raw_hits, list):
@@ -171,7 +179,7 @@ class BangumiProvider:
                     f"{self.base_url}/v0/search/subjects",
                     params={"limit": 10, "offset": 0},
                     headers=self._headers(),
-                    json={"keyword": title, "filter": {"type": [SUBJECT_TYPE_ANIME]}},
+                    json={"keyword": title, "filter": {"type": subject_type}},
                 )
                 if response.status_code >= 400:
                     return []
@@ -248,7 +256,8 @@ class BangumiProvider:
             return None
         try:
             result.episodes = await self._fetch_episodes(candidate.external_id)
-        except Exception:
+        except Exception as exc:
+            self.ctx.logger.warning("bangumi episodes failed", id=candidate.external_id, error=str(exc))
             result.episodes = []
         return result
 

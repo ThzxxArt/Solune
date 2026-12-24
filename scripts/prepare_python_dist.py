@@ -42,10 +42,13 @@ def bundled_sources() -> list[tuple[Path, str]]:
 def clean() -> None:
     if STATIC.exists():
         shutil.rmtree(STATIC)
-    for _source, name in bundled_sources():
-        target = BACKEND_SRC / name
-        if target.exists():
-            shutil.rmtree(target)
+    # Remove every previously staged SDK/plugin copy even if a plugin was renamed or removed.
+    if BACKEND_SRC.is_dir():
+        for target in list(BACKEND_SRC.iterdir()):
+            if target.is_dir() and target.name.startswith("solune_") and target.name != "solune":
+                shutil.rmtree(target)
+            elif target.is_file() and target.name.startswith("solune_") and target.suffix in {".py", ".pyc"}:
+                target.unlink()
 
 
 def stage() -> None:

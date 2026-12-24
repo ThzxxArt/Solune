@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from solune_plugin_sdk import Plugin, PluginContext
 
@@ -57,7 +58,7 @@ class BarkChannel:
         title, body = summarize(event_type, payload)
         try:
             response = await self.ctx.http.post(
-                f"{server}/{key}",
+                f"{server}/{quote(key, safe='')}",
                 json={
                     "title": title[:120],
                     "body": body[:1000],

@@ -114,6 +114,7 @@ _CONTAINER_ALIASES = {
     "m4a": "m4a",
     "aac": "aac",
 }
+AUDIO_ONLY_CONTAINERS = {"mp3", "flac", "ogg", "wav", "m4a", "aac"}
 
 
 def normalize_codec(value: str) -> str:
@@ -165,6 +166,31 @@ def _pick_profile(
     return profiles["1080p"]
 
 
+def _file_has_video(file: MediaFile) -> bool:
+    """Best-effort video stream detection that also handles probe failures gracefully."""
+
+    probe = getattr(file, "probe", None)
+    if isinstance(probe, dict) and isinstance(probe.get("streams"), list):
+        streams = probe["streams"]
+        if streams:
+            return any(
+                isinstance(stream, dict)
+                and stream.get("codec_type") == "video"
+                and not (stream.get("disposition") or {}).get("attached_pic")
+                for stream in streams
+            )
+    if file.video_codec:
+        return True
+    if file.audio_codec:
+        return False
+    # Probe unavailable: infer from container name/extension; default to video for safety.
+    # ``MediaFile.container`` falls back to the file extension when ffprobe failed.
+    ext = str(file.container or "").lower().lstrip(".")
+    if ext in AUDIO_ONLY_CONTAINERS:
+        return False
+    return bool(ext) or bool(getattr(file, "duration_ms", 0))
+
+
 def decide_playback(
     file: MediaFile,
     caps: dict[str, Any],
@@ -183,15 +209,14 @@ def decide_playback(
     supports_hls = bool(caps.get("hls", True))
 
     reasons: list[dict[str, str]] = []
-    has_video = bool(vcodec)
+    has_video = _file_has_video(file)
     video_copy = False
     audio_copy = False
     profile: dict[str, Any] | None = None
 
     if not has_video:
-        container_ok = container in caps_containers or container in caps_audio
-        audio_ok = acodec in caps_audio
-        if audio_ok or container_ok:
+        audio_ok = bool(acodec) and acodec in caps_audio
+        if audio_ok:
             mode = "direct"
             reasons.append({"code": "direct_play", "detail": "音频编码受支持，可直接播放"})
         else:
@@ -710,24 +735,37 @@ class TranscodeManager:
                 if not ready:
                     await asyncio.to_thread(shutil.rmtree, hls_dir, True)
                     raise RuntimeError(f"转码启动失败：{last_error}")
-        except Exception:
+                proc = self._procs.get(session_id)
+                if proc is not None:
+                    old = self._watchers.pop(session_id, None)
+                    if old is not None and not old.done():
+                        old.cancel()
+                    self._watchers[session_id] = asyncio.create_task(
+                        self._watch_proc(session_id, proc), name=f"solune-transcode-watch-{session_id}"
+                    )
+            async with self.ctx.sessionmaker() as session_db:
+                session_db.add(session)
+                await session_db.commit()
+                await session_db.refresh(session)
+        except BaseException:
+            # Covers cancellation and DB errors too; never leak ffmpeg processes, slots or temp dirs.
+            watcher = self._watchers.pop(session_id, None)
+            if watcher is not None and not watcher.done():
+                watcher.cancel()
+            proc = self._procs.pop(session_id, None)
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
+            self._last_access.pop(session_id, None)
+            self._session_meta.pop(session_id, None)
             if acquired:
                 self._release_slot(session_id)
-            self._session_meta.pop(session_id, None)
+            if hls_dir.exists():
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(shutil.rmtree, hls_dir, True)
             raise
-        if mode != "direct":
-            proc = self._procs.get(session_id)
-            if proc is not None:
-                old = self._watchers.pop(session_id, None)
-                if old is not None and not old.done():
-                    old.cancel()
-                self._watchers[session_id] = asyncio.create_task(
-                    self._watch_proc(session_id, proc), name=f"solune-transcode-watch-{session_id}"
-                )
-        async with self.ctx.sessionmaker() as session_db:
-            session_db.add(session)
-            await session_db.commit()
-            await session_db.refresh(session)
         self.ctx.events.publish(
             "playback.started",
             {

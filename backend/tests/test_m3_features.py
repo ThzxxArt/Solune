@@ -579,10 +579,18 @@ def test_dandanplay_plugin_unit():
         pick_episode,
     )
 
-    headers = build_auth_headers("app", "secret", timestamp_ms=1700000000000)
-    expected_sig = base64.b64encode(hashlib.sha256(b"app1700000000000secret").digest()).decode()
-    assert headers == {"X-AppId": "app", "X-Timestamp": "1700000000000", "X-Signature": expected_sig}
-    assert build_auth_headers("", "") == {}
+    expected_headers = build_auth_headers(
+        "app", "secret", path="/api/v2/search/episodes", timestamp_s=1700000000
+    )
+    expected_sig = base64.b64encode(
+        hashlib.sha256(b"app1700000000/api/v2/search/episodessecret").digest()
+    ).decode()
+    assert expected_headers == {
+        "X-AppId": "app",
+        "X-Timestamp": "1700000000",
+        "X-Signature": expected_sig,
+    }
+    assert build_auth_headers("", "", path="/api/v2/test") == {}
 
     search_payload = {
         "animes": [
@@ -596,23 +604,25 @@ def test_dandanplay_plugin_unit():
     }
     assert pick_episode(search_payload, {"episodeNumber": 2}) == "102"
     assert pick_episode(search_payload, {"episodeTitle": "第1集"}) == "101"
-    assert pick_episode(search_payload, {"episodeNumber": 9}) == "101"
-    assert pick_episode(search_payload, {}) == "101"
+    assert pick_episode(search_payload, {"episodeNumber": 9}) is None
+    assert pick_episode(search_payload, {}) is None
     assert pick_episode({"animes": []}, {}) is None
     assert pick_episode("nope", {}) is None
     comments = parse_comments(
         {
             "comments": [
-                {"cid": 1, "t": 1.5, "m": 1, "c": 123, "content": "hi"},
-                {"cid": 2, "t": "2.0", "m": 4, "c": 255, "text": "yo"},
+                {"cid": 1, "p": "1.5,1,123,42", "m": "hi"},
+                {"cid": 2, "p": "2.0,4,255,7", "m": "yo"},
                 {"cid": 3, "t": "bad", "content": "skip"},
-                {"cid": 4, "t": 1, "content": ""},
+                {"cid": 4, "p": "1,1,1,1", "m": ""},
+                {"cid": 5, "t": 1.5, "m": 1, "c": 123, "content": "legacy"},
             ]
         }
     )
     assert comments == [
         {"time": 1.5, "mode": 1, "color": 123, "text": "hi"},
         {"time": 2.0, "mode": 4, "color": 255, "text": "yo"},
+        {"time": 1.5, "mode": 1, "color": 123, "text": "legacy"},
     ]
     assert parse_comments({}) == []
     assert parse_comments({"comments": "bad"}) == []
@@ -620,12 +630,21 @@ def test_dandanplay_plugin_unit():
     def handler(method, url, kwargs):
         if "search/episodes" in url:
             assert kwargs["params"]["anime"] == "漫长的季节"
+            assert kwargs["params"]["episode"] == "2"
+            assert kwargs["headers"]["X-AppId"] == "a"
+            expected_path = "/api/v2/search/episodes"
+            expected = build_auth_headers(
+                "a", "b", path=expected_path, timestamp_s=int(kwargs["headers"]["X-Timestamp"])
+            )
+            assert kwargs["headers"]["X-Signature"] == expected["X-Signature"]
             return FakeResponse(search_payload)
         if "/comment/102" in url:
             assert "X-AppId" in kwargs["headers"]
-            return FakeResponse(
-                {"comments": [{"cid": 1, "t": 2.0, "m": 1, "c": 0xFFFFFF, "content": "好剧"}]}
+            expected = build_auth_headers(
+                "a", "b", path="/api/v2/comment/102", timestamp_s=int(kwargs["headers"]["X-Timestamp"])
             )
+            assert kwargs["headers"]["X-Signature"] == expected["X-Signature"]
+            return FakeResponse({"comments": [{"cid": 1, "p": "2.0,1,16777215,9", "m": "好剧"}]})
         return FakeResponse(None, status_code=404)
 
     ctx = plugin_ctx(
@@ -637,17 +656,23 @@ def test_dandanplay_plugin_unit():
     )
     assert result == [{"time": 2.0, "mode": 1, "color": 0xFFFFFF, "text": "好剧"}]
 
-    # disabled → no HTTP call
+    # disabled / unconfigured → no HTTP call; missing credentials are logged.
     disabled = DandanplayProvider(plugin_ctx({"enabled": False}, handler))
     assert asyncio.run(disabled.fetch_comments({"title": "x"})) == []
+    unconfigured = plugin_ctx({"enabled": True}, handler)
+    assert asyncio.run(DandanplayProvider(unconfigured).fetch_comments({"title": "x"})) == []
+    assert unconfigured.warnings
     # empty title / all HTTP failures / exceptions
     assert asyncio.run(provider.fetch_comments({"title": ""})) == []
     fail_ctx = plugin_ctx(
-        {"enabled": True, "base_url": "https://danmu.test"},
+        {"enabled": True, "base_url": "https://danmu.test", "app_id": "a", "app_secret": "b"},
         lambda m, u, k: FakeResponse(None, status_code=500),
     )
     assert asyncio.run(DandanplayProvider(fail_ctx).fetch_comments({"title": "x"})) == []
-    err_ctx = plugin_ctx({"enabled": True}, lambda m, u, k: RuntimeError("down"))
+    err_ctx = plugin_ctx(
+        {"enabled": True, "base_url": "https://danmu.test", "app_id": "a", "app_secret": "b"},
+        lambda m, u, k: RuntimeError("down"),
+    )
     assert asyncio.run(DandanplayProvider(err_ctx).fetch_comments({"title": "x"})) == []
     assert err_ctx.warnings
     # original title fallback finds an episode on the second search
@@ -659,9 +684,12 @@ def test_dandanplay_plugin_unit():
             if kwargs["params"]["anime"] == "Original":
                 return FakeResponse(search_payload)
             return FakeResponse({"animes": []})
-        return FakeResponse({"comments": [{"t": 1, "content": "fallback"}]})
+        return FakeResponse({"comments": [{"cid": 1, "p": "1,1,16777215,1", "m": "fallback"}]})
 
-    fb_ctx = plugin_ctx({"enabled": True, "base_url": "https://danmu.test"}, fallback_handler)
+    fb_ctx = plugin_ctx(
+        {"enabled": True, "base_url": "https://danmu.test", "app_id": "a", "app_secret": "b"},
+        fallback_handler,
+    )
     result = asyncio.run(
         DandanplayProvider(fb_ctx).fetch_comments(
             {"title": "中文名", "originalTitle": "Original", "episodeNumber": 1}
@@ -1668,7 +1696,7 @@ def test_marketplace_signed_install_update_mirror_and_uninstall(admin_client, mo
         updated = tc.post("/api/v1/admin/market/update", json={"pluginId": plugin_id})
         assert updated.status_code == 200, updated.text
         assert updated.json()["version"] == "2.0.0" and updated.json()["status"] == "running"
-        plugin_dir = ctx.settings.plugins_dir / plugin_id.replace(".", "-")
+        plugin_dir = ctx.settings.plugins_dir / plugin_id
         assert plugin_dir.is_dir() and "Ocean Theme 2.0.0" in (plugin_dir / "solune-plugin.toml").read_text()
         after_update = {p["id"]: p for p in tc.get("/api/v1/admin/plugins").json()["items"]}[plugin_id]
         assert after_update["config"]["accent_color"] == "#123456"

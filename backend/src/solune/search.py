@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import MediaItem
-from .naming import pinyin_index
+from .naming import like_contains, pinyin_index
 
 jieba.setLogLevel(logging.ERROR)
 
@@ -221,10 +221,10 @@ class SearchService:
         rows = await session.execute(
             text(
                 "SELECT id FROM media_items WHERE deleted_at IS NULL AND ("
-                "lower(title) LIKE :like OR lower(coalesce(original_title, '')) LIKE :like "
-                "OR lower(coalesce(CAST(aliases AS TEXT), '')) LIKE :like) LIMIT :lim"
+                "lower(title) LIKE :like ESCAPE '!' OR lower(coalesce(original_title, '')) LIKE :like ESCAPE '!' "
+                "OR lower(coalesce(CAST(aliases AS TEXT), '')) LIKE :like ESCAPE '!') LIMIT :lim"
             ),
-            {"like": f"%{query}%", "lim": limit},
+            {"like": like_contains(query.lower()), "lim": limit},
         )
         return [str(r[0]) for r in rows.all()]
 

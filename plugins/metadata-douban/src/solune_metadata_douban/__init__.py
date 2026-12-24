@@ -179,6 +179,9 @@ class DoubanProvider:
                 data = response.json()
             except ValueError:
                 return []
+            if not isinstance(data, list):
+                self.ctx.logger.warning("douban suggest returned invalid shape")
+                return []
             await self.ctx.kv.set(cache_key, data, ttl_seconds=3 * 86400)
         candidates: list[MetadataCandidate] = []
         allowed_types = _ALLOWED_TYPES.get(query.kind, set())
@@ -220,6 +223,7 @@ class DoubanProvider:
             return None
         cache_key = f"douban:subject:{self.base_url}:{subject_id}"
         page = await self.ctx.kv.get(cache_key)
+        info: dict[str, Any] | None = None
         if page is None:
             url = f"{self.base_url}/subject/{subject_id}/"
             if not self.ctx.http.is_allowed(url):
@@ -235,8 +239,16 @@ class DoubanProvider:
                 self.ctx.logger.warning("douban subject rejected", id=subject_id, status=response.status_code)
                 return None
             page = response.text
+            info = parse_subject_html(page)
+            if not info.get("title") and "rating" not in info:
+                # Anti-bot / challenge / error pages must never be cached for a week.
+                self.ctx.logger.warning("douban subject page unusable", id=subject_id)
+                return None
             await self.ctx.kv.set(cache_key, page, ttl_seconds=7 * 86400)
-        info = parse_subject_html(page)
+        if not isinstance(page, str):
+            return None
+        if info is None:
+            info = parse_subject_html(page)
         if not info.get("title") and "rating" not in info:
             return None
         cast: list[dict[str, str]] = []

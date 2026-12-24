@@ -69,6 +69,15 @@ def test_filename_rules_zh_release():
     parsed = parser.parse("【幻月字幕组】葬送的芙莉莲 - 03 [1080P]", "series")
     assert (parsed.title, parsed.episode, parsed.group) == ("葬送的芙莉莲", 3, "幻月字幕组")
 
+    parsed = parser.parse("[字幕组][葬送的芙莉莲] - 03 [1080P]", "series")
+    assert (parsed.title, parsed.episode, parsed.group) == ("葬送的芙莉莲", 3, "字幕组")
+    parsed = parser.parse("S02E07.mkv", "series")
+    assert (parsed.season, parsed.episode) == (2, 7)
+    parsed = parser.parse("07.mkv", "series")
+    assert parsed.episode == 7
+    parsed = parser.parse("奔跑吧 2024-05-12", "variety")
+    assert (parsed.title, parsed.air_date, parsed.episode) == ("奔跑吧", "2024-05-12", None)
+
 
 def test_filename_rules_variety_and_short_drama_and_movie():
     parser = _rule_parser()

@@ -93,6 +93,17 @@ def normalize_title(title: str) -> str:
     return re.sub(r"[\s\-_.·:：,，。/\\'\"!?！？()（）\[\]【】《》]+", "", text)
 
 
+def escape_like(value: str, escape: str = "!") -> str:
+    """Escape LIKE wildcards so user input is matched literally with ``ESCAPE '!'``."""
+
+    text = str(value or "")
+    return text.replace(escape, escape * 2).replace("%", escape + "%").replace("_", escape + "_")
+
+
+def like_contains(value: str, escape: str = "!") -> str:
+    return f"%{escape_like(value, escape)}%"
+
+
 def parse_season_dir(name: str) -> int | None:
     text = name.strip()
     patterns = (
@@ -190,7 +201,13 @@ class NameParser:
             if not match:
                 continue
             parsed = self._to_parsed({k: v for k, v in match.groupdict().items() if v is not None})
-            if parsed.title:
+            if (
+                parsed.title
+                or parsed.season is not None
+                or parsed.episode is not None
+                or parsed.air_date is not None
+                or parsed.range_start is not None
+            ):
                 return parsed
         return ParsedName()
 

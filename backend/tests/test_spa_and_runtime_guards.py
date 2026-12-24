@@ -40,7 +40,7 @@ def test_spa_mounting_static_assets_health_and_security_headers(tmp_path: Path):
 
     with TestClient(app) as tc:
         health = tc.get("/healthz")
-        assert health.status_code == 200 and health.json() == {"status": "ok", "version": "0.1.5"}
+        assert health.status_code == 200 and health.json() == {"status": "ok", "version": "0.1.6"}
         assert health.headers["access-control-allow-origin"] == "*"
         assert health.headers["cache-control"] == "no-store"
         assert health.headers["x-content-type-options"] == "nosniff"
@@ -152,7 +152,7 @@ def test_default_dist_supports_bundled_wheel_assets(tmp_path: Path, monkeypatch)
 @pytest.mark.asyncio
 async def test_plugin_db_namespace_isolation_and_queries(bare_ctx):
     db = PluginDB("Demo.Plugin", bare_ctx.sessionmaker)
-    assert db.prefix == "px_demo_plugin__"
+    assert db.prefix.startswith("px_demo_plugin_") and db.prefix.endswith("__")
 
     # DDL through the {p} placeholder is allowed and executescript splits statements
     await db.executescript(
@@ -178,6 +178,8 @@ async def test_plugin_db_namespace_isolation_and_queries(bare_ctx):
     # JOIN ... ON aliases are allowed as long as both tables are in the plugin namespace.
     assert await db.fetch_all("SELECT n.title FROM {p}notes n JOIN {p}tags t ON t.name = n.title") == []
     assert db._prepare("CREATE INDEX idx_notes_title ON {p}notes (title)")
+    assert db._prepare("ALTER TABLE {p}notes RENAME TO {p}notes_old")
+    assert db._prepare("SELECT * FROM ({p}notes)")
 
     # cross-namespace table access is denied in every statement shape
     for sql in (
@@ -190,6 +192,11 @@ async def test_plugin_db_namespace_isolation_and_queries(bare_ctx):
         "SELECT * FROM sqlite_master",
         "SELECT * FROM [users]",
         "SELECT * FROM `users`",
+        "SELECT * FROM (users)",
+        "SELECT * FROM {p}notes JOIN (users)",
+        "SELECT * FROM {p}notes, (users)",
+        "INSERT INTO {p}notes (title) SELECT title FROM (users)",
+        "ALTER TABLE {p}notes RENAME TO evil",
         "SELECT * FROM /**/ users",
         "SELECT 1 FROM {p}notes; DELETE FROM users",
         "PRAGMA table_info(users)",

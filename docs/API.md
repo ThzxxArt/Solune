@@ -28,9 +28,10 @@
 | 400 | `invalid_password` |
 | 401 | `unauthorized`、`invalid_credentials`、`invalid_refresh_token` |
 | 403 | `forbidden`、`account_disabled` |
-| 404 | `not_found`、`library_not_found`、`collection_not_found`、`file_missing`、`room_not_found`、`session_not_found` |
-| 409 | `already_initialized`、`username_taken`、`not_cancellable` |
-| 422 | `validation_error`、`unknown_kind`、`invalid_path`、`invalid_kind`、`invalid_mark`、`invalid_name`、`not_playable`、`last_admin`、`cannot_disable_self` |
+| 404 | `not_found`、`library_not_found`、`collection_not_found`、`file_missing`、`room_not_found`、`session_not_found`、`subtitle_not_found` |
+| 409 | `already_initialized`、`username_taken`、`not_cancellable`、`not_retryable` |
+| 422 | `validation_error`、`unknown_kind`、`invalid_path`、`duplicate_path`、`storage_in_use`、`invalid_kind`、`invalid_mark`、`invalid_name`、`not_playable`、`last_admin`、`cannot_disable_self`、`cannot_demote_self`、`subtitle_unsupported`、`translate_unavailable`、`invalid_action`、`market_error` |
+| 502 | `subtitle_download_failed`、`translate_failed`、`cast_failed`、`market_unavailable` |
 
 ## 2. 认证与个人
 
@@ -115,12 +116,12 @@
 ### 3.4 访问控制与家长分级
 
 - 媒体库 `visibility`: `public`（默认）或 `restricted`；`restricted` 媒体库仅管理员与 `allowedUserIds` 中的用户可见（在 `/libraries`、浏览、条目详情、搜索、播放决策、一起看、片单条目、首页与历史中统一过滤）。
-- 条目 `ageRating`: `0`（未分级）或 6 / 12 / 16 / 18 等；用户在 `PATCH /auth/me` 的 `preferences.parentalMaxAge` 设置家长分级上限（`0` 表示不限制，管理员不受限制）。超过上限的条目在列表、详情、搜索、首页、播放、收藏、片单与历史中不可见。
+- 条目 `ageRating`: `0`（未分级）或 6 / 12 / 16 / 18 等；用户在 `PATCH /auth/me` 的 `preferences.parentalMaxAge` 设置家长分级上限（`0` 表示不限制，管理员不受限制）。分集、季、曲目、相册图片继承所属剧集/父级条目的最高分级；超过上限的条目在列表、详情、搜索、首页、播放、收藏、片单与历史中不可见。
 - 管理侧通过 `PATCH /admin/libraries/{id}` 设置 `visibility` / `allowedUserIds`，通过 `PATCH /admin/items/{id}` 设置 `ageRating`。
 
 ### 3.5 子路径部署（`SOLUNE_BASE_PATH`）
 
-设置 `SOLUNE_BASE_PATH=/solune` 后，用户侧、管理侧、API、Cookie `Path`、PWA `manifest`、静态资源与 WebSocket 都可在子路径下访问；反向代理既可以保留前缀转发 `/solune/api/v1/...`，也可以剥离前缀转发 `/api/v1/...`。访问根路径 `/` 会 307 重定向到配置的前缀，`/healthz` 在前缀内外都可用。后端注入到 HTML 的 `window.__SOLUNE_CONFIG__ = { basePath, adminPath }` 驱动前端 `withBase()`、路由 `base` 与 API 基地址。
+设置 `SOLUNE_BASE_PATH=/solune` 后，用户侧、管理侧、API、Cookie `Path`、PWA `manifest`、静态资源与 WebSocket 都可在子路径下访问；反向代理既可以保留前缀转发 `/solune/api/v1/...`，也可以剥离前缀转发 `/api/v1/...`。访问根路径 `/` 会 307 重定向到配置的前缀，`/healthz` 在前缀内外都可用。后端注入到 HTML 的 `window.__SOLUNE_CONFIG__ = { basePath, adminPath, version }` 驱动前端 `withBase()`、路由 `base`、API 基地址与运行时版本显示。
 
 ## 4. 搜索
 
@@ -258,7 +259,7 @@ WebSocket 消息（JSON 文本帧）：
 
 ## 8. 插件与前端扩展
 
-> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.5" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
+> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.6" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
@@ -272,8 +273,8 @@ WebSocket 消息（JSON 文本帧）：
 |---|---|---|
 | GET | `/admin/overview` | 仪表盘聚合数据：统计、媒体库分布、最近入库、活跃会话、任务、插件概况、系统健康 |
 | GET / POST | `/admin/libraries` | 列表（含 `paths`、`scanJob`、`storages`） / 新建 `{ name, kind, paths: [{ rootPath, exclude?, storageId? }], options? }` |
-| PATCH / DELETE | `/admin/libraries/{id}` | 更新名称/路径（移除的路径下文件会被标记缺失） / 删除媒体库（不删磁盘文件） |
-| POST | `/admin/libraries/{id}/scan` | `{ full?: false }` → `{ jobId, job }`（按 libraryId 去重） |
+| PATCH / DELETE | `/admin/libraries/{id}` | 更新名称/路径（路径不可为空、不可重复或相互包含；移除的路径下文件会被标记缺失） / 删除媒体库（不删磁盘文件） |
+| POST | `/admin/libraries/{id}/scan` | `{ full?: false }` → `{ jobId, job }`（按 libraryId 去重；`full=true` 强制重新探测全部文件） |
 | GET / POST | `/admin/storages` | 存储后端实例与可用插件（内置 `local`、`storage.webdav`、`storage.smb`、`storage.cloud`） / 新建 `{ pluginId, name, config, enabled? }`（`enabled=false` 的存储不可用于新增媒体库路径、扫描或文件解析；仅内置 `id="local"` 的本地存储受删除保护） |
 | PATCH / DELETE | `/admin/storages/{id}` | 修改名称/配置/启停 / 删除（内置 local 与仍被媒体库路径引用的存储受保护） |
 | GET | `/posters/templates` | 分享海报模板列表（`classic` / `cinema` / `minimal` / `aurora`） |
@@ -281,7 +282,7 @@ WebSocket 消息（JSON 文本帧）：
 | POST | `/admin/items/{id}/match` | `{ candidateId }` → 手动应用候选（`force=True`） |
 | POST | `/admin/items/{id}/ignore` | 忽略待确认（条目按文件名信息就绪） |
 | POST | `/admin/items/{id}/enrich` | 强制重新搜索并应用最佳候选 |
-| PATCH | `/admin/items/{id}` | 手动编辑 `title/originalTitle/year/overview/genres/tags/locked` |
+| PATCH | `/admin/items/{id}` | 手动编辑 `title/originalTitle/year/overview/genres/tags/locked/ageRating` |
 | GET | `/admin/items` | 条目查询（`q`、`status`、分页） |
 | GET / POST | `/admin/users` | 用户列表 / 新建 `{ username, password, displayName?, role }` |
 | PATCH / DELETE | `/admin/users/{id}` | 修改昵称/角色/禁用/重置密码、删除（含最后一名管理员与自身保护） |

@@ -191,20 +191,43 @@ class SubtitleSearchService:
                 select(func.coalesce(func.max(MediaStream.idx), 0)).where(MediaStream.file_id == file.id)
             )
         ).scalar_one()
-        stream = MediaStream(
-            file_id=file.id,
-            idx=int(max_idx or 0) + 1,
-            kind="subtitle",
-            codec=fmt,
-            language=language,
-            title=label,
-            is_external=True,
-            path=str(target),
-            format=fmt,
+        existing = (
+            (
+                await db.execute(
+                    select(MediaStream).where(
+                        MediaStream.file_id == file.id,
+                        MediaStream.kind == "subtitle",
+                        MediaStream.is_external.is_(True),
+                        MediaStream.path == str(target),
+                    )
+                )
+            )
+            .scalars()
+            .first()
         )
-        db.add(stream)
-        await db.commit()
-        await db.refresh(stream)
+        if existing is not None:
+            existing.codec = fmt
+            existing.language = language
+            existing.title = label
+            existing.format = fmt
+            await db.commit()
+            await db.refresh(existing)
+            stream = existing
+        else:
+            stream = MediaStream(
+                file_id=file.id,
+                idx=int(max_idx or 0) + 1,
+                kind="subtitle",
+                codec=fmt,
+                language=language,
+                title=label,
+                is_external=True,
+                path=str(target),
+                format=fmt,
+            )
+            db.add(stream)
+            await db.commit()
+            await db.refresh(stream)
         return {
             "streamId": stream.id,
             "title": label,

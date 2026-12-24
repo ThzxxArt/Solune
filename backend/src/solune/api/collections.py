@@ -266,6 +266,9 @@ async def update_collection(
         collection.description = body.description.strip()[:2000]
     if body.isPublic is not None:
         collection.is_public = bool(body.isPublic)
+        if not collection.is_public:
+            # Turning a collection private must revoke any previously issued share link.
+            collection.share_token = None
     await db.commit()
     await db.refresh(collection)
     payload = await _payload(db, collection, viewer=user, include_secret=role == "owner")
@@ -429,7 +432,7 @@ async def view_shared_collection(token: str, db: DbDep) -> dict[str, Any]:
     collection = (
         (await db.execute(select(Collection).where(Collection.share_token == token))).scalars().first()
     )
-    if collection is None or not collection.share_token:
+    if collection is None or not collection.share_token or not collection.is_public:
         raise api_error(404, "collection_not_found", "分享的片单不存在或已关闭分享")
     payload = await _payload(db, collection, public_only=True)
     payload.pop("shareToken", None)

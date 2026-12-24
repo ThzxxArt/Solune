@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from datetime import timedelta
@@ -136,7 +137,7 @@ async def initial_setup(
         user = User(
             username=username,
             display_name=(body.displayName or username).strip()[:64] or username,
-            password_hash=hash_password(body.password),
+            password_hash=await asyncio.to_thread(hash_password, body.password),
             role="admin",
             preferences={},
         )
@@ -185,46 +186,54 @@ async def login(
     body: LoginRequest, request: Request, response: Response, ctx: CtxDep, db: DbDep
 ) -> dict[str, Any]:
     key = _login_throttle_key(request, body.username)
-    now = time.monotonic()
-    _check_login_throttle(ctx, key, now)
-    user = (
-        (await db.execute(select(User).where(func.lower(User.username) == body.username.strip().lower())))
-        .scalars()
-        .first()
-    )
-    if user is None:
-        # Equalize timing with an Argon2 verification so username probing is harder.
-        verify_password(_DUMMY_HASH, body.password)
-        valid = False
-    else:
-        valid = verify_password(user.password_hash, body.password)
-    if not valid:
-        attempts = ctx.login_failures.setdefault(key, [])
-        attempts.append(now)
-        if len(attempts) > LOGIN_MAX_FAILURES:
-            del attempts[:-LOGIN_MAX_FAILURES]
+    if len(ctx.login_locks) > 256:
+        for other in list(ctx.login_locks):
+            if other != key and not ctx.login_locks[other].locked():
+                ctx.login_locks.pop(other, None)
+    lock = ctx.login_locks.setdefault(key, asyncio.Lock())
+    # Serialize attempts per (peer, username): concurrent requests cannot race past the counter,
+    # and Argon2 runs in a worker thread so verification never blocks the event loop.
+    async with lock:
+        now = time.monotonic()
+        _check_login_throttle(ctx, key, now)
+        user = (
+            (await db.execute(select(User).where(func.lower(User.username) == body.username.strip().lower())))
+            .scalars()
+            .first()
+        )
+        if user is None:
+            # Equalize timing with an Argon2 verification so username probing is harder.
+            await asyncio.to_thread(verify_password, _DUMMY_HASH, body.password)
+            valid = False
+        else:
+            valid = await asyncio.to_thread(verify_password, user.password_hash, body.password)
+        if not valid:
+            attempts = ctx.login_failures.setdefault(key, [])
+            attempts.append(now)
+            if len(attempts) > LOGIN_MAX_FAILURES:
+                del attempts[:-LOGIN_MAX_FAILURES]
+            db.add(
+                AuditLog(
+                    action="auth.login_failed",
+                    target=body.username[:64],
+                    ip=request.client.host if request.client else None,
+                )
+            )
+            await db.commit()
+            raise api_error(401, "invalid_credentials", "用户名或密码不正确")
+        if user.disabled:
+            raise api_error(403, "account_disabled", "该账号已被禁用")
+        ctx.login_failures.pop(key, None)
+        user.last_login_at = utcnow()
         db.add(
             AuditLog(
-                action="auth.login_failed",
-                target=body.username[:64],
+                actor_id=user.id,
+                action="auth.login",
+                target=user.username,
                 ip=request.client.host if request.client else None,
             )
         )
-        await db.commit()
-        raise api_error(401, "invalid_credentials", "用户名或密码不正确")
-    if user.disabled:
-        raise api_error(403, "account_disabled", "该账号已被禁用")
-    ctx.login_failures.pop(key, None)
-    user.last_login_at = utcnow()
-    db.add(
-        AuditLog(
-            actor_id=user.id,
-            action="auth.login",
-            target=user.username,
-            ip=request.client.host if request.client else None,
-        )
-    )
-    return await _issue_tokens(ctx, db, user, request, response, body.deviceName)
+        return await _issue_tokens(ctx, db, user, request, response, body.deviceName)
 
 
 @router.post("/refresh")
@@ -309,9 +318,9 @@ async def change_password(
     ctx: CtxDep,
     db: DbDep,
 ) -> dict[str, Any]:
-    if not verify_password(user.password_hash, body.currentPassword):
+    if not await asyncio.to_thread(verify_password, user.password_hash, body.currentPassword):
         raise api_error(400, "invalid_password", "当前密码不正确")
-    user.password_hash = hash_password(body.newPassword)
+    user.password_hash = await asyncio.to_thread(hash_password, body.newPassword)
     await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
     await db.commit()
     return await _issue_tokens(ctx, db, user, request, response, "password-change")

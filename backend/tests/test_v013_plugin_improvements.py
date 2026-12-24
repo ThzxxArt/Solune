@@ -543,7 +543,7 @@ def test_dandanplay_episode_hints_and_comment_sanitizing():
         ]
     }
     assert pick_episode(payload, {"title": "漫长", "episodeNumber": 2}) == "2"
-    assert pick_episode(payload, {"title": "不存在", "episodeNumber": 2}) == "1"
+    assert pick_episode(payload, {"title": "不存在", "episodeNumber": 2}) is None
     comments = parse_comments(
         {
             "comments": [
@@ -566,7 +566,7 @@ def test_dandanplay_episode_hints_and_comment_sanitizing():
             return FakeResponse({"comments": [{"t": 2, "m": 1, "c": 0xFFFFFF, "content": "弹幕"}]})
         return FakeResponse(None, status_code=404)
 
-    provider = DandanplayProvider(CaptureCtx({"enabled": True}, handler))
+    provider = DandanplayProvider(CaptureCtx({"enabled": True, "app_id": "a", "app_secret": "b"}, handler))
     found = asyncio.run(provider.fetch_comments({"title": "某剧", "episodeNumber": 3}))
     assert found and found[0]["text"] == "弹幕"
     assert state["search_params"]["episode"] == "3"

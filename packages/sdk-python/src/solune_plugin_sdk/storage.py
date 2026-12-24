@@ -124,6 +124,9 @@ class RemoteCacheBackend:
         self._manifest_path = self.cache_root / "manifest.json"
         self._manifest_lock = threading.RLock()
         self._manifest: dict[str, dict] = self._load_manifest()
+        # Relative paths whose download failed during the most recent ``walk``; the scanner uses
+        # this to avoid marking existing files missing after a transient storage failure.
+        self.last_walk_failures: set[str] = set()
 
     @classmethod
     def for_config(
@@ -204,6 +207,13 @@ class RemoteCacheBackend:
                     local.parent.mkdir(parents=True, exist_ok=True)
                     self.download_remote(str(entry["remote_id"]), root_path, rel_path, tmp)
                     tmp.replace(local)
+                    with self._manifest_lock:
+                        self._manifest[f"{self._root_hash(root_path)}:{rel_path}"] = {
+                            "size": entry.get("size", local.stat().st_size),
+                            "mtime": entry.get("mtime", local.stat().st_mtime),
+                            "remote_id": entry.get("remote_id"),
+                        }
+                    self._save_manifest()
                 except Exception as exc:
                     tmp.unlink(missing_ok=True)
                     logger.warning("storage resolve download failed (%s): %s", self.storage_id, exc)
@@ -222,6 +232,7 @@ class RemoteCacheBackend:
         root_hash = self._root_hash(root_path)
         dirty = False
         seen_rel: set[str] = set()
+        self.last_walk_failures = set()
         try:
             for remote in self.list_remote(root_path):
                 if should_cancel is not None and callable(should_cancel) and should_cancel():
@@ -258,6 +269,8 @@ class RemoteCacheBackend:
                     except Exception as exc:
                         if tmp is not None:
                             tmp.unlink(missing_ok=True)
+                        if ext in extensions:
+                            self.last_walk_failures.add(rel)
                         logger.warning(
                             "remote file download failed (%s) %s: %s",
                             self.storage_id,

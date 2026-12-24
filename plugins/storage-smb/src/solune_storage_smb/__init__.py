@@ -79,8 +79,10 @@ class SmbBackend(RemoteCacheBackend):
         visited: set[str] = set()
         while stack:
             directory, prefix = stack.pop(0)
-            if directory in visited or len(visited) > 2000:
+            if directory in visited:
                 continue
+            if len(visited) >= 2000:
+                raise RuntimeError("SMB 目录数量超过 2000 上限，已中止遍历以免误标缺失")
             visited.add(directory)
             for entry in self.fs.scandir(directory):
                 name = str(entry.name)

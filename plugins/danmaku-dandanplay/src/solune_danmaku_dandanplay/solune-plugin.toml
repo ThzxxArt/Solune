@@ -1,17 +1,17 @@
 [plugin]
 id = "danmaku.dandanplay"
 name = "弹幕 · 弹弹play"
-version = "0.1.5"
+version = "0.1.6"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
-description = "通过弹弹play 开放平台按剧名与集数匹配弹幕库，把弹幕带到 Solune 播放器。默认关闭，启用后可填写自己的 AppId / AppSecret 以获得更高额度。"
+description = "通过弹弹play 开放平台按剧名与集数匹配弹幕库，把弹幕带到 Solune 播放器。默认关闭，启用前需在弹弹play 开放平台申请 AppId / AppSecret（API 请求必须签名）。"
 authors = ["Solune Team"]
 license = "MIT"
 icon = "💬"
 homepage = "https://www.dandanplay.com"
 
 [permissions]
-"net.outbound" = ["api.dandanplay.net"]
+"net.outbound" = ["api.dandanplay.net", "*.dandanplay.net"]
 "net.outbound_config" = ["base_url"]
 
 [[capabilities]]
@@ -39,9 +39,9 @@ type = "text"
 placeholder = "https://api.dandanplay.net"
 
 [config_schema.app_id]
-label = "AppId（可选）"
+label = "AppId（必填）"
 type = "text"
 
 [config_schema.app_secret]
-label = "AppSecret（可选）"
+label = "AppSecret（必填）"
 type = "password"

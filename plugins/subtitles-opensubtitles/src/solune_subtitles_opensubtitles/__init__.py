@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune v0.1.5"
+USER_AGENT = "Solune v0.1.6"
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 _LANGUAGE_ALIASES = {
     "zh": "zh-cn",

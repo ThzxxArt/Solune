@@ -67,8 +67,12 @@ export default {
     const DailyQuote = {
       name: 'SoluneDailyQuote',
       setup() {
-        // Deterministic quote per day, with a button to cycle through the rest.
-        const offset = Math.floor(Date.now() / 86400000) % QUOTES.length
+        // Deterministic quote per local calendar day, with a button to cycle through the rest.
+        const now = new Date()
+        const dayNumber = Math.floor(
+          Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000
+        )
+        const offset = dayNumber % QUOTES.length
         const step = ref(0)
         const quote = computed(() => QUOTES[(offset + step.value) % QUOTES.length])
         return () =>

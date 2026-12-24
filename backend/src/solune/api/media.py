@@ -208,6 +208,12 @@ async def _extract_embedded_subtitle(
             proc.kill()
         await proc.wait()
         return None
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        raise
     if proc.returncode != 0 or not out:
         return None
     text = out.decode("utf-8", errors="replace")

@@ -49,18 +49,32 @@ def _clean_env(plugin_id: str) -> dict[str, str]:
     return clean_env(plugin_id)
 
 
+def _safe_int(value: Any) -> int | None:
+    try:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_float(value: Any) -> float | None:
+    try:
+        return float(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
 def candidate_from_dict(data: dict[str, Any]) -> MetadataCandidate:
     return MetadataCandidate(
         provider=str(data.get("provider") or ""),
         external_id=str(data.get("external_id") or data.get("externalId") or ""),
         title=str(data.get("title") or ""),
         original_title=data.get("original_title") or data.get("originalTitle"),
-        year=int(data["year"]) if data.get("year") else None,
+        year=_safe_int(data.get("year")),
         overview=str(data.get("overview") or ""),
         poster_url=data.get("poster_url") or data.get("posterUrl"),
         backdrop_url=data.get("backdrop_url") or data.get("backdropUrl"),
-        score=float(data.get("score") or 0),
-        payload=dict(data.get("payload") or {}),
+        score=_safe_float(data.get("score")) or 0.0,
+        payload=dict(data.get("payload") or {}) if isinstance(data.get("payload"), dict) else {},
     )
 
 
@@ -69,40 +83,57 @@ def result_from_dict(data: dict[str, Any]) -> MetadataResult:
     for raw in data.get("episodes") or []:
         if not isinstance(raw, dict):
             continue
-        try:
-            episodes.append(
-                EpisodeInfo(
-                    season_number=int(raw.get("season_number") or raw.get("seasonNumber") or 1),
-                    episode_number=int(raw.get("episode_number") or raw.get("episodeNumber") or 0),
-                    title=str(raw.get("title") or ""),
-                    overview=str(raw.get("overview") or ""),
-                    air_date=raw.get("air_date") or raw.get("airDate"),
-                    still_url=raw.get("still_url") or raw.get("stillUrl"),
-                )
-            )
-        except (TypeError, ValueError):
+        season = _safe_int(
+            raw.get("season_number") if raw.get("season_number") is not None else raw.get("seasonNumber")
+        )
+        number = _safe_int(
+            raw.get("episode_number") if raw.get("episode_number") is not None else raw.get("episodeNumber")
+        )
+        if number is None:
             continue
+        episodes.append(
+            EpisodeInfo(
+                season_number=season if season is not None else 1,
+                episode_number=number,
+                title=str(raw.get("title") or ""),
+                overview=str(raw.get("overview") or ""),
+                air_date=raw.get("air_date") or raw.get("airDate"),
+                still_url=raw.get("still_url") or raw.get("stillUrl"),
+            )
+        )
+    ratings: dict[str, float] = {}
+    raw_ratings = data.get("ratings")
+    if isinstance(raw_ratings, dict):
+        for key, value in raw_ratings.items():
+            number = _safe_float(value)
+            if number is not None:
+                ratings[str(key)] = number
+    runtime = _safe_int(
+        data.get("runtime_ms") if data.get("runtime_ms") is not None else data.get("runtimeMs")
+    )
     return MetadataResult(
         provider=str(data.get("provider") or ""),
         external_id=str(data.get("external_id") or data.get("externalId") or ""),
         title=str(data.get("title") or ""),
         original_title=data.get("original_title") or data.get("originalTitle"),
-        year=int(data["year"]) if data.get("year") else None,
+        year=_safe_int(data.get("year")),
         overview=str(data.get("overview") or ""),
         poster_url=data.get("poster_url") or data.get("posterUrl"),
         backdrop_url=data.get("backdrop_url") or data.get("backdropUrl"),
         logo_url=data.get("logo_url") or data.get("logoUrl"),
-        ratings={str(k): float(v) for k, v in (data.get("ratings") or {}).items() if v is not None},
+        ratings=ratings,
         genres=[str(x) for x in data.get("genres") or []],
         tags=[str(x) for x in data.get("tags") or []],
         countries=[str(x) for x in data.get("countries") or []],
         premiere_date=data.get("premiere_date") or data.get("premiereDate"),
-        runtime_ms=data.get("runtime_ms") or data.get("runtimeMs"),
-        age_rating=int(data["age_rating"]) if data.get("age_rating") is not None else None,
+        runtime_ms=runtime,
+        age_rating=_safe_int(
+            data.get("age_rating") if data.get("age_rating") is not None else data.get("ageRating")
+        ),
         cast=[c for c in (data.get("cast") or []) if isinstance(c, dict)],
         seasons=[s for s in (data.get("seasons") or []) if isinstance(s, dict)],
         episodes=episodes,
-        extra=dict(data.get("extra") or {}),
+        extra=dict(data.get("extra") or {}) if isinstance(data.get("extra"), dict) else {},
     )
 
 
@@ -240,6 +271,9 @@ class ProcessRpc:
                 )
                 continue
             request_id = message.get("id")
+            if not isinstance(request_id, (int, str)):
+                logger.warning("invalid RPC request id from plugin", plugin=self.plugin_id)
+                continue
             future = self._pending.pop(request_id, None)
             if future is None or future.done():
                 continue
@@ -326,13 +360,24 @@ class _ProcessMetadataProvider:
         }
         raw = await self.rpc.call("search", payload)
         items = raw if isinstance(raw, list) else []
-        return [candidate_from_dict(item) for item in items if isinstance(item, dict)]
+        candidates: list[MetadataCandidate] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                candidates.append(candidate_from_dict(item))
+            except (TypeError, ValueError):
+                continue
+        return candidates
 
     async def fetch(self, candidate: MetadataCandidate) -> MetadataResult | None:
         raw = await self.rpc.call("fetch", {"candidate": dataclasses.asdict(candidate)})
         if not isinstance(raw, dict):
             return None
-        return result_from_dict(raw)
+        try:
+            return result_from_dict(raw)
+        except (TypeError, ValueError):
+            return None
 
 
 class _ProcessNotificationChannel:

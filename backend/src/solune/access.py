@@ -46,14 +46,44 @@ def parental_limit(user: Any) -> int:
     return max(0, min(21, value))
 
 
-def age_allowed(item: MediaItem | None, user: Any, *, public_only: bool = False) -> bool:
+async def effective_age_rating(db: AsyncSession, item: MediaItem) -> int:
+    """Highest age rating on ``item`` or its series/parent ancestors.
+
+    Ratings are usually applied to the top-level series/album, while episodes, seasons and
+    tracks keep the default ``0``.  Parents must therefore be considered so a child item can
+    never bypass the parental limit configured for the viewer.
+    """
+
+    rating = int(getattr(item, "age_rating", 0) or 0)
+    seen: set[str] = {str(item.id)}
+    next_id = item.series_id if item.series_id and item.series_id != item.id else item.parent_id
+    while next_id and str(next_id) not in seen:
+        ancestor = await db.get(MediaItem, next_id)
+        if ancestor is None:
+            break
+        seen.add(str(ancestor.id))
+        rating = max(rating, int(ancestor.age_rating or 0))
+        following = (
+            ancestor.series_id
+            if ancestor.series_id and ancestor.series_id != ancestor.id
+            else ancestor.parent_id
+        )
+        if following == ancestor.id:
+            break
+        next_id = following
+    return rating
+
+
+def age_allowed(
+    item: MediaItem | None, user: Any, *, public_only: bool = False, rating: int | None = None
+) -> bool:
     if item is None:
         return False
-    rating = int(getattr(item, "age_rating", 0) or 0)
+    effective = int(getattr(item, "age_rating", 0) or 0) if rating is None else max(0, rating)
     if public_only:
-        return rating == 0 or rating <= 6
+        return effective == 0 or effective <= 6
     limit = parental_limit(user)
-    return limit == 0 or rating <= limit
+    return limit == 0 or effective <= limit
 
 
 async def visible_library_ids(db: AsyncSession, user: Any, *, public_only: bool = False) -> set[str] | None:
@@ -74,7 +104,8 @@ async def item_accessible(
         library = await db.get(Library, item.library_id)
         if not can_access_library(library, user, public_only=public_only):
             return False
-    return age_allowed(item, user, public_only=public_only)
+    effective = await effective_age_rating(db, item)
+    return age_allowed(item, user, public_only=public_only, rating=effective)
 
 
 def age_condition(user: Any, *, public_only: bool = False):

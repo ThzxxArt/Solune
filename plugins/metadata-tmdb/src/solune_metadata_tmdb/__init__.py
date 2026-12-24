@@ -61,6 +61,13 @@ def _year_of(date_text: str | None) -> int | None:
     return None
 
 
+def _to_int(value: Any) -> int | None:
+    try:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
 def map_age_rating(data: dict[str, Any]) -> int | None:
     """Map TMDB content ratings to a Chinese-style age hint (0/6/12/16/18)."""
 
@@ -182,6 +189,12 @@ class TmdbProvider:
             if query.year:
                 params["first_air_date_year" if is_tv else "year"] = query.year
             data = await self._get(f"/search/{media}", params)
+            # A slightly wrong local year must not hide an otherwise exact title match; retry once
+            # without the year filter when TMDB returns no hits.
+            if isinstance(data, dict) and not (data.get("results") or []) and query.year:
+                params.pop("first_air_date_year", None)
+                params.pop("year", None)
+                data = await self._get(f"/search/{media}", params)
             if not isinstance(data, dict):
                 return []
             await self.ctx.kv.set(cache_key, data, ttl_seconds=_CACHE_TTL)
@@ -338,14 +351,18 @@ class TmdbProvider:
             if value and key in {"imdb_id", "tvdb_id"}
         }
         ratings: dict[str, float] = {}
-        if data.get("vote_average"):
-            ratings["tmdb"] = round(float(data["vote_average"]), 1)
+        try:
+            vote = float(data.get("vote_average") or 0)
+        except (TypeError, ValueError):
+            vote = 0.0
+        if vote:
+            ratings["tmdb"] = round(vote, 1)
         runtime: int | None = None
         if media == "movie":
-            runtime = data.get("runtime")
+            runtime = _to_int(data.get("runtime"))
         else:
             run_times = data.get("episode_run_time") or []
-            runtime = run_times[0] if run_times else None
+            runtime = _to_int(run_times[0]) if isinstance(run_times, list) and run_times else None
 
         images = data.get("images") or {}
         logo_url = self._pick_logo(images.get("logos") or []) if isinstance(images, dict) else None
@@ -379,13 +396,13 @@ class TmdbProvider:
         if keywords:
             extra["keywords"] = keywords
         for key in ("budget", "revenue", "number_of_seasons", "number_of_episodes"):
-            value = data.get(key)
+            value = _to_int(data.get(key))
             if value:
                 camel = {
                     "number_of_seasons": "seasonCount",
                     "number_of_episodes": "episodeCount",
                 }.get(key, key)
-                extra[camel] = int(value)
+                extra[camel] = value
         if data.get("last_air_date"):
             extra["lastAirDate"] = str(data["last_air_date"])
         age_rating = map_age_rating(data)

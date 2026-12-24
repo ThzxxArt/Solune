@@ -1,6 +1,6 @@
 [project]
 name = "solune"
-version = "0.1.5"
+version = "0.1.6"
 description = "Solune (拾光) — self-hosted media center kernel, plugin SDK and official plugins bundled in one package."
 readme = "README.md"
 requires-python = ">=3.13"

@@ -19,7 +19,9 @@ class CastPlayRequest(BaseModel):
     deviceId: str = Field(min_length=1, max_length=128)
     url: str = Field(min_length=4, max_length=2048)
     title: str | None = Field(default=None, max_length=256)
-    mime: str = Field(default="video/mp4", max_length=64)
+    mime: str = Field(
+        default="video/mp4", max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9.+-]+$"
+    )
 
 
 class CastControlRequest(BaseModel):

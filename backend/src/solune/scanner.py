@@ -13,9 +13,20 @@ import structlog
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .access import item_accessible
 from .jobs import JobCancelled, JobContext
 from .kinds import KindSpec, episode_kind, image_kind, kind_for_library, season_kind, track_kind
-from .models import Library, LibraryPath, MediaFile, MediaItem, MediaStream, Storage, Subscription, utcnow
+from .models import (
+    Library,
+    LibraryPath,
+    MediaFile,
+    MediaItem,
+    MediaStream,
+    Storage,
+    Subscription,
+    User,
+    utcnow,
+)
 from .naming import (
     NameParser,
     ParsedName,
@@ -143,7 +154,9 @@ class Scanner:
 
     # -- public entry point --------------------------------------------------------
 
-    async def scan_library(self, library_id: str, progress: JobContext | None = None) -> dict[str, Any]:
+    async def scan_library(
+        self, library_id: str, progress: JobContext | None = None, *, full: bool = False
+    ) -> dict[str, Any]:
         import time
 
         started = time.monotonic()
@@ -220,11 +233,11 @@ class Scanner:
         stats.found = len(entries)
         await self._report(progress, 0.06, f"发现 {len(entries)} 个媒体文件，正在比对…")
 
-        changed_ids, new_entries = await self._reconcile(
-            spec, library_id, entries, stats, path_specs, failed_pairs=failed_pairs
+        changed_ids, new_entries, subtitle_targets = await self._reconcile(
+            spec, library_id, entries, stats, path_specs, failed_pairs=failed_pairs, force=full
         )
         await self._report(
-            progress, 0.1, f"新增 {len(new_entries)}，变更 {len(changed_ids)}，移动 {stats.moved}"
+            progress, 0.08, f"新增 {len(new_entries)}，变更 {len(changed_ids)}，移动 {stats.moved}"
         )
 
         # Re-probe files whose content changed at the same location.
@@ -235,6 +248,21 @@ class Scanner:
                 stats.failed += 1
                 stats.errors.append(f"{changed_entry.rel_path}: 刷新文件信息失败")
                 logger.exception("failed to refresh changed file", path=changed_entry.abs_path)
+
+        # Keep sidecar subtitle tracks in sync with the filesystem (added/removed/moved subtitles).
+        dir_cache: dict[str, list[Path]] = {}
+        for file_id, target_entry in subtitle_targets:
+            if progress is not None:
+                progress.check_cancelled()
+            try:
+                await self._sync_external_subtitles(spec, file_id, target_entry, dir_cache)
+            except Exception:
+                stats.failed += 1
+                stats.errors.append(f"{target_entry.rel_path}: 同步外挂字幕失败")
+                logger.exception("failed to sync external subtitles", path=target_entry.abs_path)
+        await self._report(
+            progress, 0.1, f"新增 {len(new_entries)}，变更 {len(changed_ids)}，移动 {stats.moved}"
+        )
 
         parser = NameParser(self.ctx.registry)
         top_targets: dict[str, bool] = {}  # top item id → is_new
@@ -322,7 +350,14 @@ class Scanner:
                     .scalars()
                     .all()
                 )
-                if not subscribers:
+                allowed_subscribers: list[str] = []
+                for subscriber_id in dict.fromkeys(subscribers):
+                    subscriber = await session.get(User, subscriber_id)
+                    if subscriber is None or subscriber.disabled:
+                        continue
+                    if await item_accessible(session, episode, subscriber):
+                        allowed_subscribers.append(str(subscriber_id))
+                if not allowed_subscribers:
                     continue
                 series = await session.get(MediaItem, episode.series_id)
                 watch_events.append(
@@ -333,7 +368,7 @@ class Scanner:
                         "episodeTitle": episode.title,
                         "seasonNumber": episode.season_number,
                         "episodeNumber": episode.episode_number,
-                        "userIds": list(subscribers),
+                        "userIds": allowed_subscribers,
                         "libraryId": library_id,
                     }
                 )
@@ -378,6 +413,18 @@ class Scanner:
             except Exception:
                 logger.exception("failed to enumerate library path", root=root_path)
                 failed.add((storage_id, root_path))
+            else:
+                skipped = getattr(backend, "last_walk_failures", None) or set()
+                if skipped:
+                    # Some files could not be downloaded/cached: keep existing records protected
+                    # from being marked missing while the rest of the tree still gets scanned.
+                    logger.warning(
+                        "incomplete storage enumeration",
+                        storage_id=storage_id,
+                        root=root_path,
+                        failed=len(skipped),
+                    )
+                    failed.add((storage_id, root_path))
         return out, failed
 
     async def _reconcile(
@@ -389,7 +436,8 @@ class Scanner:
         path_specs: list[tuple[str, str, list[str], object]],
         *,
         failed_pairs: set[tuple[str, str]] | None = None,
-    ) -> tuple[list[tuple[str, FoundEntry]], list[FoundEntry]]:
+        force: bool = False,
+    ) -> tuple[list[tuple[str, FoundEntry]], list[FoundEntry], list[tuple[str, FoundEntry]]]:
         failed_pairs = failed_pairs or set()
         storage_pairs = {(storage_id, root) for storage_id, root, _exclude, _backend in path_specs}
         async with self.ctx.sessionmaker() as session:
@@ -425,6 +473,7 @@ class Scanner:
             seen_ids: set[str] = set()
             new_entries: list[FoundEntry] = []
             changed: list[tuple[str, FoundEntry]] = []
+            subtitle_targets: list[tuple[str, FoundEntry]] = []
 
             for entry in entries:
                 location = (entry.storage_id, entry.root_path, entry.rel_path)
@@ -434,7 +483,8 @@ class Scanner:
                     # unique constraint on storage/root/rel_path); leave it untouched.
                     continue
                 if (
-                    existing is not None
+                    not force
+                    and existing is not None
                     and existing.size == entry.size
                     and abs(existing.mtime - entry.mtime) < 0.005
                 ):
@@ -443,6 +493,7 @@ class Scanner:
                         existing.updated_at = utcnow()
                     entry.fingerprint = existing.fingerprint
                     seen_ids.add(existing.id)
+                    subtitle_targets.append((existing.id, entry))
                     continue
 
                 try:
@@ -450,16 +501,20 @@ class Scanner:
                         LocalStorageBackend.quick_fingerprint, entry.abs_path
                     )
                 except OSError:
+                    if existing is not None:
+                        # A transient read failure must never mark an existing file missing.
+                        seen_ids.add(existing.id)
                     continue
 
                 if existing is not None:
-                    existing.size = entry.size
-                    existing.mtime = entry.mtime
-                    existing.fingerprint = entry.fingerprint
+                    # Defer updating size/mtime/fingerprint until ``_refresh_changed_file``
+                    # successfully probes the new content; otherwise a failed probe would be
+                    # treated as "unchanged" forever on subsequent scans.
                     existing.missing_at = None
                     existing.updated_at = utcnow()
                     seen_ids.add(existing.id)
                     changed.append((existing.id, entry))
+                    subtitle_targets.append((existing.id, entry))
                     continue
 
                 moved: MediaFile | None = None
@@ -479,6 +534,7 @@ class Scanner:
                     moved.missing_at = None
                     moved.updated_at = utcnow()
                     seen_ids.add(moved.id)
+                    subtitle_targets.append((moved.id, entry))
                     stats.moved += 1
                     continue
 
@@ -494,7 +550,7 @@ class Scanner:
                 stats.missing += 1
             await session.commit()
             stats.updated = len(changed)
-        return changed, new_entries
+        return changed, new_entries, subtitle_targets
 
     async def _refresh_changed_file(self, spec: KindSpec, file_id: str, entry: FoundEntry) -> None:
         ext = entry.abs_path.rsplit(".", 1)[-1].lower()
@@ -503,8 +559,12 @@ class Scanner:
         info: dict[str, Any] = {}
         if mclass in {"video", "audio"}:
             probe = await run_ffprobe(self.settings, entry.abs_path)
+            if probe is None:
+                raise RuntimeError("ffprobe 无法读取变更后的媒体文件")
         else:
             info = await asyncio.to_thread(read_image_info, entry.abs_path)
+            if not info:
+                raise RuntimeError("无法读取变更后的图片文件")
         async with self.ctx.sessionmaker() as session:
             file = await session.get(MediaFile, file_id)
             if file is None:
@@ -652,7 +712,20 @@ class Scanner:
         dir_parts: list[str],
         parser: NameParser,
     ) -> tuple[MediaItem, bool, MediaItem]:
-        series_dir = dir_parts[0] if dir_parts else None
+        season_index = next(
+            (
+                index
+                for index, part in enumerate(dir_parts)
+                if parse_season_dir(part) is not None or is_special_dir(part)
+            ),
+            None,
+        )
+        if season_index is not None and season_index > 0:
+            # Nested category layouts like ``分类/剧名/Season 1`` use the directory immediately
+            # above the season folder as the series title.
+            series_dir = dir_parts[season_index - 1]
+        else:
+            series_dir = dir_parts[0] if dir_parts else None
         parsed_dir = parser.parse(series_dir, spec.kind) if series_dir else ParsedName()
         if parsed_dir.title:
             series_title = parsed_dir.title
@@ -694,8 +767,8 @@ class Scanner:
 
         # Season number: explicit in file name > season directory > 1
         season_number = parsed.season
-        if season_number is None and len(dir_parts) > 1:
-            for part in dir_parts[1:]:
+        if season_number is None:
+            for part in dir_parts:
                 found = parse_season_dir(part)
                 if found is not None:
                     season_number = found
@@ -1040,6 +1113,44 @@ class Scanner:
             _ = mclass
         return file
 
+    def _external_subtitle_specs(self, entry: FoundEntry, siblings: list[Path]) -> list[dict[str, str]]:
+        abs_path = Path(entry.abs_path)
+        rel = PurePosixPath(entry.rel_path)
+        rel_dir = "" if str(rel.parent) == "." else rel.parent.as_posix()
+        stem = abs_path.stem
+        specs: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for sibling in siblings:
+            try:
+                if not sibling.is_file():
+                    continue
+            except OSError:
+                continue
+            ext = sibling.suffix.lower().lstrip(".")
+            if ext not in SUB_EXTS:
+                continue
+            sib_stem = sibling.stem
+            if not subtitle_matches_stem(stem, sib_stem):
+                continue
+            rel_name = f"{rel_dir}/{sibling.name}" if rel_dir else sibling.name
+            label = sib_stem[len(stem) :]
+            language = guess_language(label) or guess_language(sibling.name)
+            stored_path = (
+                str(sibling) if entry.storage_id != "local" else f"{entry.root_path.rstrip('/')}/{rel_name}"
+            )
+            if stored_path in seen:
+                continue
+            seen.add(stored_path)
+            specs.append(
+                {
+                    "codec": ext,
+                    "format": ext,
+                    "language": language,
+                    "path": stored_path,
+                }
+            )
+        return specs
+
     async def _attach_external_subtitles(
         self,
         session: AsyncSession,
@@ -1048,41 +1159,111 @@ class Scanner:
         rel_dir: str,
         spec: KindSpec,
     ) -> None:
-        abs_path = Path(entry.abs_path)
-        directory = abs_path.parent
-        stem = abs_path.stem
+        _ = rel_dir, spec
+        directory = Path(entry.abs_path).parent
         try:
             siblings = await asyncio.to_thread(lambda: sorted(directory.iterdir()))
         except OSError:
             return
-        for sibling in siblings:
-            if not sibling.is_file():
-                continue
-            ext = sibling.suffix.lower().lstrip(".")
-            if ext not in SUB_EXTS:
-                continue
-            sib_stem = sibling.stem
-            if not subtitle_matches_stem(stem, sib_stem):
-                continue
-            rel = f"{rel_dir}/{sibling.name}" if rel_dir else sibling.name
-            label = sib_stem[len(stem) :]
-            language = guess_language(label) or guess_language(sibling.name)
-            stored_path = (
-                str(sibling) if entry.storage_id != "local" else f"{entry.root_path.rstrip('/')}/{rel}"
-            )
+        for item in self._external_subtitle_specs(entry, siblings):
             session.add(
                 MediaStream(
                     file_id=file.id,
                     idx=0,
                     kind="subtitle",
-                    codec=ext,
-                    language=language,
+                    codec=item["codec"],
+                    language=item["language"],
                     title=None,
                     is_external=True,
-                    path=stored_path,
-                    format=ext,
+                    path=item["path"],
+                    format=item["format"],
                 )
             )
+
+    async def _sync_external_subtitles(
+        self,
+        spec: KindSpec,
+        file_id: str,
+        entry: FoundEntry,
+        dir_cache: dict[str, list[Path]],
+    ) -> None:
+        """Synchronize file-sidecar subtitle tracks for an already indexed video file."""
+
+        ext = entry.abs_path.rsplit(".", 1)[-1].lower()
+        if media_class_for(ext, spec) != "video":
+            return
+        directory = Path(entry.abs_path).parent
+        cache_key = str(directory)
+        siblings = dir_cache.get(cache_key) if cache_key in dir_cache else None
+        if siblings is None:
+            try:
+                siblings = await asyncio.to_thread(lambda: sorted(directory.iterdir()))
+            except OSError:
+                siblings = []
+            dir_cache[cache_key] = siblings
+        desired = self._external_subtitle_specs(entry, siblings)
+        desired_by_path = {item["path"]: item for item in desired}
+        online_dir = (self.settings.cache_dir / "subtitles" / "online").resolve()
+
+        def is_online_subtitle(path: str | None) -> bool:
+            if not path:
+                return False
+            try:
+                resolved = Path(path).resolve()
+            except OSError:
+                return False
+            return resolved == online_dir or online_dir in resolved.parents
+
+        async with self.ctx.sessionmaker() as session:
+            existing = (
+                (
+                    await session.execute(
+                        select(MediaStream).where(
+                            MediaStream.file_id == file_id,
+                            MediaStream.kind == "subtitle",
+                            MediaStream.is_external.is_(True),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            managed = [
+                stream
+                for stream in existing
+                if stream.path and Path(stream.path).is_absolute() and not is_online_subtitle(stream.path)
+            ]
+            existing_paths = {str(stream.path or "") for stream in managed}
+            changed = False
+            for stream in managed:
+                path = str(stream.path or "")
+                if path in desired_by_path:
+                    item = desired_by_path[path]
+                    if not stream.language and item["language"]:
+                        stream.language = item["language"]
+                        changed = True
+                    continue
+                await session.delete(stream)
+                changed = True
+            for path, item in desired_by_path.items():
+                if path in existing_paths:
+                    continue
+                session.add(
+                    MediaStream(
+                        file_id=file_id,
+                        idx=0,
+                        kind="subtitle",
+                        codec=item["codec"],
+                        language=item["language"],
+                        title=None,
+                        is_external=True,
+                        path=path,
+                        format=item["format"],
+                    )
+                )
+                changed = True
+            if changed:
+                await session.commit()
 
     async def _make_backdrop(self, abs_path: str, duration_ms: int) -> str | None:
         at = 2.0 if duration_ms > 8000 else 0.0

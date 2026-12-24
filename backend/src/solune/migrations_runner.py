@@ -14,7 +14,8 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 def _upgrade(url: str) -> None:
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
-    cfg.set_main_option("sqlalchemy.url", url)
+    # ConfigParser interpolates ``%``; escape URL-encoded passwords before storing the URL.
+    cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     command.upgrade(cfg, "head")
 
 

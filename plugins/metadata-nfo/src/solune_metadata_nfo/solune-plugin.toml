@@ -1,7 +1,7 @@
 [plugin]
 id = "metadata.nfo"
 name = "本地 NFO 元数据"
-version = "0.1.5"
+version = "0.1.6"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 entry = "solune_metadata_nfo:plugin"
@@ -13,6 +13,7 @@ homepage = "https://github.com/ThzxxArt/Solune"
 
 [permissions]
 "library.read" = ["filesystem"]
+"library.write" = ["metadata", "episodes"]
 
 [[capabilities]]
 point = "metadata.provider"

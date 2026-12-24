@@ -1,28 +1,63 @@
-"""Dandanplay danmaku provider: episode matching, signed API requests and comment normalization."""
+"""Dandanplay danmaku provider: authenticated episode matching and comment normalization."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
 import math
+import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.5 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.6 (https://github.com/ThzxxArt/Solune)"
+_API_BASE = "/api/v2"
 
 
-def build_auth_headers(app_id: str, app_secret: str, *, timestamp_ms: int | None = None) -> dict[str, str]:
-    """Build dandanplay OpenAPI headers (X-AppId / X-Timestamp / X-Signature)."""
+def build_auth_headers(
+    app_id: str, app_secret: str, *, path: str = "/", timestamp_s: int | None = None
+) -> dict[str, str]:
+    """Build dandanplay OpenAPI headers (X-AppId / X-Timestamp / X-Signature).
+
+    ``X-Timestamp`` is Unix **seconds** and the signature covers the request path (without query):
+    ``base64(sha256(AppId + Timestamp + Path + AppSecret))``.
+    """
 
     if not app_id or not app_secret:
         return {}
-    stamp = str(int(timestamp_ms if timestamp_ms is not None else time.time() * 1000))
-    raw = f"{app_id}{stamp}{app_secret}".encode()
+    stamp = str(int(timestamp_s if timestamp_s is not None else time.time()))
+    normalized_path = path if path.startswith("/") else "/" + path
+    raw = f"{app_id}{stamp}{normalized_path}{app_secret}".encode()
     signature = base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii")
     return {"X-AppId": app_id, "X-Timestamp": stamp, "X-Signature": signature}
+
+
+def _normalized_title(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return re.sub(r"[\s\W_]+", "", text, flags=re.UNICODE)
+
+
+def _episode_number(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+        return number if number > 0 else None
+    return None
+
+
+def _episode_markers(number: int) -> tuple[re.Pattern[str], ...]:
+    return (
+        re.compile(rf"第\s*0*{number}\s*[集话期]", re.IGNORECASE),
+        re.compile(rf"(?<![A-Za-z0-9])E(?:P)?\s*0*{number}(?![0-9])", re.IGNORECASE),
+        re.compile(rf"Episode\s*0*{number}(?![0-9])", re.IGNORECASE),
+        re.compile(rf"\[0*{number}(?:v\d+)?\]", re.IGNORECASE),
+    )
 
 
 def pick_episode(payload: Any, context: dict[str, Any]) -> str | None:
@@ -34,61 +69,80 @@ def pick_episode(payload: Any, context: dict[str, Any]) -> str | None:
     if not isinstance(animes, list):
         return None
     wanted_titles = {
-        str(context.get("title") or "").strip().lower(),
-        str(context.get("originalTitle") or "").strip().lower(),
-    } - {""}
+        _normalized_title(value)
+        for value in (context.get("title"), context.get("originalTitle"))
+        if _normalized_title(value)
+    }
     groups: list[tuple[int, list[dict[str, Any]]]] = []
-    for order, anime in enumerate(animes):
+    for anime in animes:
         if not isinstance(anime, dict):
             continue
         episodes = anime.get("episodes")
         if not isinstance(episodes, list):
             continue
-        anime_title = str(anime.get("animeTitle") or anime.get("title") or "").strip().lower()
-        preferred = (
-            0
-            if anime_title
-            and any(
+        anime_title = _normalized_title(anime.get("animeTitle") or anime.get("title"))
+        if anime_title and wanted_titles:
+            matched = any(
                 anime_title == wanted or wanted in anime_title or anime_title in wanted
                 for wanted in wanted_titles
             )
-            else 1
-        )
+            if not matched:
+                continue
+            preferred = 0
+        else:
+            preferred = 1 if not anime_title else 0
         rows = [episode for episode in episodes if isinstance(episode, dict) and episode.get("episodeId")]
         if rows:
             groups.append((preferred, rows))
-        _ = order
     if not groups:
         return None
     groups.sort(key=lambda item: item[0])
     candidates = [episode for _rank, rows in groups for episode in rows]
-    episode_title = str(context.get("episodeTitle") or "").strip()
-    number = context.get("episodeNumber")
+    episode_title = _normalized_title(context.get("episodeTitle"))
     if episode_title:
         for episode in candidates:
-            if str(episode.get("episodeTitle") or "").strip() == episode_title:
+            if _normalized_title(episode.get("episodeTitle")) == episode_title:
                 return str(episode["episodeId"])
-    if isinstance(number, int) and number > 0:
-        markers = (
-            f"第{number}集",
-            f"第 {number} 集",
-            f"第{number}话",
-            f"第 {number} 话",
-            f"E{number:02d}",
-            f"EP{number:02d}",
-            f"Episode {number}",
-            f"[{number:02d}]",
-        )
+    number = _episode_number(context.get("episodeNumber"))
+    if number is not None:
+        markers = _episode_markers(number)
         for episode in candidates:
             title = str(episode.get("episodeTitle") or "")
-            if any(marker.lower() in title.lower() for marker in markers):
+            if any(marker.search(title) for marker in markers):
                 return str(episode["episodeId"])
-        if number <= len(candidates):
+        for episode in candidates:
+            explicit = _episode_number(episode.get("episodeNumber"))
+            if explicit == number:
+                return str(episode["episodeId"])
+        if 1 <= number <= len(candidates):
             return str(candidates[number - 1]["episodeId"])
-    return str(candidates[0]["episodeId"])
+        return None
+    if len(candidates) == 1:
+        return str(candidates[0]["episodeId"])
+    return None
+
+
+def _parse_color(value: Any) -> int:
+    if isinstance(value, str):
+        try:
+            number = int(value.lstrip("#"), 16) if any(c.isalpha() for c in value) else int(value)
+        except ValueError:
+            number = 0xFFFFFF
+    else:
+        try:
+            number = int(value or 0)
+        except (TypeError, ValueError):
+            number = 0xFFFFFF
+    return max(0, min(0xFFFFFF, number))
 
 
 def parse_comments(payload: Any) -> list[dict[str, Any]]:
+    """Normalize Dandanplay comments.
+
+    Current API rows use ``{"p": "time,mode,color,userId", "m": "text"}``; legacy/test
+    rows with explicit ``t/time``, ``c/color`` and ``content/text`` are still accepted.
+    """
+
     if not isinstance(payload, dict):
         return []
     rows = payload.get("comments")
@@ -98,27 +152,46 @@ def parse_comments(payload: Any) -> list[dict[str, Any]]:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        try:
-            when = float(row.get("t") if row.get("t") is not None else row.get("time") or 0)
-        except (TypeError, ValueError):
+        when: float | None = None
+        mode = 1
+        color = 0xFFFFFF
+        raw_text: Any = None
+        packed = row.get("p")
+        if isinstance(packed, str) and packed.strip():
+            parts = packed.split(",")
+            if len(parts) >= 3:
+                try:
+                    when = float(parts[0])
+                except (TypeError, ValueError):
+                    when = None
+                try:
+                    mode = int(float(parts[1]))
+                except (TypeError, ValueError):
+                    mode = 1
+                color = _parse_color(parts[2])
+                raw_text = row.get("m") if isinstance(row.get("m"), str) else None
+        if when is None:
+            try:
+                when = float(row.get("t") if row.get("t") is not None else row.get("time") or 0)
+            except (TypeError, ValueError):
+                continue
+            raw_mode = row.get("m") if isinstance(row.get("m"), (int, float)) else row.get("mode")
+            try:
+                mode = int(raw_mode if raw_mode is not None else 1)
+            except (TypeError, ValueError):
+                mode = 1
+            color = _parse_color(row.get("c") if row.get("c") is not None else row.get("color", 0xFFFFFF))
+            if isinstance(row.get("content"), str):
+                raw_text = row.get("content")
+            elif isinstance(row.get("text"), str):
+                raw_text = row.get("text")
+            elif isinstance(row.get("m"), str):
+                raw_text = row.get("m")
+        if when is None or not math.isfinite(when) or when < 0 or when > 24 * 3600:
             continue
-        if not math.isfinite(when) or when < 0 or when > 24 * 3600:
-            continue
-        raw_text = row.get("content")
-        if not isinstance(raw_text, str):
-            raw_text = row.get("text") if isinstance(row.get("text"), str) else ""
-        text = raw_text.strip()
+        text = str(raw_text or "").strip()
         if not text:
             continue
-        try:
-            color = int(row.get("c") or row.get("color") or 0xFFFFFF)
-        except (TypeError, ValueError):
-            color = 0xFFFFFF
-        color = max(0, min(0xFFFFFF, color))
-        try:
-            mode = int(row.get("m") if isinstance(row.get("m"), (int, float)) else row.get("mode") or 1)
-        except (TypeError, ValueError):
-            mode = 1
         if mode < 1 or mode > 6:
             mode = 1
         out.append({"time": when, "mode": mode, "color": color, "text": text[:300]})
@@ -138,22 +211,27 @@ class DandanplayProvider:
     def _enabled(self) -> bool:
         return bool(self.ctx.config.get("enabled"))
 
-    def _headers(self) -> dict[str, str]:
+    def _app_id(self) -> str:
+        return str(self.ctx.config.get("app_id") or "").strip()
+
+    def _app_secret(self) -> str:
+        return str(self.ctx.config.get("app_secret") or "").strip()
+
+    def _ready(self) -> bool:
+        return self._enabled() and bool(self._app_id() and self._app_secret())
+
+    def _headers(self, url: str) -> dict[str, str]:
         headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-        headers.update(
-            build_auth_headers(
-                str(self.ctx.config.get("app_id") or ""), str(self.ctx.config.get("app_secret") or "")
-            )
-        )
+        path = urlparse(url).path or "/"
+        headers.update(build_auth_headers(self._app_id(), self._app_secret(), path=path))
         return headers
 
     async def _find_episode(self, title: str, episode_hint: str, context: dict[str, Any]) -> str | None:
+        url = f"{self.base_url}{_API_BASE}/search/episodes"
         params = {"anime": title}
         if episode_hint:
             params["episode"] = episode_hint
-        response = await self.ctx.http.get(
-            f"{self.base_url}/api/v2/search/episodes", params=params, headers=self._headers()
-        )
+        response = await self.ctx.http.get(url, params=params, headers=self._headers(url))
         if response.status_code >= 400:
             self.ctx.logger.warning("dandanplay search rejected", status=response.status_code, anime=title)
             return None
@@ -162,28 +240,28 @@ class DandanplayProvider:
     async def fetch_comments(self, context: dict[str, Any]) -> list[dict[str, Any]]:
         if not self._enabled():
             return []
+        if not self._ready():
+            self.ctx.logger.warning("dandanplay is enabled but AppId/AppSecret is missing")
+            return []
         title = str(context.get("title") or "").strip()
         original = str(context.get("originalTitle") or "").strip()
         if not title and not original:
             return []
-        episode_title = str(context.get("episodeTitle") or "").strip()
-        hint = episode_title
-        if not hint:
-            number = context.get("episodeNumber")
-            if isinstance(number, int) and number > 0:
-                hint = str(number)
-            elif isinstance(number, str) and number.strip().isdigit():
-                hint = number.strip()
+        hint = ""
+        number = _episode_number(context.get("episodeNumber"))
+        if number is not None:
+            hint = str(number)
         try:
             episode_id = await self._find_episode(title or original, hint, context)
-            if episode_id is None and original and original != title:
+            if episode_id is None and title and original and original != title:
                 episode_id = await self._find_episode(original, hint, context)
             if episode_id is None:
                 return []
+            url = f"{self.base_url}{_API_BASE}/comment/{episode_id}"
             response = await self.ctx.http.get(
-                f"{self.base_url}/api/v2/comment/{episode_id}",
+                url,
                 params={"withRelated": "true", "chConvert": 1},
-                headers=self._headers(),
+                headers=self._headers(url),
             )
             if response.status_code >= 400:
                 self.ctx.logger.warning(

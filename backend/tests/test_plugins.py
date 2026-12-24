@@ -167,9 +167,11 @@ def test_guarded_http_enforces_domain_whitelist():
 
 def test_plugin_db_namespace_guard():
     db = PluginDB("metadata.demo", sessionmaker=None)
-    assert db.prefix == "px_metadata_demo__"
     ok = db._prepare("CREATE TABLE IF NOT EXISTS {p}notes (id TEXT PRIMARY KEY, body TEXT)")
-    assert ok.startswith("CREATE TABLE IF NOT EXISTS px_metadata_demo__notes")
+    assert db.prefix.startswith("px_metadata_demo_") and db.prefix.endswith("__")
+    assert db.prefix != PluginDB("metadata-demo", sessionmaker=None).prefix
+    assert db.prefix != PluginDB("metadata_demo", sessionmaker=None).prefix
+    assert ok.startswith(f"CREATE TABLE IF NOT EXISTS {db.prefix}notes")
     assert db._prepare("INSERT INTO {p}notes (id, body) VALUES (:id, :body)")
     with pytest.raises(PermissionError):
         db._prepare("SELECT * FROM users")

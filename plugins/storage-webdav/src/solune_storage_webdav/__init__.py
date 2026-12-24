@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email.utils
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,8 @@ def parse_multistatus(
 ) -> list[tuple[str, str, bool, int, float]]:
     """Parse a WebDAV multistatus response into ``(href_url, rel_path, is_collection, size, mtime)``."""
 
+    if "<!DOCTYPE" in xml_text[:8192].upper() or "<!ENTITY" in xml_text[:8192].upper():
+        raise ValueError("WebDAV XML 不允许 DOCTYPE/ENTITY 声明")
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as exc:
@@ -75,6 +78,11 @@ def parse_multistatus(
     for response in root.iter():
         if _local(response.tag) != "response":
             continue
+        status_el = next((child for child in response if _local(child.tag) == "status"), None)
+        if status_el is not None:
+            status_match = re.match(r"HTTP/\d(?:\.\d)?\s+(\d{3})", (status_el.text or "").strip())
+            if status_match and not 200 <= int(status_match.group(1)) < 300:
+                continue
         href_el = next((child for child in response if _local(child.tag) == "href"), None)
         if href_el is None or not (href_el.text or "").strip():
             continue
@@ -152,18 +160,27 @@ class WebdavBackend(RemoteCacheBackend):
             self.client = httpx.Client(
                 auth=(username, password) if username else None,
                 timeout=httpx.Timeout(timeout_seconds),
-                follow_redirects=True,
+                follow_redirects=False,
                 verify=verify,
             )
 
     def _root_url(self, root_path: str) -> str:
         raw = root_path.strip()
+        if any(ch in raw for ch in "?#\x00\r\n\\"):
+            raise ValueError("WebDAV 路径包含非法字符")
+        base_path = urlparse(self.url).path.rstrip("/")
         if raw.startswith("http://") or raw.startswith("https://"):
             parsed = urlparse(raw)
             if _origin(parsed) != self._origin:
                 raise ValueError("WebDAV 路径不能指向其它主机")
+            parsed_path = parsed.path.rstrip("/") or "/"
+            if base_path and parsed_path != base_path and not parsed_path.startswith(base_path + "/"):
+                raise ValueError("WebDAV 路径必须位于配置的根目录内")
             return raw.rstrip("/") + "/"
-        return f"{self.url}/{raw.lstrip('/')}" if raw.strip("/") else f"{self.url}/"
+        parts = [part for part in raw.split("/") if part not in ("", ".")]
+        if any(part == ".." for part in parts):
+            raise ValueError("WebDAV 路径不允许包含 ..")
+        return f"{self.url}/{'/'.join(parts)}" if parts else f"{self.url}/"
 
     def _propfind(self, url: str, *, depth: str = "1") -> Any:
         return self.client.request(
@@ -189,8 +206,10 @@ class WebdavBackend(RemoteCacheBackend):
         queue = [root_url]
         while queue:
             current = queue.pop(0)
-            if current in visited or len(visited) > 2000:
+            if current in visited:
                 continue
+            if len(visited) >= 2000:
+                raise RuntimeError("WebDAV 目录数量超过 2000 上限，已中止遍历以免误标缺失")
             visited.add(current)
             response = self._propfind(current, depth="1")
             if response.status_code not in (200, 207):
@@ -213,6 +232,10 @@ class WebdavBackend(RemoteCacheBackend):
         parsed = urlparse(remote_id)
         if parsed.scheme not in {"http", "https"} or _origin(parsed) != self._origin:
             raise RuntimeError("WebDAV 下载地址不在当前服务器范围内")
+        base_path = urlparse(self.url).path.rstrip("/")
+        remote_path = parsed.path.rstrip("/") or "/"
+        if base_path and remote_path != base_path and not remote_path.startswith(base_path + "/"):
+            raise RuntimeError("WebDAV 下载地址不在配置的根目录内")
         with self.client.stream("GET", remote_id) as response:
             if response.status_code != 200:
                 raise RuntimeError(f"WebDAV 下载失败（HTTP {response.status_code}）")

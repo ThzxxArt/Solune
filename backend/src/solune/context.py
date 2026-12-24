@@ -61,6 +61,7 @@ class AppContext:
     intro: IntroDetectionService = None  # type: ignore[assignment]
     setup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     login_failures: dict[str, list[float]] = field(default_factory=dict)
+    login_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
 
     @classmethod
     def create(cls, settings: Settings) -> AppContext:
@@ -111,7 +112,9 @@ class AppContext:
 
 def _register_core_tasks(ctx: AppContext) -> None:
     async def handle_scan(payload: dict[str, Any], progress: JobContext) -> dict[str, Any]:
-        return await ctx.scanner.scan_library(str(payload["libraryId"]), progress)
+        return await ctx.scanner.scan_library(
+            str(payload["libraryId"]), progress, full=bool(payload.get("full"))
+        )
 
     ctx.jobs.tasks.register("scan.library", handle_scan, plugin_id="core", queue="scan", max_concurrent=1)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import re
 import xml.etree.ElementTree as ET
@@ -70,7 +71,17 @@ def _read_text(path: Path) -> str | None:
         return None
     if len(raw) > MAX_NFO_BYTES:
         return None
-    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+    if raw.startswith(codecs.BOM_UTF32_LE):
+        return raw[4:].decode("utf-32-le", errors="replace")
+    if raw.startswith(codecs.BOM_UTF32_BE):
+        return raw[4:].decode("utf-32-be", errors="replace")
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw[3:].decode("utf-8", errors="replace")
+    if raw.startswith(codecs.BOM_UTF16_LE):
+        return raw[2:].decode("utf-16-le", errors="replace")
+    if raw.startswith(codecs.BOM_UTF16_BE):
+        return raw[2:].decode("utf-16-be", errors="replace")
+    for encoding in ("utf-8", "gb18030"):
         try:
             return raw.decode(encoding)
         except UnicodeDecodeError:
@@ -79,10 +90,16 @@ def _read_text(path: Path) -> str | None:
 
 
 def _find_image(directory: Path, names: tuple[str, ...]) -> bytes | None:
+    try:
+        entries = {entry.name.casefold(): entry for entry in Path(directory).iterdir() if entry.is_file()}
+    except OSError:
+        return None
     for name in names:
-        candidate = Path(directory) / name
+        candidate = entries.get(name.casefold())
+        if candidate is None:
+            continue
         try:
-            if candidate.is_file() and candidate.stat().st_size <= MAX_IMAGE_BYTES:
+            if candidate.stat().st_size <= MAX_IMAGE_BYTES:
                 return candidate.read_bytes()
         except OSError:
             continue
@@ -143,10 +160,22 @@ def parse_nfo(content: str) -> dict[str, Any]:
     if overview:
         data["overview"] = overview
     rating = _text(root, "rating")
+    if not rating:
+        # Modern Kodi/Jellyfin NFOs nest ratings as
+        # <ratings><rating name="imdb" max="10"><value>8.3</value></rating></ratings>.
+        for nested in root.findall(".//ratings/rating"):
+            candidate = (nested.findtext("value") or "").strip()
+            if candidate:
+                rating = candidate
+                break
     if rating:
         with contextlib.suppress(ValueError):
             value = float(rating.split("/")[0])
             data["rating"] = max(0.0, min(10.0, value))
+    collection = root.find("set")
+    collection_name = (collection.findtext("name") or "").strip() if collection is not None else ""
+    if collection_name:
+        data["collection"] = collection_name
     genres = _unique_clean([el.text or "" for el in root.findall("genre")])
     if genres:
         data["genres"] = genres
@@ -366,6 +395,8 @@ class NfoProvider:
         extra: dict[str, Any] = {}
         if parsed.get("external_ids"):
             extra["external_ids"] = parsed["external_ids"]
+        if parsed.get("collection"):
+            extra["collection"] = parsed["collection"]
         return MetadataResult(
             provider="nfo",
             external_id=str(nfo_path),

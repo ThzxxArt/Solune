@@ -21,7 +21,7 @@ from solune_plugin_sdk.metadata import (
 )
 from solune_plugin_sdk.storage import FoundFile, RemoteCacheBackend, RemoteFile
 
-__version__ = "0.1.5"
+__version__ = "0.1.6"
 API_VERSION = "1.0"
 
 ENTRYPOINT_GROUP = "solune.plugins"
@@ -79,16 +79,23 @@ def _match_clause(version: tuple[int, int, int], clause: str) -> bool:
         return True
     if clause.startswith("^"):
         base = parse_semver(clause[1:])
+        count = len([part for part in clause[1:].strip().lstrip("v").split(".") if part != ""])
         if base[0] > 0:
             upper = (base[0] + 1, 0, 0)
+        elif count <= 1:
+            upper = (1, 0, 0)
         elif base[1] > 0:
             upper = (0, base[1] + 1, 0)
+        elif count == 2:
+            upper = (0, 1, 0)
         else:
             upper = (0, 0, base[2] + 1)
         return base <= version < upper
     if clause.startswith("~"):
         base = parse_semver(clause[1:])
-        return base <= version < (base[0], base[1] + 1, 0)
+        count = len([part for part in clause[1:].strip().lstrip("v").split(".") if part != ""])
+        upper = (base[0] + 1, 0, 0) if count <= 1 else (base[0], base[1] + 1, 0)
+        return base <= version < upper
     for op in (">=", "<=", "==", ">", "<", "="):
         if clause.startswith(op):
             target = parse_semver(clause[len(op) :])
@@ -152,6 +159,21 @@ def validate_manifest(data: dict[str, Any]) -> None:
         parse_semver(str(plugin["version"]))
     except ValueError as exc:
         raise ManifestError(str(exc)) from exc
+    api_spec = str(plugin.get("solune_api") or "").strip()
+    if not api_spec:
+        raise ManifestError("manifest is missing plugin.solune_api")
+    for clause in (part.strip() for part in api_spec.split(",")):
+        if not clause or clause in {"*", "x", "any"}:
+            continue
+        cleaned = clause
+        for prefix in ("^", "~", ">=", "<=", "==", ">", "<", "="):
+            if cleaned.startswith(prefix):
+                cleaned = cleaned[len(prefix) :]
+                break
+        try:
+            parse_semver(cleaned)
+        except ValueError as exc:
+            raise ManifestError(f"invalid plugin.solune_api: {api_spec!r}") from exc
     capabilities = data.get("capabilities", [])
     if not isinstance(capabilities, list):
         raise ManifestError("capabilities must be an array of tables ([[capabilities]])")

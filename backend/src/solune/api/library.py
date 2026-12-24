@@ -39,6 +39,7 @@ from ..models import (
     PlaybackState,
     utcnow,
 )
+from ..naming import escape_like, like_contains
 from ..posters import POSTER_TEMPLATES, poster_metadata, render_share_poster
 from ..serializers import file_public, item_brief, library_public, progress_public
 from .deps import CtxDep, CurrentUser, DbDep, api_error
@@ -52,10 +53,10 @@ def _json_array_contains(column: Any, value: str) -> Any:
     """Match an element inside a JSON list column across raw and ``\\uXXXX``-escaped text."""
 
     text = func.coalesce(cast(column, String), "")
-    clauses = [text.like(f'%"{value}"%')]
-    escaped = json.dumps(value, ensure_ascii=True)[1:-1]
-    if escaped != value:
-        clauses.append(text.like(f'%"{escaped}"%'))
+    clauses = [text.like(f'%"{escape_like(value)}"%', escape="!")]
+    escaped = escape_like(json.dumps(value, ensure_ascii=True)[1:-1])
+    if escaped != escape_like(value):
+        clauses.append(text.like(f'%"{escaped}"%', escape="!"))
     return or_(*clauses)
 
 
@@ -63,10 +64,10 @@ def _json_text_like(column: Any, value: str) -> Any:
     """LIKE-pre-filter helper for JSON columns where non-ASCII may be escaped on disk."""
 
     text = func.coalesce(cast(column, String), "")
-    clauses = [text.like(f"%{value}%")]
-    escaped = json.dumps(value, ensure_ascii=True)[1:-1]
-    if escaped != value:
-        clauses.append(text.like(f"%{escaped}%"))
+    clauses = [text.like(like_contains(value), escape="!")]
+    encoded = json.dumps(value, ensure_ascii=True)[1:-1]
+    if encoded != value:
+        clauses.append(text.like(like_contains(encoded), escape="!"))
     return or_(*clauses)
 
 
@@ -214,10 +215,10 @@ async def list_library_items(
         conditions.append(MediaItem.year <= year_to)
     if q and q.strip():
         needle = q.strip()
-        like = f"%{needle}%"
+        like = like_contains(needle)
         conditions.append(
-            MediaItem.title.like(like)
-            | func.coalesce(MediaItem.original_title, "").like(like)
+            MediaItem.title.like(like, escape="!")
+            | func.coalesce(MediaItem.original_title, "").like(like, escape="!")
             | _json_text_like(MediaItem.aliases, needle)
         )
 

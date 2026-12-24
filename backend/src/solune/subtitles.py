@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import re
 from pathlib import Path
 
@@ -9,7 +10,19 @@ SUB_EXTENSIONS = {"srt", "ass", "ssa", "vtt", "sub"}
 
 
 def decode_subtitle_bytes(data: bytes) -> str:
-    for encoding in ("utf-8-sig", "utf-8", "gb18030", "big5", "utf-16"):
+    """Decode subtitle text, preferring BOM-declared UTF-16 over legacy CJK encodings."""
+
+    if data.startswith(codecs.BOM_UTF32_LE):
+        return data[4:].decode("utf-32-le", errors="replace")
+    if data.startswith(codecs.BOM_UTF32_BE):
+        return data[4:].decode("utf-32-be", errors="replace")
+    if data.startswith(codecs.BOM_UTF8):
+        return data[3:].decode("utf-8", errors="replace")
+    if data.startswith(codecs.BOM_UTF16_LE):
+        return data[2:].decode("utf-16-le", errors="replace")
+    if data.startswith(codecs.BOM_UTF16_BE):
+        return data[2:].decode("utf-16-be", errors="replace")
+    for encoding in ("utf-8", "gb18030", "big5"):
         try:
             return data.decode(encoding)
         except (UnicodeDecodeError, LookupError):

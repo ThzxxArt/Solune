@@ -95,6 +95,12 @@ async def _run_quiet(args: list[str], limit: float = 20.0) -> tuple[int, str]:
             proc.kill()
         await proc.wait()
         return 124, ""
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        raise
     return proc.returncode or 0, (out or b"").decode("utf-8", errors="replace")
 
 

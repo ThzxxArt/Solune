@@ -1,7 +1,7 @@
 {
   "name": "solune-e2e",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Solune (拾光) end-to-end & visual regression tests (Playwright)",
   "type": "module",
   "scripts": {

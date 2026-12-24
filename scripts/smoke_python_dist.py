@@ -50,7 +50,12 @@ def _post_json(url: str, payload: dict, *, token: str | None = None) -> tuple[in
         with urllib.request.urlopen(request, timeout=10.0) as response:
             return response.status, json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode("utf-8") or "{}")
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            payload = json.loads(raw or "{}")
+        except ValueError:
+            payload = {"message": raw[:500]}
+        return exc.code, payload if isinstance(payload, dict) else {"message": str(payload)}
 
 
 def _wait_health(base: str, process: subprocess.Popen[str], log_path: Path, timeout: float = 90.0) -> dict:
@@ -97,22 +102,25 @@ def smoke(dist: Path, version: str) -> None:
             ],
             check=True,
         )
+        entry_check_code = (
+            "from importlib.metadata import distribution, version as dist_version; "
+            "import json, solune_plugin_sdk; "
+            f"expected = {version!r}; "
+            f"assert dist_version('solune') == expected, dist_version('solune'); "
+            "assert solune_plugin_sdk.__version__ == expected, solune_plugin_sdk.__version__; "
+            "eps = [e for e in distribution('solune').entry_points if e.group == 'solune.plugins']; "
+            "assert len(eps) == 21, [e.name for e in eps]; "
+            "print(json.dumps({'sdk': solune_plugin_sdk.__version__, 'plugins': len(eps)}))"
+        )
         entry_check = subprocess.run(
-            [
-                str(venv / "bin" / "python"),
-                "-c",
-                (
-                    "from importlib.metadata import distribution; "
-                    "eps=[e for e in distribution('solune').entry_points if e.group=='solune.plugins']; "
-                    "assert len(eps)==21, [e.name for e in eps]"
-                ),
-            ],
+            [str(venv / "bin" / "python"), "-c", entry_check_code],
             capture_output=True,
             text=True,
         )
         if entry_check.returncode != 0:
             raise SystemExit(
-                "solune wheel must expose 21 bundled plugin entry points:\n" + entry_check.stderr
+                "solune wheel must expose matching version, SDK and 21 plugin entry points:\n"
+                + entry_check.stderr
             )
 
         port = _free_port()
@@ -166,21 +174,27 @@ def smoke(dist: Path, version: str) -> None:
                     f"{base}/api/v1/admin/plugins",
                     headers={"Authorization": f"Bearer {token}"},
                 )
-                plugin_ids = (
-                    {item.get("id") for item in json.loads(plugins_raw).get("items", [])}
-                    if plugins_status == 200
-                    else set()
-                )
-                if len(plugin_ids) != 21 or not {
-                    "example.hello-ui",
-                    "kinds.core",
-                    "metadata.tmdb",
-                    "subtitle.opensubtitles",
-                    "theme.aurora",
-                }.issubset(plugin_ids):
+                if plugins_status == 200:
+                    plugin_items = json.loads(plugins_raw).get("items", [])
+                    plugin_ids = {item.get("id") for item in plugin_items}
+                    plugin_versions = sorted({str(item.get("version")) for item in plugin_items})
+                else:
+                    plugin_items, plugin_ids, plugin_versions = [], set(), []
+                if (
+                    len(plugin_ids) != 21
+                    or plugin_versions != [version]
+                    or not {
+                        "example.hello-ui",
+                        "kinds.core",
+                        "metadata.tmdb",
+                        "subtitle.opensubtitles",
+                        "theme.aurora",
+                    }.issubset(plugin_ids)
+                ):
                     raise SystemExit(
-                        f"installed plugin entry points not discovered (expected 21): "
-                        f"HTTP {plugins_status} count={len(plugin_ids)} ids={sorted(i for i in plugin_ids if i)}"
+                        f"installed plugin entry points not discovered (expected 21 at {version}): "
+                        f"HTTP {plugins_status} count={len(plugin_ids)} versions={plugin_versions} "
+                        f"ids={sorted(i for i in plugin_ids if i)}"
                     )
 
                 version_out = subprocess.run(

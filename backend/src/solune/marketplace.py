@@ -321,7 +321,9 @@ class MarketplaceService:
                 raise MarketError("插件清单中的 id 与市场条目不一致")
             if str(manifest["plugin"].get("version")) != str(entry.get("version")):
                 raise MarketError("插件清单中的版本与市场条目不一致")
-            target = plugins_dir / plugin_id.replace(".", "-")
+            # Use the raw plugin id (validated by load_manifest to ``[a-z0-9._-]``) instead of
+            # replacing dots with dashes: that mapping collides for ids like ``a.b`` / ``a-b``.
+            target = plugins_dir / plugin_id
             existing_state = self.ctx.runtime.states.get(plugin_id)
             if existing_state is not None:
                 if existing_state.source != "data-dir":
