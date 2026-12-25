@@ -23,7 +23,7 @@ import httpx
 from solune_plugin_sdk import Plugin, PluginContext
 from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
 
-USER_AGENT = "Solune/0.1.13"
+USER_AGENT = "Solune/0.1.14"
 
 
 def _timeout_seconds(config: dict[str, Any]) -> float:

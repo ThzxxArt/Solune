@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-metadata-tmdb"
-version = "0.1.13"
+version = "0.1.14"
 description = "TMDB metadata provider for Solune (Chinese metadata, posters, cast, episode titles)"
 requires-python = ">=3.13"
 license = "MIT"

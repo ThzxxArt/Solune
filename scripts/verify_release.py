@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/verify_release.py
-    python3 scripts/verify_release.py --version 0.1.13
-    python3 scripts/verify_release.py --tag v0.1.13
+    python3 scripts/verify_release.py --version 0.1.14
+    python3 scripts/verify_release.py --tag v0.1.14
     python3 scripts/verify_release.py --print-version
 """
 
@@ -235,6 +235,18 @@ def _installer_errors(repo: Path) -> list[str]:
         "wait_for_health",
         "chmod 600",
         "curl -fsSL ${SCRIPT_URL} | sudo bash",
+        "--mode",
+        "--source",
+        "--index-url",
+        "https://astral.sh/uv/install.sh",
+        "python install --no-bin 3.13",
+        "solune==${VERSION}",
+        "releases/download/v${VERSION}",
+        "SHA256SUMS.txt",
+        "systemctl daemon-reload",
+        "ProtectSystem=strict",
+        "ReadWritePaths=${DATA_DIR}",
+        "EnvironmentFile=${APP_ENV}",
     ):
         if expected not in text:
             errors.append(f"deploy/install.sh is missing installer contract: {expected}")

@@ -819,7 +819,7 @@ def test_cli_parser_version_and_serve(tmp_path, monkeypatch, capsys):
     assert parser.parse_args(["create-admin", "--username", "a", "--password", "12345678"]).username == "a"
 
     cli.main(["version"])
-    assert "solune 0.1.13" in capsys.readouterr().out
+    assert "solune 0.1.14" in capsys.readouterr().out
     cli.main([])
     assert "usage" in capsys.readouterr().out.lower()
 

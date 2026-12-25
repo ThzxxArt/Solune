@@ -12,7 +12,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/License-MIT-f6b64b?style=for-the-badge" alt="License: MIT" />
-    <img src="https://img.shields.io/badge/Version-0.1.13-5b8cff?style=for-the-badge" alt="Version 0.1.13" />
+    <img src="https://img.shields.io/badge/Version-0.1.14-5b8cff?style=for-the-badge" alt="Version 0.1.14" />
     <img src="https://img.shields.io/badge/Python-3.13%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.13+" />
     <img src="https://img.shields.io/badge/Vue-3-4FC08D?style=for-the-badge&logo=vuedotjs&logoColor=white" alt="Vue 3" />
   </p>
@@ -23,7 +23,7 @@
     <img src="https://img.shields.io/badge/PRs-Welcome-f08a4b?style=for-the-badge" alt="PRs welcome" />
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Tests-311%20backend%20%C2%B7%20634%20frontend%20%C2%B7%2071%20E2E-f6b64b?style=for-the-badge" alt="Tests: 311 backend, 634 frontend, 71 E2E" />
+    <img src="https://img.shields.io/badge/Tests-314%20backend%20%C2%B7%20634%20frontend%20%C2%B7%2071%20E2E-f6b64b?style=for-the-badge" alt="Tests: 314 backend, 634 frontend, 71 E2E" />
     <img src="https://img.shields.io/badge/Coverage-Backend%2087.2%25%20%C2%B7%20Web%2098.1%25%20%C2%B7%20Admin%2099.0%25-3ecf8e?style=for-the-badge" alt="Coverage" />
     <img src="https://img.shields.io/badge/E2E-Playwright%20%C2%B7%20Visual%20Baselines-2EAD33?style=for-the-badge&logo=playwright&logoColor=white" alt="Playwright E2E & visual baselines" />
   </p>
@@ -206,13 +206,13 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 - **Granian 运行时**：`solune serve --server granian`（或 `SOLUNE_SERVER=granian`）以 Granian 2 ASGI 运行时启动，`solune.cli:granian_app` 工厂复用全部配置；默认仍为 uvicorn；真实系统测试脚本会额外启动一个 Granian 实例验证健康检查、认证与 API。
 - **插件可配置 API 地址与出站权限**：`ai.openai`、`metadata.tmdb`、`metadata.douban`、`metadata.bangumi`、`danmaku.dandanplay`、`subtitle.opensubtitles`、`subtitle.assrt` 支持自定义 `base_url`（TMDB 另支持 `image_base_url`）；插件可通过 `[permissions].net.outbound_config` 显式声明允许按配置值放行的主机，管理员在插件中心填写的镜像 / 自建端点不会被白名单误拦。
 
-### 🧩 v0.1.13 一键在线安装与部署体验
+### 🧩 v0.1.14 双模式一键在线安装：Docker / PyPI / Release + systemd
 
-- **一行命令在线安装**：新增 `deploy/install.sh`，执行 `curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash` 即可自动检测并安装 Docker Engine（优先 `get.docker.com`，失败回退系统软件源）与 Docker Compose v2（系统包或官方 CLI 插件二进制）、启动 Docker 服务；无需预先安装 Docker、Python、ffmpeg 或 Node.js。
-- **开箱即用**：脚本创建 `/opt/solune`（`compose.yaml`、`.env`、600 权限 `app.env`、`data/` 与只读挂载的 `media/`），拉取内置 ffmpeg、双前端与 21 个官方插件的官方 GHCR 镜像，以非 root UID 10001 启动容器并等待 `/healthz` 就绪，打印用户侧 / 管理后台 / 局域网地址与 UFW / firewalld 放行提示。
-- **参数与生命周期**：支持 `--dir` / `--port` / `--version` / `--image` / `--data-dir` / `--media-dir` / `--site-name` / `--reconfigure` / `--uninstall` / `--dry-run` 与对应 `SOLUNE_*` 环境变量；首次安装可将 `SOLUNE_BASE_PATH`、`SOLUNE_SECRET_KEY`、`SOLUNE_ALLOW_REGISTRATION` 等写入 `app.env`，可选 `SOLUNE_ADMIN_USERNAME` + `SOLUNE_ADMIN_PASSWORD` 自动创建管理员；再次执行同一命令即可升级并保留数据、媒体与手工修改的 `app.env`；卸载只移除容器与安装器配置，保留数据与媒体目录。
-- **输入校验与安全边界**：校验端口、目录、镜像地址、站点名称与等待秒数，拒绝换行注入；容器启用 `no-new-privileges`、日志轮转 3×10 MiB 与 `restart: unless-stopped`；数据目录自动设为 UID 10001 可写、媒体目录只读挂载；安装器不覆盖用户自行创建的 `compose.override.yaml`（GPU 设备 / 额外挂载）；`--dry-run` 非 root 可预览配置且不安装 / 不拉取 / 不启动。
-- **发布校验与测试**：`verify_release.py` 新增安装脚本存在性、可执行权限与安全 / 生命周期契约校验（不改变 73 个版本标记计数）；新增 `backend/tests/test_install_script.py` 6 项测试，覆盖帮助、dry-run 配置、升级保留与重生成、输入校验、卸载保留与模拟 Docker 契约；README 与 `docs/部署指南.md` 补充一键安装章节、参数表、升级 / 卸载与故障排查。
+- **Docker 一键安装（默认）**：`curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash` 自动检测并安装 Docker Engine（优先 `get.docker.com`，失败回退系统软件源）与 Docker Compose v2、启动 Docker 服务，创建 `/opt/solune`（`compose.yaml`、`.env`、600 权限 `app.env`、`data/` 与只读挂载的 `media/`），拉取内置 ffmpeg、双前端与 21 个官方插件的官方 GHCR 镜像，以非 root UID 10001 启动容器并等待 `/healthz` 就绪。
+- **PyPI / Release + systemd 一键安装**：追加 `--mode systemd` 即可在裸机 Linux 上自动安装 `ffmpeg / ffprobe`、uv 管理的 Python 3.13（隔离在 `<安装目录>/python`）、虚拟环境 `<安装目录>/venv` 与 `solune` 包，创建系统用户 `solune`、数据目录与媒体目录，写入 `/etc/systemd/system/solune.service`（`EnvironmentFile=<安装目录>/app.env`、`ExecStart=.../venv/bin/solune serve ...`、`Restart=on-failure`、`NoNewPrivileges=true`、`PrivateTmp=true`、`ProtectSystem=strict`、`ReadWritePaths=<数据目录>`），执行 `daemon-reload` / `enable` / `restart` 并等待 `/healthz`。
+- **PyPI / GitHub Release 来源**：`--source pypi`（默认）安装 PyPI 最新版或 `--version` 指定版本；`--source release` 解析最新 GitHub Release 或 `--version` 指定版本，下载 `solune-<version>-py3-none-any.whl` 并用 `SHA256SUMS.txt` 校验后安装（依赖仍从 PyPI 解析）；`--index-url` / `SOLUNE_INDEX_URL` 支持 PyPI 镜像源（如清华源）。
+- **参数与生命周期**：支持 `--mode docker|systemd`、`--source pypi|release`、`--index-url`、`--dir` / `--port` / `--version` / `--image` / `--data-dir` / `--media-dir` / `--site-name` / `--reconfigure` / `--uninstall` / `--dry-run` 与对应 `SOLUNE_*` 环境变量；已有安装自动识别模式，跨模式切换需先卸载；systemd 模式端口限制 1024–65535，安装目录与数据目录禁止空白字符；`--dry-run` 生成 `solune.service` 预览；`--uninstall` 停止并禁用服务、移除 unit / venv / Python 运行时与安装器配置，保留数据与媒体目录；可选 `SOLUNE_ADMIN_USERNAME` + `SOLUNE_ADMIN_PASSWORD` 自动创建管理员。
+- **发布校验与测试**：`verify_release.py` 安装脚本契约校验扩展 systemd 约束（uv / Python / PyPI / Release wheel / systemd 单元与安全加固），不改变 73 个版本标记计数；`backend/tests/test_install_script.py` 增至 9 项（Docker + systemd dry-run、输入校验与模式冲突、systemd 卸载、安全引导契约）；README 与 `docs/部署指南.md` 补充双模式安装、参数、文件布局、升级 / 卸载与故障排查。
 
 ### 🎨 「日月拾光」设计语言
 
@@ -246,12 +246,24 @@ Jellyfin 是优秀的前辈，但它诞生于欧美剧集语境与"功能优先"
 
 ## 🚀 快速开始
 
-### 方式一：一行命令在线安装（推荐）
+### 方式一：一行命令在线安装（推荐：Docker 或 PyPI / Release + systemd）
 
-适用于 Linux 服务器（amd64 / arm64），需要 root / sudo 权限、互联网连接与系统自带的 bash / curl，**无需预先安装 Docker、Python、ffmpeg 或 Node.js**。安装脚本会自动检测并安装 Docker Engine 与 Compose 插件、拉取官方镜像（已内置 ffmpeg、用户侧 Web、管理后台与 21 个官方插件）、创建 `/opt/solune`（数据 / 媒体 / 配置 / compose 文件）、启动容器并等待健康检查通过：
+适用于 Linux 服务器（amd64 / arm64），需要 root / sudo 权限、互联网连接与系统自带的 bash / curl，**无需预先安装 Docker、Python、ffmpeg、uv 或 Node.js**。脚本提供两种模式：
+
+**Docker 模式（默认）**：自动安装 Docker Engine / Compose v2 并启动 Docker 服务、拉取官方镜像（内置 ffmpeg、双前端与 21 个官方插件）、创建 `/opt/solune`（数据 / 媒体 / 配置 / compose 文件）、启动容器并等待 `/healthz`：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash
+```
+
+**PyPI / GitHub Release + systemd 模式**：追加 `--mode systemd`，自动安装 `ffmpeg / ffprobe`、uv 管理的 Python 3.13、虚拟环境与 `solune` 包，创建系统用户 `solune` 与 `/etc/systemd/system/solune.service`，启动服务并等待 `/healthz`（需要 systemd 作为 init；端口需 1024–65535）：
+
+```bash
+# 默认从 PyPI 安装最新版
+curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd
+# 固定版本 / GitHub Release wheel / PyPI 镜像源
+curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- \
+  --mode systemd --source release --version 0.1.14 --index-url https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
 安装完成后终端会打印用户侧与管理后台地址；首次打开用户侧创建管理员即可。再次执行同一条命令即可升级（保留数据、媒体与 `app.env` 配置）。
@@ -261,17 +273,17 @@ curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install
 ```bash
 # 自定义端口与媒体目录（默认 8000 与 /opt/solune/media）
 curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --port 9000 --media-dir /srv/media
-# 指定发布版本 / 自定义镜像源 / 站点名
-curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --version 0.1.13 --site-name 我的拾光
+# 指定发布版本 / 站点名（Docker 可加 --image 换镜像源）
+curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --version 0.1.14 --site-name 我的拾光
 # 可选：首次安装时自动创建管理员，或启用子路径部署
 curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo env SOLUNE_ADMIN_USERNAME=admin SOLUNE_ADMIN_PASSWORD='change-me-now' SOLUNE_BASE_PATH=/solune bash
-# 仅生成配置预览（不安装 Docker、不拉取镜像、不启动）
+# 仅生成配置预览（systemd 模式生成 solune.service 预览，不安装依赖 / 不启动）
 curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | bash -s -- --dry-run --dir /tmp/solune-preview
-# 卸载（移除容器与安装器配置，保留数据与媒体目录）
+# 卸载（移除容器或 systemd 服务与安装器配置，保留数据与媒体目录）
 curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --uninstall
 ```
 
-其他配置可在安装后编辑 `/opt/solune/app.env` 并执行 `cd /opt/solune && sudo docker compose up -d`，或使用 `--reconfigure` 按当前环境变量重新生成。完整选项、文件布局与故障排查见 [`docs/部署指南.md`](docs/部署指南.md#一一键在线安装推荐)。
+Docker 模式可在安装后编辑 `/opt/solune/app.env` 并执行 `cd /opt/solune && sudo docker compose up -d`；systemd 模式编辑 `/opt/solune/app.env` 后执行 `sudo systemctl restart solune`。也可使用 `--reconfigure` 按当前环境变量重新生成。完整选项、文件布局与故障排查见 [`docs/部署指南.md`](docs/部署指南.md#一一键在线安装推荐)。
 
 ### 方式二：Docker Compose（手动，镜像内置 ffmpeg 与前端）
 
@@ -280,7 +292,7 @@ curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install
 ```bash
 docker run -d --name solune --restart unless-stopped \
   -p 8000:8000 -v solune-data:/data \
-  ghcr.io/thzxxart/solune:0.1.13
+  ghcr.io/thzxxart/solune:0.1.14
 ```
 
 打开 <http://服务器IP:8000> → 创建管理员 → 进入管理侧 `/admin/` → 新建媒体库 → 自动扫描。
@@ -349,19 +361,21 @@ GitHub Releases 提供桌面与移动安装包（正式版由 `release.yml` 构�
 - **桌面端签名**：配置 Apple / Windows 证书时自动签名与公证；未配置时 Windows / macOS 安装包为未签名构建（SmartScreen / Gatekeeper 会提示）
 - 原生壳是自托管服务端的 WebView 客户端，首次启动填写自己的服务器地址（支持 HTTPS 与局域网 HTTP）
 
-版本发布流程与所需 GitHub Secrets 见 [`docs/发布指南.md`](docs/发布指南.md)。企业内网或自建分发可执行 `scripts/verify_release.py --tag v0.1.13` 与 `.github/workflows/release.yml` 进行 dry-run。
+版本发布流程与所需 GitHub Secrets 见 [`docs/发布指南.md`](docs/发布指南.md)。企业内网或自建分发可执行 `scripts/verify_release.py --tag v0.1.14` 与 `.github/workflows/release.yml` 进行 dry-run。
 
 ---
 
 ## 🏭 生产部署：安装、升级、使用与卸载
 
-本节给出一套可直接用于生产环境的完整操作教程。推荐使用一行命令在线安装（自动装好 Docker、镜像与持久化目录）；也支持手动 Docker Compose、PyPI + systemd 或源码运行；更多参数与反向代理细节见 [`docs/部署指南.md`](docs/部署指南.md)。
+本节给出一套可直接用于生产环境的完整操作教程。推荐使用一行命令在线安装（Docker 模式自动装好 Docker、镜像与持久化目录；`--mode systemd` 模式自动装好 ffmpeg / uv / Python 3.13 / systemd 服务）；也支持手动 Docker Compose、PyPI + systemd 或源码运行；更多参数与反向代理细节见 [`docs/部署指南.md`](docs/部署指南.md)。
 
 ### 一、生产安装
 
-#### 1. 一行命令在线安装（推荐，自动装齐 Docker 与运行时）
+#### 1. 一行命令在线安装（推荐：Docker 或 PyPI / Release + systemd）
 
-适用于 Linux 服务器（amd64 / arm64），需要 root / sudo 权限、互联网连接与系统自带的 bash / curl。脚本会自动完成：
+适用于 Linux 服务器（amd64 / arm64），需要 root / sudo 权限、互联网连接与系统自带的 bash / curl。脚本提供两种模式。
+
+**Docker 模式（默认，镜像内置全部运行时）**：
 
 - 缺少 Docker Engine / Docker Compose v2 时自动安装（官方安装脚本，失败时回退系统软件源 / Compose 插件二进制）并启动服务；
 - 拉取 `ghcr.io/thzxxart/solune` 官方镜像（内置 ffmpeg、Python 3.13、双前端与 21 个官方插件）；
@@ -372,22 +386,36 @@ GitHub Releases 提供桌面与移动安装包（正式版由 `release.yml` 构�
 curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash
 ```
 
-打开终端打印的地址创建管理员即可；默认数据目录 `/opt/solune/data`，把媒体文件放入 `/opt/solune/media` 后在管理后台填写 `/media/...`。再次执行同一条命令即可升级并保留数据、媒体与配置；`--uninstall` 可移除容器与安装器配置（保留数据与媒体）。参数示例：
+**PyPI / GitHub Release + systemd 模式（裸机，自动装齐 ffmpeg、uv、Python 3.13 与 systemd 服务）**：
+
+- 自动安装 `ffmpeg / ffprobe`、uv 管理的 Python 3.13（`<安装目录>/python`）、虚拟环境（`<安装目录>/venv`）与 `solune` 包（PyPI 最新 / 指定版本，或 GitHub Release wheel + SHA-256 校验）；
+- 创建系统用户 `solune`、数据目录（`<安装目录>/data`，solune 可写）、媒体目录（`<安装目录>/media`）与 `/etc/systemd/system/solune.service`（`EnvironmentFile=<安装目录>/app.env`、`ProtectSystem=strict`、`NoNewPrivileges=true`、`PrivateTmp=true`）；
+- 启动并启用服务，等待 `/healthz` 就绪；需要 systemd 作为 init，端口需 1024–65535。
+
+```bash
+# PyPI 最新版
+curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd
+# GitHub Release wheel 固定版本 + PyPI 镜像源
+curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- \
+  --mode systemd --source release --version 0.1.14 --index-url https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
+打开终端打印的地址创建管理员即可。Docker 模式默认数据目录 `/opt/solune/data`，把媒体文件放入 `/opt/solune/media` 后在管理后台填写 `/media/...`；systemd 模式媒体目录为 `/opt/solune/media`（本机路径，管理后台直接填写该目录或子目录）。再次执行同一条命令即可升级并保留数据、媒体与配置；`--uninstall` 可移除容器或 systemd 服务与安装器配置（保留数据与媒体）。参数示例：
 
 ```bash
 # 自定义端口、媒体目录、版本与站点名
 curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- \
-  --port 9000 --media-dir /srv/media --version 0.1.13 --site-name 我的拾光
-# 首次安装自动创建管理员 + 子路径部署
+  --port 9000 --media-dir /srv/media --version 0.1.14 --site-name 我的拾光
+# 首次安装自动创建管理员 + 子路径部署（两种模式通用）
 curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo env \
   SOLUNE_ADMIN_USERNAME=admin SOLUNE_ADMIN_PASSWORD='change-me-now' SOLUNE_BASE_PATH=/solune bash
 ```
 
-高级应用配置（如 `SOLUNE_SECRET_KEY`、`SOLUNE_ALLOW_REGISTRATION`、`SOLUNE_DB_URL`）可直接编辑 `/opt/solune/app.env`，然后执行 `cd /opt/solune && sudo docker compose up -d`；`docker compose` 会自动加载同目录的 `compose.override.yaml`（如 GPU 设备或额外挂载），安装器不会覆盖该文件。完整参数、环境变量、升级 / 卸载与故障排查见 [`docs/部署指南.md`](docs/部署指南.md#一一键在线安装推荐)。
+高级应用配置（如 `SOLUNE_SECRET_KEY`、`SOLUNE_ALLOW_REGISTRATION`、`SOLUNE_DB_URL`）可直接编辑 `/opt/solune/app.env`：Docker 模式执行 `cd /opt/solune && sudo docker compose up -d`（`docker compose` 会自动加载同目录的 `compose.override.yaml`，安装器不会覆盖该文件）；systemd 模式执行 `sudo systemctl restart solune`。完整参数、环境变量、升级 / 卸载与故障排查见 [`docs/部署指南.md`](docs/部署指南.md#一一键在线安装推荐)。
 
 #### 2. 手动 Docker Compose（无需拉取源码）
 
-前置：Docker 24+ 与 Docker Compose v2。镜像 `ghcr.io/thzxxart/solune:0.1.13` 内置 ffmpeg、用户侧 Web 与管理后台，以非 root 用户 UID `10001` 运行。**不需要 `git clone` 仓库**，把下面的 `compose.yaml` 保存到服务器即可。
+前置：Docker 24+ 与 Docker Compose v2。镜像 `ghcr.io/thzxxart/solune:0.1.14` 内置 ffmpeg、用户侧 Web 与管理后台，以非 root 用户 UID `10001` 运行。**不需要 `git clone` 仓库**，把下面的 `compose.yaml` 保存到服务器即可。
 
 ```bash
 # 1. 创建部署目录，并写入可直接使用的 compose.yaml
@@ -396,7 +424,7 @@ cd /opt/solune
 cat > compose.yaml <<'YAML'
 services:
   solune:
-    image: ${SOLUNE_IMAGE:-ghcr.io/thzxxart/solune:0.1.13}
+    image: ${SOLUNE_IMAGE:-ghcr.io/thzxxart/solune:0.1.14}
     container_name: solune
     restart: unless-stopped
     init: true
@@ -455,7 +483,9 @@ curl -fsS http://127.0.0.1:8000/healthz
 - **开机自启**：compose 服务已设置 `restart: unless-stopped`，同时确保宿主机 Docker 服务开机启动（`sudo systemctl enable docker`）。
 - **首次备份**（建议上线前先做一次）：见下方「备份与恢复」。
 
-#### 3. PyPI + systemd（裸机生产推荐）
+#### 3. PyPI + systemd（手动，裸机备选）
+
+> 推荐直接使用上面的 `--mode systemd` 一键安装（自动装齐 ffmpeg / uv / Python 3.13 / venv / systemd 服务）。以下手动步骤适合需要自定义用户、路径或调试的场景；手动部署默认数据目录 `/var/lib/solune`，一键安装默认 `/opt/solune/data`。
 
 前置：Linux 服务器、Python 3.13+（含 venv；若无可用 `uv` 安装 Python 3.13）、系统 `ffmpeg` / `ffprobe`（用于媒体探测、抽帧与转码）。PyPI 内核 wheel 已内置构建好的双前端，无需 Node.js。
 
@@ -542,13 +572,13 @@ uv run solune serve --host 127.0.0.1 --port 8000 --data-dir /var/lib/solune
 
 | 平台 | 安装包与安装方式 |
 |---|---|
-| Linux | `Solune_0.1.13_amd64.deb`：`sudo apt install ./Solune_0.1.13_amd64.deb`；`.rpm`：`sudo dnf install ./Solune-0.1.13-1.x86_64.rpm`；AppImage：`chmod +x Solune_0.1.13_amd64.AppImage && ./Solune_0.1.13_amd64.AppImage`（如无 FUSE 可加 `--appimage-extract-and-run`） |
-| Windows | `Solune_0.1.13_x64-setup.exe`（NSIS，推荐）或 `.msi`，双击按向导安装 |
-| macOS | `Solune_0.1.13_universal.dmg`，打开后拖入「应用程序」（Universal，支持 Intel 与 Apple Silicon） |
-| Android | `Solune-0.1.13-android.apk`（正式 keystore 签名），允许安装未知来源后安装；`.aab` 用于应用商店分发 |
-| iOS | v0.1.13 **不提供签名 IPA**（无 Apple Developer 签名凭据）；可使用 iOS Safari 添加到主屏幕作为 PWA 访问 |
+| Linux | `Solune_0.1.14_amd64.deb`：`sudo apt install ./Solune_0.1.14_amd64.deb`；`.rpm`：`sudo dnf install ./Solune-0.1.14-1.x86_64.rpm`；AppImage：`chmod +x Solune_0.1.14_amd64.AppImage && ./Solune_0.1.14_amd64.AppImage`（如无 FUSE 可加 `--appimage-extract-and-run`） |
+| Windows | `Solune_0.1.14_x64-setup.exe`（NSIS，推荐）或 `.msi`，双击按向导安装 |
+| macOS | `Solune_0.1.14_universal.dmg`，打开后拖入「应用程序」（Universal，支持 Intel 与 Apple Silicon） |
+| Android | `Solune-0.1.14-android.apk`（正式 keystore 签名），允许安装未知来源后安装；`.aab` 用于应用商店分发 |
+| iOS | v0.1.14 **不提供签名 IPA**（无 Apple Developer 签名凭据）；可使用 iOS Safari 添加到主屏幕作为 PWA 访问 |
 
-> v0.1.13 说明：Windows 与 macOS 安装包目前为**未签名构建**，系统可能显示 SmartScreen / Gatekeeper 提示；请仅从官方 GitHub Release 下载并核对 `SHA256SUMS.txt`。后续配置对应签名证书后会自动发布签名安装包。
+> v0.1.14 说明：Windows 与 macOS 安装包目前为**未签名构建**，系统可能显示 SmartScreen / Gatekeeper 提示；请仅从官方 GitHub Release 下载并核对 `SHA256SUMS.txt`。后续配置对应签名证书后会自动发布签名安装包。
 >
 > 桌面 / 移动端首次启动会显示服务器设置页：填写 `https://你的域名` 或局域网 `http://服务器IP:8000`（需先在服务器放行端口），应用会探测 `/healthz`（8 秒超时）后进入；地址保存在本机，可在应用设置页「客户端服务器 → 切换服务器」修改（Tauri 桌面壳同时支持菜单 / 托盘「切换服务器…」），或使用 `?setup=1` / `?url=https://...` 强制重新配置。
 
@@ -586,9 +616,10 @@ docker compose start solune
 **PyPI / 源码部署备份**：
 
 ```bash
-# SQLite 在线备份（不停服）；数据目录按实际 --data-dir 修改，默认 ~/.solune
-sudo sqlite3 /var/lib/solune/solune.db ".backup '/var/backups/solune-$(date +%F).db'"
-sudo cp /var/lib/solune/secrets.key /var/backups/solune-secrets.key
+# SQLite 在线备份（不停服）；数据目录按实际 --data-dir 修改：
+# 手动 PyPI / systemd 默认 /var/lib/solune，一键 --mode systemd 默认 /opt/solune/data
+sudo sqlite3 /opt/solune/data/solune.db ".backup '/var/backups/solune-$(date +%F).db'"
+sudo cp /opt/solune/data/secrets.key /var/backups/solune-secrets.key
 ```
 
 **恢复**：先停止 Solune 服务，备份当前数据后，将数据库文件与 `secrets.key` 放回数据目录，并删除旧的 `solune.db-wal` / `solune.db-shm`（若存在），再启动服务并检查 `/healthz`、登录与媒体库。PostgreSQL 部署请使用 `pg_dump` / `pg_restore` 备份恢复；数据目录结构见 [`docs/部署指南.md`](docs/部署指南.md)。
@@ -604,7 +635,7 @@ cd /opt/solune
 
 # 1. 备份（见上）
 # 2. 修改 compose.yaml 中的镜像标签，或临时指定目标版本（compose 使用了 ${SOLUNE_IMAGE:-...}）：
-export SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.13
+export SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.14
 # 3. 拉取新镜像并重建容器（保留 /data 卷与媒体挂载）
 docker compose pull
 docker compose up -d
@@ -617,6 +648,8 @@ curl -fsS http://127.0.0.1:8000/healthz
 > 使用源码自行构建镜像的开发者：拉取/切换新版本代码后在 `deploy/` 目录执行 `docker compose -f compose.yaml -f compose.build.yaml up -d --build`。
 
 #### 2. PyPI + systemd 升级
+
+> 使用一键 `--mode systemd` 安装时，直接重新执行同一条安装命令即可升级（自动识别来源与配置，保留数据 / 媒体 / `app.env`）；下面是手动部署的升级步骤。
 
 ```bash
 # 1. 备份（见上）
@@ -636,7 +669,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 cd /opt/Solune
 # 1. 备份数据（见上）
 git fetch --tags
-git checkout <目标版本 tag，例如 v0.1.13>
+git checkout <目标版本 tag，例如 v0.1.14>
 uv sync --all-packages
 corepack enable
 pnpm --dir frontend install --frozen-lockfile
@@ -672,7 +705,7 @@ sudo systemctl restart solune
 | `http://服务器IP:8000/` | 用户侧（浏览、搜索、播放、片单、一起看、设置） |
 | `http://服务器IP:8000/admin/` | 管理后台（媒体库、内容、插件、市场、存储、用户、任务、系统） |
 | `http://服务器IP:8000/api/docs` | Swagger API 文档 |
-| `http://服务器IP:8000/healthz` | 健康检查（返回 `{"status":"ok","version":"0.1.13"}`） |
+| `http://服务器IP:8000/healthz` | 健康检查（返回 `{"status":"ok","version":"0.1.14"}`） |
 
 4. **插件与扩展**：管理后台「插件」中配置 TMDB / 豆瓣 / Bangumi、字幕、弹幕、AI、通知等官方插件；「存储」中添加 WebDAV / SMB / 云盘；「插件市场」需按 [`docs/部署指南.md`](docs/部署指南.md) 配置签名索引。
 5. **常用运维命令**：
@@ -684,10 +717,11 @@ docker compose logs -f --tail=100 solune           # 日志
 docker compose restart solune                      # 重启
 docker compose exec solune /app/.venv/bin/solune create-admin --username admin --data-dir /data  # 重置管理员密码
 
-# systemd（PyPI / 源码部署）
+# systemd（一键 --mode systemd 默认数据目录 /opt/solune/data；手动部署默认 /var/lib/solune）
 sudo systemctl status solune --no-pager
 sudo journalctl -u solune -f
 sudo systemctl restart solune
+sudo runuser -u solune -- /opt/solune/venv/bin/solune create-admin --username admin --data-dir /opt/solune/data
 sudo -u solune /opt/solune/venv/bin/solune create-admin --username admin --data-dir /var/lib/solune
 ```
 
@@ -711,13 +745,15 @@ docker volume rm solune_solune-data
 # 或者一步删除容器 + 数据卷：docker compose down -v
 
 # 可选：删除镜像、部署目录与反向代理配置
-docker image rm ghcr.io/thzxxart/solune:0.1.13
+docker image rm ghcr.io/thzxxart/solune:0.1.14
 sudo rm -rf /opt/solune
 ```
 
 如使用宿主机目录挂载数据（如 `/srv/solune/data`），需自行 `sudo rm -rf /srv/solune/data`；媒体目录（如 `/mnt/media`）按需保留，切勿误删。
 
 #### 2. 卸载 PyPI / systemd 部署
+
+> 使用一键 `--mode systemd` 安装时，可执行 `curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd --uninstall`：停止并禁用 `solune.service`，移除 unit、venv、Python 运行时与安装器配置，保留数据与媒体目录（系统用户 `solune` 保留）。以下为手动部署的完整清理步骤。
 
 ```bash
 # 停止并移除 systemd 服务
@@ -905,7 +941,7 @@ Solune/
 | 工具链 | uv workspace、pnpm workspace、ruff、vue-tsc、pytest + pytest-cov（thread + greenlet）、Vitest + @vue/test-utils + jsdom、Playwright（E2E + 视觉基线）、GitHub Actions、Docker 多阶段构建 |
 | 部署 | 一键在线安装脚本（自动安装 Docker / Compose 并启动）、Docker 多阶段构建、docker compose、Caddy / Nginx 示例、子路径 `SOLUNE_BASE_PATH`、Tauri 2 桌面壳 / Capacitor 6 移动壳 |
 
-**代码规模速览**（v0.1.13 · 一键在线安装与部署体验）：后端、插件 SDK 与 21 个官方插件合计约 2.3 万行 Python；用户侧约 2.0 万行、管理侧约 0.7 万行 Vue/TS；原生壳含 Tauri 2 + Rust 托盘/菜单/窗口状态与 Capacitor 6 Android/iOS 工程；测试侧包含 311 项后端 pytest（27 个测试文件）、634 项前端 Vitest（Web 447 + Admin 187，68 个测试文件）、71 项 Playwright E2E / 视觉 / 质量 / 验收 / 原生壳测试（42 张视觉基线截图 + 43 张文档截图）、11 项 Rust 单测、11 项 Android JVM 单测，以及 455–457 项真实服务器全量系统检查（107/107 OpenAPI 操作、RBAC、并发负载、备份恢复、Granian 运行时）。
+**代码规模速览**（v0.1.14 · 双模式一键在线安装：Docker / PyPI / Release + systemd）：后端、插件 SDK 与 21 个官方插件合计约 2.3 万行 Python；用户侧约 2.0 万行、管理侧约 0.7 万行 Vue/TS；原生壳含 Tauri 2 + Rust 托盘/菜单/窗口状态与 Capacitor 6 Android/iOS 工程；测试侧包含 314 项后端 pytest（27 个测试文件）、634 项前端 Vitest（Web 447 + Admin 187，68 个测试文件）、71 项 Playwright E2E / 视觉 / 质量 / 验收 / 原生壳测试（42 张视觉基线截图 + 43 张文档截图）、11 项 Rust 单测、11 项 Android JVM 单测，以及 455–457 项真实服务器全量系统检查（107/107 OpenAPI 操作、RBAC、并发负载、备份恢复、Granian 运行时）。
 
 ---
 
@@ -915,18 +951,18 @@ Solune/
 
 | 层级 | 工具与位置 | 规模 | 覆盖率 / 视觉基线 |
 |---|---|---|---|
-| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 311 项 / 27 个测试文件 | **87.17%（87.2%）**（语句 10564 / 分支 3662，语句 + 分支，`--cov-fail-under=85`） |
+| 后端（内核 + SDK + 21 个插件） | pytest · `backend/tests/` | 314 项 / 27 个测试文件 | **87.17%（87.2%）**（语句 10564 / 分支 3662，语句 + 分支，`--cov-fail-under=85`） |
 | 用户侧 Web | Vitest + @vue/test-utils + jsdom · `frontend/web/tests/` | 447 项 / 48 个文件 | 语句 98.07% · 分支 89.22% · 函数 98.24%（阈值 85%） |
 | 管理后台 | Vitest + @vue/test-utils + jsdom · `frontend/admin/tests/` | 187 项 / 20 个文件 | 语句 99.01% · 分支 90.68% · 函数 92.42%（阈值 85%） |
 | E2E 与视觉回归 | Playwright · `e2e/` | 71 项（用户侧 9、管理侧 8、移动端 2、一起看 1、视觉 25、全页面质量巡检 6、子路径真实部署 1、全链路验收 6、原生壳 13） | **42 张** `toHaveScreenshot` 基线（桌面 + 移动 + 深色 / 浅色 / English + 弹窗 + 存储页；平板布局由全页面质量巡检覆盖） |
 | 原生桌面壳 | Tauri 2 · `desktop/tauri/` | 11 项 Rust 单测 | `cargo fmt` / `clippy -D warnings` / `cargo test` 通过，Linux `.deb` / `.rpm` 打包成功；发布工作流覆盖 Linux / Windows / macOS |
-| 原生移动壳 | Capacitor 6 · `mobile/capacitor/` | 11 项 Android JVM 单测 | `testDebugUnitTest` 通过；签名 release APK / AAB 构建结果见 Release 记录（`versionName 0.1.13`，`versionCode 14`，minSdk 22 / targetSdk 34），CI 增加 iOS 模拟器编译 |
+| 原生移动壳 | Capacitor 6 · `mobile/capacitor/` | 11 项 Android JVM 单测 | `testDebugUnitTest` 通过；签名 release APK / AAB 构建结果见 Release 记录（`versionName 0.1.14`，`versionCode 15`，minSdk 22 / targetSdk 34），CI 增加 iOS 模拟器编译 |
 | Python 分发包 | `uv build --package solune` + `scripts/verify_python_dist.py` / `smoke_python_dist.py` | 1 个 sdist + 1 个 wheel（内置 SDK、21 个官方插件与双前端） | **单包 2 个分发文件**元数据/内置资源/入口点校验通过，`twine check` 通过；干净虚拟环境安装后真实启动、双前端与 21 个插件发现冒烟通过 |
-| 真实服务器全量系统测试 | `scripts/system_test.py` | 455–457 项检查 / 107 个 OpenAPI 操作 | **107/107** 操作覆盖、36 个管理操作 RBAC 回放 122 次、20 并发 140 请求（v0.1.13 本地 73.7 RPS，p50 245.9ms，p95 447.2ms，max 604.1ms）、真实 WebSocket / 插件链路、备份恢复与 Granian 运行时（含注册流程）验证 | 后端 CI Job 执行 |
+| 真实服务器全量系统测试 | `scripts/system_test.py` | 455–457 项检查 / 107 个 OpenAPI 操作 | **107/107** 操作覆盖、36 个管理操作 RBAC 回放 122 次、20 并发 140 请求（v0.1.14 本地 72.8 RPS，p50 248.3ms，p95 462.9ms，max 629.7ms）、真实 WebSocket / 插件链路、备份恢复与 Granian 运行时（含注册流程）验证 | 后端 CI Job 执行 |
 | CI | GitHub Actions · `.github/workflows/ci.yml` | 8 个 Job | 后端 lint/format/shellcheck/覆盖率/系统测试、前端 typecheck/单测覆盖率/构建、Python 分发包构建与 wheel 冒烟、Playwright E2E + 视觉基线、Tauri fmt/clippy/test/Linux `.deb`、Android 单测 + debug APK、iOS 模拟器编译、Docker 构建与非 root 容器冒烟 |
 | Release | GitHub Actions · `.github/workflows/release.yml` | 11 个 Job | tag 触发：复用 CI 门禁、PyPI Trusted Publishing/Token、多架构 GHCR、Linux / Windows / macOS 桌面安装包、Android 签名 APK/AAB、iOS 签名 IPA、GitHub Release + `SHA256SUMS.txt`；支持手动 dry-run |
 
-- 后端测试真实运行 ffmpeg / ffprobe 合成媒体（非 mock），并包含基础回归测试 `test_acceptance_fixes.py` 与最新版本的 `test_install_script.py`（一键安装脚本帮助 / dry-run 配置 / 升级保留与重生成 / 输入校验 / 卸载保留数据 / 安全引导契约）：覆盖认证与权限、扫描 / 移动追踪 / 刮削（TMDB / 豆瓣 / Bangumi / NFO 假 HTTP）、待确认队列、播放决策与 HLS、字幕转换与内封提取、ASS 原始字幕、搜索（FTS5 / PostgreSQL 方言 / 拼音 / 繁简）、片单（含分享 / 协作 / 导入导出）、一起看 WebSocket、跳过标记 / 社区建议 / 自动探测算法、硬件编码探测（VA-API 参数与回退）、转码并发槽位与负载统计、海报四模板、远程存储插件（WebDAV / SMB / 云盘假客户端与完整远程扫描/播放链路）、插件运行时权限网关（含配置 URL 白名单）、SPA 托管与 `base_path` 子路径、CLI（含 Granian 运行时分派）、弹幕聚合、在线字幕搜索与翻译、AI 自然语言搜索与分块翻译、插件市场（签名 / 镜像 / 安装更新卸载 / 安全解压）、进程外插件 JSON-RPC 与 OS 沙箱规格、DLNA 投屏、家长分级（含继承链 / 媒体文件 / 海报 / 跳过标记 / 计数）、图形字幕过滤与 UTC 时间输出。
+- 后端测试真实运行 ffmpeg / ffprobe 合成媒体（非 mock），并包含基础回归测试 `test_acceptance_fixes.py` 与最新版本的 `test_install_script.py`（Docker + systemd 双模式帮助 / dry-run 配置与 `solune.service` 预览 / 升级保留与重生成 / 输入校验与模式冲突 / 卸载保留数据 / 安全引导契约）：覆盖认证与权限、扫描 / 移动追踪 / 刮削（TMDB / 豆瓣 / Bangumi / NFO 假 HTTP）、待确认队列、播放决策与 HLS、字幕转换与内封提取、ASS 原始字幕、搜索（FTS5 / PostgreSQL 方言 / 拼音 / 繁简）、片单（含分享 / 协作 / 导入导出）、一起看 WebSocket、跳过标记 / 社区建议 / 自动探测算法、硬件编码探测（VA-API 参数与回退）、转码并发槽位与负载统计、海报四模板、远程存储插件（WebDAV / SMB / 云盘假客户端与完整远程扫描/播放链路）、插件运行时权限网关（含配置 URL 白名单）、SPA 托管与 `base_path` 子路径、CLI（含 Granian 运行时分派）、弹幕聚合、在线字幕搜索与翻译、AI 自然语言搜索与分块翻译、插件市场（签名 / 镜像 / 安装更新卸载 / 安全解压）、进程外插件 JSON-RPC 与 OS 沙箱规格、DLNA 投屏、家长分级（含继承链 / 媒体文件 / 海报 / 跳过标记 / 计数）、图形字幕过滤与 UTC 时间输出。
 - 覆盖率配置为 `concurrency = ["thread", "greenlet"]`，以正确追踪 SQLAlchemy 异步会话跨越 greenlet 的代码行。
 - 前端测试覆盖全部 `src/**/*.ts` 与 `.vue`（lib、stores、components、views、router、main），mock `@/lib/api`、Artplayer、hls.js、Naive UI 等外部依赖。
 - E2E 使用 `e2e/scripts/start-server.mjs` 启动真实 `solune serve`（独立临时数据目录 + 已构建的两个前端），`e2e/scripts/seed.mjs` 仅通过公开 HTTP API 生成 7 个媒体库、观看进度、收藏、片单、跳过标记、第二个用户与插件配置；`prefers-reduced-motion` + 固定时钟 + 动态区域遮罩保证视觉基线稳定。
@@ -956,11 +992,11 @@ cd desktop/tauri && npm ci && (cd src-tauri && cargo fmt -- --check && cargo cli
 cd ../../mobile/capacitor && npm ci && npx cap sync android && cd android && ./gradlew testDebugUnitTest assembleDebug assembleRelease bundleRelease --no-daemon
 
 # 发布工程：版本一致性 / Python 分发包 / wheel 冒烟 / 资产聚合
-python3 scripts/verify_release.py --tag v0.1.13
+python3 scripts/verify_release.py --tag v0.1.14
 python3 scripts/prepare_python_dist.py && uv build --package solune --out-dir dist/python
-python3 scripts/verify_python_dist.py --dist dist/python --version 0.1.13
-python3 scripts/smoke_python_dist.py --dist dist/python --version 0.1.13
-python3 scripts/assemble_release_assets.py --input dist --output release --version 0.1.13
+python3 scripts/verify_python_dist.py --dist dist/python --version 0.1.14
+python3 scripts/smoke_python_dist.py --dist dist/python --version 0.1.14
+python3 scripts/assemble_release_assets.py --input dist --output release --version 0.1.14
 python3 scripts/prepare_python_dist.py --clean
 
 # E2E + 视觉回归（需先构建前端；首次会自动生成 demo-media 并初始化数据）
@@ -1020,22 +1056,22 @@ cd e2e && npm run test:update
 - [x] M4 · TMDB / 豆瓣更多字段：演职员头像、Logo、季海报、keywords / networks / companies / languages、tagline / homepage / 预算票房、年龄分级映射、IMDb / 语言 / 集数 / 季数 / 投票数
 - [x] M4 · 子路径部署：`SOLUNE_BASE_PATH` 贯通后端中间件、Cookie、HTML `<base>` 注入、manifest、Service Worker、Vite 相对资源、前端 Router / API / 分享 / 隐藏链接
 - [x] M4 · 进程外插件 OS 沙箱：bubblewrap 命名空间 / 只读挂载 / 网络权限隔离 + POSIX rlimits / `no_new_privs` 回退与可配置资源限额
-- [x] 工程化：Dockerfile/compose、反向代理示例、CI 8 个 Job（后端 lint/format/shellcheck/覆盖率/全量系统测试 + 前端 typecheck/单测覆盖率/构建 + Python 分发包构建与 wheel 冒烟 + Playwright E2E/视觉基线 + Tauri 桌面 fmt/clippy/test/build + Android 单测/debug APK + iOS 模拟器编译 + Docker 构建/非 root 容器冒烟）、tag 驱动的 Release 工作流（PyPI / GHCR / Linux·Windows·macOS 桌面安装包 / Android·iOS 签名包 / GitHub Release + 校验和）、311 项后端测试、634 项前端 Vitest、71 项 Playwright 测试与 42 张视觉基线、11 项 Rust 单测、11 项 Android JVM 单测、455–457 项真实服务器系统检查、品牌资产、演示媒体生成器
-- [x] v0.1.13 · 一键在线安装与部署体验：`deploy/install.sh` 一行命令自动安装 Docker Engine / Compose v2 并启动 Docker、拉取内置 ffmpeg / 双前端 / 21 个官方插件的 GHCR 镜像、创建 `/opt/solune` 持久化目录与配置、等待 `/healthz` 并打印用户侧 / 管理后台 / 防火墙提示；支持 `--dir` / `--port` / `--version` / `--image` / `--data-dir` / `--media-dir` / `--site-name` / `--reconfigure` / `--uninstall` / `--dry-run` 与 `SOLUNE_*` 环境变量；升级保留数据 / 媒体 / `app.env`，卸载保留数据与媒体，`compose.override.yaml` 不被覆盖；输入校验、600 权限 env、`no-new-privileges`、日志轮转与 UID 10001 数据目录；`verify_release.py` 安装脚本契约校验与 6 项安装器测试
+- [x] 工程化：Dockerfile/compose、反向代理示例、CI 8 个 Job（后端 lint/format/shellcheck/覆盖率/全量系统测试 + 前端 typecheck/单测覆盖率/构建 + Python 分发包构建与 wheel 冒烟 + Playwright E2E/视觉基线 + Tauri 桌面 fmt/clippy/test/build + Android 单测/debug APK + iOS 模拟器编译 + Docker 构建/非 root 容器冒烟）、tag 驱动的 Release 工作流（PyPI / GHCR / Linux·Windows·macOS 桌面安装包 / Android·iOS 签名包 / GitHub Release + 校验和）、314 项后端测试、634 项前端 Vitest、71 项 Playwright 测试与 42 张视觉基线、11 项 Rust 单测、11 项 Android JVM 单测、455–457 项真实服务器系统检查、品牌资产、演示媒体生成器
+- [x] v0.1.14 · 双模式一键在线安装：`deploy/install.sh` 保留默认 Docker 模式并新增 `--mode systemd`（自动安装 ffmpeg / uv / Python 3.13 / venv / `solune` 包、创建系统用户与 `/etc/systemd/system/solune.service`、`ProtectSystem=strict` 等加固、等待 `/healthz`）；支持 `--source pypi|release`（PyPI 最新 / 固定版本、GitHub Release wheel + `SHA256SUMS.txt` 校验）、`--index-url` 镜像源、`--mode` / `--source` / `--index-url` / `--dir` / `--port` / `--version` / `--image` / `--data-dir` / `--media-dir` / `--site-name` / `--reconfigure` / `--uninstall` / `--dry-run` 与 `SOLUNE_*`；已有安装自动识别模式、跨模式切换保护、升级保留数据 / 媒体 / `app.env`、卸载保留数据与媒体；`verify_release.py` 安装脚本契约校验扩展 systemd 约束与 9 项安装器测试
 - [x] M4+ · 交互式新手引导：首次登录 4 步导览、可跳过 / 重看、完成状态同步到账号
 - [x] M4+ · TV 标准遥控器键值映射：返回 / 确认 / 媒体播放暂停 / 上一首 / 下一首，播放器与音乐播放器响应媒体键
 - [x] M4+ · Granian 运行时：`--server granian` / `SOLUNE_SERVER=granian`，CI 全量系统测试真实启动验证
 - [x] M4+ · 全链路完整性补全：用户侧家长控制设置、受限媒体库白名单多选与用户 ID 复制、投屏暂停 / 继续 / 停止、全局裸路由 Toast、曲目 / 照片独立详情、音乐历史跳转专辑、全页面分页加载、后台会话停止与动态任务类型筛选、原生壳服务器地址配置页
 - [x] M4+ · 生产级加固：字段锁 / 年份清空 / 路径排除规则与存储引用完整性、公开分享匿名媒体、字幕路径防穿越、登录失败限流与 API Key 使用时间、插件热重载 / 重定向白名单 / SQL 守卫、启动会话回收与任务启动顺序、远程存储隔离、管理侧路由与定时器清理、安全响应头
 - [x] M4+ · 原生壳与媒体会话：共享原生设置 / 错误页、`/healthz` CORS 探测、Tauri 托盘 / 菜单 / 导航边界 / 品牌图标、Android 动态 `server.url` + 受限 JS 桥 + 返回键与状态栏、iOS 工程配置 / 品牌资源 / 外部链接插件、Web 端 Media Session 媒体键与锁屏元数据、离线提示条
-- [x] 文档：设计方案（含 v0.1.13 附录与历史修复记录）、插件开发指南、部署指南、API 参考、43 张真实截图
+- [x] 文档：设计方案（含 v0.1.14 附录与历史修复记录）、插件开发指南、部署指南、API 参考、43 张真实截图
 
 ### 🚧 仍未完成 / 环境待复测（如实记录）
 
 - [ ] **实体遥控器硬件验证**：标准键盘 / HID 遥控器键值映射已实现并通过单测、E2E 与 `lib/tv` 测试，但尚未在实体电视 / 红外 / 蓝牙遥控器硬件上实测；品牌专有配对由操作系统或电视盒子完成
 - [ ] **真实环境复测**：PostgreSQL 端到端、VAAPI / QSV / NVENC 硬件编码实测、bubblewrap 在目标 Linux 主机的命名空间边界在当前开发环境缺少真实服务或硬件，已通过方言/参数/命令构造单测、CI runner bwrap 路径与自动回退覆盖，部署前建议在目标环境复测
 - [ ] 官方云盘 / SMB / TMDB / 豆瓣 / 在线字幕 / AI 等依赖第三方接口与部署者凭据的真实互联网服务：已通过本地假 HTTP 服务的真实插件运行时链路 + 协议级单测覆盖，部署前请用自有凭据复测；DLNA 投屏仅通过协议解析 / SOAP 构造单测与播放器面板 E2E 覆盖，未连接真实局域网设备
-- [ ] **原生安装包与真机验证**：发布工作流已配置 PyPI / GHCR / Linux `.deb/.rpm/.AppImage` / Windows NSIS+MSI / macOS Universal DMG / Android 签名 APK+AAB 与 `SHA256SUMS.txt`；Android 正式签名需要仓库配置 `ANDROID_KEYSTORE_*` Secrets（配置方法见 `docs/发布指南.md`）；当前没有 Apple 账号与 Windows 代码签名证书，因此 v0.1.13 不产出 iOS 签名 IPA（仅保留 iOS 模拟器编译），Windows / macOS 桌面安装包为未签名构建；配置对应签名凭据后发布流程会自动启用签名 IPA 与桌面签名。Android / iOS 真机上的局域网连接、系统返回键、锁屏媒体键、后台音频、原生文件保存面板与托盘行为仍需在实体设备上复测
+- [ ] **原生安装包与真机验证**：发布工作流已配置 PyPI / GHCR / Linux `.deb/.rpm/.AppImage` / Windows NSIS+MSI / macOS Universal DMG / Android 签名 APK+AAB 与 `SHA256SUMS.txt`；Android 正式签名需要仓库配置 `ANDROID_KEYSTORE_*` Secrets（配置方法见 `docs/发布指南.md`）；当前没有 Apple 账号与 Windows 代码签名证书，因此 v0.1.14 不产出 iOS 签名 IPA（仅保留 iOS 模拟器编译），Windows / macOS 桌面安装包为未签名构建；配置对应签名凭据后发布流程会自动启用签名 IPA 与桌面签名。Android / iOS 真机上的局域网连接、系统返回键、锁屏媒体键、后台音频、原生文件保存面板与托盘行为仍需在实体设备上复测
 
 > 路线图会根据反馈调整；欢迎在 Issues / Discussions 里投票与提需求。
 

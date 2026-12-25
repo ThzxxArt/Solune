@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-parser-zh"
-version = "0.1.13"
+version = "0.1.14"
 description = "Rules for parsing Chinese media filenames (fansub releases, CN dramas, variety, short dramas, movies)"
 requires-python = ">=3.13"
 license = "MIT"

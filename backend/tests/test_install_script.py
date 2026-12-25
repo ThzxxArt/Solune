@@ -70,7 +70,7 @@ def test_installer_dry_run_generates_complete_configuration(tmp_path: Path):
             "--site-name",
             "测试 站点",
             "--version",
-            "0.1.13",
+            "0.1.14",
         ],
         env={
             "SOLUNE_ALLOW_REGISTRATION": "true",
@@ -102,7 +102,8 @@ def test_installer_dry_run_generates_complete_configuration(tmp_path: Path):
         assert needle in compose, needle
 
     host_env = (install_dir / ".env").read_text(encoding="utf-8")
-    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.13" in host_env
+    assert "SOLUNE_MODE=docker" in host_env
+    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.14" in host_env
     assert "SOLUNE_PORT=18080" in host_env
     assert f"SOLUNE_DATA_DIR={data_dir}" in host_env
     assert f"SOLUNE_MEDIA_DIR={media_dir}" in host_env
@@ -134,9 +135,9 @@ def test_installer_upgrade_preserves_app_env_and_reconfigure_regenerates(tmp_pat
     )
 
     # Re-running without --port keeps existing host settings and upgrades the image tag.
-    second = _run(["--dry-run", "--dir", str(install_dir), "--version", "0.1.13"])
+    second = _run(["--dry-run", "--dir", str(install_dir), "--version", "0.1.14"])
     assert second.returncode == 0, second.stderr
-    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.13" in (install_dir / ".env").read_text(encoding="utf-8")
+    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.14" in (install_dir / ".env").read_text(encoding="utf-8")
     assert "SOLUNE_PORT=18080" in (install_dir / ".env").read_text(encoding="utf-8")
     assert "SOLUNE_SITE_NAME=手工修改" in app_env.read_text(encoding="utf-8")
     assert "保留现有应用配置" in second.stdout
@@ -227,6 +228,173 @@ def test_installer_uninstall_dry_run_keeps_configuration_and_reports_paths(tmp_p
     assert str(tmp_path / "custom-media") in custom.stdout
 
 
+def test_installer_systemd_dry_run_generates_unit_and_host_config(tmp_path: Path):
+    install_dir = tmp_path / "stack"
+    data_dir = tmp_path / "custom-data"
+    media_dir = tmp_path / "custom-media"
+    result = _run(
+        [
+            "--mode",
+            "systemd",
+            "--dry-run",
+            "--dir",
+            str(install_dir),
+            "--port",
+            "18080",
+            "--data-dir",
+            str(data_dir),
+            "--media-dir",
+            str(media_dir),
+            "--site-name",
+            "测试 站点",
+            "--version",
+            "0.1.14",
+            "--source",
+            "release",
+            "--index-url",
+            "https://pypi.tuna.tsinghua.edu.cn/simple",
+        ]
+    )
+    assert result.returncode == 0, result.stderr
+    assert "systemd" in result.stdout and "dry-run" in result.stdout
+    assert str(install_dir / "solune.service") in result.stdout
+    assert not (install_dir / "compose.yaml").exists()
+
+    host_env = (install_dir / ".env").read_text(encoding="utf-8")
+    for line in (
+        "SOLUNE_MODE=systemd",
+        "SOLUNE_SOURCE=release",
+        "SOLUNE_VERSION=0.1.14",
+        "SOLUNE_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple",
+        "SOLUNE_PORT=18080",
+        f"SOLUNE_DATA_DIR={data_dir}",
+        f"SOLUNE_MEDIA_DIR={media_dir}",
+    ):
+        assert line in host_env, line
+    assert stat.S_IMODE((install_dir / ".env").stat().st_mode) == 0o600
+
+    app_env = (install_dir / "app.env").read_text(encoding="utf-8")
+    assert "SOLUNE_SITE_NAME=测试 站点" in app_env
+    assert "systemctl restart solune" in app_env
+    assert "SOLUNE_MODE" not in app_env
+    assert "SOLUNE_SOURCE" not in app_env
+    assert "SOLUNE_INDEX_URL" not in app_env
+    assert "SOLUNE_ADMIN_" not in app_env
+    assert stat.S_IMODE((install_dir / "app.env").stat().st_mode) == 0o600
+
+    unit_path = install_dir / "solune.service"
+    unit = unit_path.read_text(encoding="utf-8")
+    for needle in (
+        "[Unit]",
+        "After=network-online.target",
+        "User=solune",
+        "Group=solune",
+        f"WorkingDirectory={data_dir}",
+        f"EnvironmentFile={install_dir}/app.env",
+        f"Environment=SOLUNE_DATA_DIR={data_dir}",
+        f"ExecStart={install_dir}/venv/bin/solune serve --host 0.0.0.0 --port 18080 --data-dir {data_dir}",
+        "Restart=on-failure",
+        "NoNewPrivileges=true",
+        "PrivateTmp=true",
+        "ProtectSystem=strict",
+        f"ReadWritePaths={data_dir}",
+        "WantedBy=multi-user.target",
+    ):
+        assert needle in unit, needle
+    assert stat.S_IMODE(unit_path.stat().st_mode) == 0o644
+
+
+def test_installer_systemd_validates_inputs_and_mode_conflicts(tmp_path: Path):
+    base = tmp_path / "stack"
+    cases = [
+        (["--mode", "systemd", "--dry-run", "--port", "80"], "1024-65535"),
+        (["--mode", "systemd", "--dry-run", "--image", "ghcr.io/x/y:1"], "--image 仅适用于 Docker"),
+        (["--mode", "docker", "--dry-run", "--source", "release"], "--source 仅适用于 systemd"),
+        (
+            ["--mode", "docker", "--dry-run", "--index-url", "https://pypi.example/simple"],
+            "--index-url 仅适用于 systemd",
+        ),
+        (["--mode", "bad", "--dry-run"], "不支持的安装模式"),
+        (["--mode", "systemd", "--dry-run", "--source", "bad"], "不支持的安装来源"),
+        (["--mode", "systemd", "--dry-run", "--version", "latest-bad"], "版本号不合法"),
+        (["--mode", "systemd", "--dry-run", "--index-url", "ftp://mirror"], "索引地址不合法"),
+        (["--mode", "systemd", "--dry-run", "--data-dir", "/tmp/bad data"], "空白字符"),
+    ]
+    for args, message in cases:
+        result = _run([*args, "--dir", str(base)])
+        assert result.returncode != 0, args
+        assert message in result.stderr, (args, result.stderr)
+
+    # Existing installations keep their mode unless uninstalled first.
+    docker_dir = tmp_path / "docker-stack"
+    assert _run(["--dry-run", "--dir", str(docker_dir), "--port", "18080"]).returncode == 0
+    conflict = _run(["--mode", "systemd", "--dry-run", "--dir", str(docker_dir), "--port", "18080"])
+    assert conflict.returncode != 0
+    assert "不能直接切换为 systemd" in conflict.stderr
+
+    systemd_dir = tmp_path / "systemd-stack"
+    generated = _run(
+        [
+            "--mode",
+            "systemd",
+            "--dry-run",
+            "--dir",
+            str(systemd_dir),
+            "--port",
+            "18080",
+            "--version",
+            "0.1.14",
+        ]
+    )
+    assert generated.returncode == 0, generated.stderr
+    assert "SOLUNE_MODE=systemd" in (systemd_dir / ".env").read_text(encoding="utf-8")
+    assert (systemd_dir / "solune.service").is_file()
+
+    # Re-running without --mode detects the existing systemd install.
+    rerun = _run(["--dry-run", "--dir", str(systemd_dir), "--port", "18080"])
+    assert rerun.returncode == 0, rerun.stderr
+    assert "SOLUNE_MODE=systemd" in (systemd_dir / ".env").read_text(encoding="utf-8")
+    assert (systemd_dir / "solune.service").is_file()
+
+    reverse = _run(["--mode", "docker", "--dry-run", "--dir", str(systemd_dir), "--port", "18080"])
+    assert reverse.returncode != 0
+    assert "不能直接切换为 docker" in reverse.stderr
+
+
+def test_installer_systemd_uninstall_dry_run_reports_service_and_runtime_paths(tmp_path: Path):
+    install_dir = tmp_path / "stack"
+    generated = _run(
+        [
+            "--mode",
+            "systemd",
+            "--dry-run",
+            "--dir",
+            str(install_dir),
+            "--port",
+            "18080",
+            "--version",
+            "0.1.14",
+        ]
+    )
+    assert generated.returncode == 0, generated.stderr
+
+    result = _run(["--mode", "systemd", "--uninstall", "--dry-run", "--dir", str(install_dir)])
+    assert result.returncode == 0, result.stderr
+    assert "solune.service" in result.stdout
+    assert "/etc/systemd/system/solune.service" in result.stdout
+    assert str(install_dir / "venv") in result.stdout
+    assert str(install_dir / "python") in result.stdout
+    assert str(install_dir / "data") in result.stdout
+    assert str(install_dir / "media") in result.stdout
+    assert (install_dir / "solune.service").is_file()
+    assert (install_dir / "app.env").is_file()
+
+    # Without --mode the existing systemd installation is detected.
+    detected = _run(["--uninstall", "--dry-run", "--dir", str(install_dir)])
+    assert detected.returncode == 0, detected.stderr
+    assert "/etc/systemd/system/solune.service" in detected.stdout
+
+
 def test_installer_contains_safe_bootstrap_and_lifecycle_contracts():
     text = SCRIPT.read_text(encoding="utf-8")
     for needle in (
@@ -249,7 +417,23 @@ def test_installer_contains_safe_bootstrap_and_lifecycle_contracts():
         "chmod 600",
         "chmod +x",
         "curl -fsSL ${SCRIPT_URL} | sudo bash",
+        "--mode",
+        "--source",
+        "--index-url",
+        "https://astral.sh/uv/install.sh",
+        'UV_PYTHON_INSTALL_DIR="$PYTHON_DIR"',
+        "python install --no-bin 3.13",
+        "venv --clear --python 3.13 --python-preference only-managed",
+        "solune==${VERSION}",
+        "releases/download/v${VERSION}",
+        "SHA256SUMS.txt",
+        "systemctl daemon-reload",
+        'systemctl enable "${SERVICE_NAME}.service"',
+        "ProtectSystem=strict",
+        "ReadWritePaths=${DATA_DIR}",
+        "EnvironmentFile=${APP_ENV}",
     ):
         assert needle in text, needle
     assert "rm -rf /opt/solune" not in text
+    assert 'rm -rf "$INSTALL_DIR"' not in text
     assert "curl -fsSL" in text

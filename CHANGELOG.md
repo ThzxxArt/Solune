@@ -2,6 +2,24 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.14] - 2026-12-25
+
+一键在线安装脚本新增 PyPI / GitHub Release + systemd 裸机部署模式：一条命令自动装齐 ffmpeg、uv、Python 3.13、venv 与 systemd 服务，支持 PyPI 最新 / 固定版本、GitHub Release wheel（SHA-256 校验）与 PyPI 镜像源；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 新增与增强
+
+- **双模式一键安装**：`deploy/install.sh` 新增 `--mode systemd`（默认仍为 Docker），自动安装 ffmpeg / ffprobe、uv 管理的 Python 3.13（隔离在 `<安装目录>/python`）、虚拟环境 `<安装目录>/venv` 与 `solune` 包，创建系统用户 `solune`、数据目录（`<安装目录>/data`，solune 可写）与媒体目录（`<安装目录>/media`），写入 `/etc/systemd/system/solune.service`（`EnvironmentFile=<安装目录>/app.env`、`ExecStart=.../venv/bin/solune serve --host 0.0.0.0 --port <port> --data-dir <data>`、`Restart=on-failure`、`NoNewPrivileges=true`、`PrivateTmp=true`、`ProtectSystem=strict`、`ReadWritePaths=<data>`），执行 `daemon-reload` / `enable` / `restart` 并等待 `/healthz`。
+- **PyPI / Release 来源**：`--source pypi`（默认）安装 PyPI 最新 `solune` 或 `--version` 指定版本（`solune==x.y.z`）；`--source release` 解析最新 GitHub Release 或 `--version` 指定版本，下载 `solune-<version>-py3-none-any.whl` 并用 `SHA256SUMS.txt` 校验后安装（依赖仍从 PyPI 解析）；`--index-url` / `SOLUNE_INDEX_URL` 支持 PyPI 镜像源（如清华源）。
+- **生命周期与安全**：支持 `--mode docker|systemd`、`--source pypi|release`、`--index-url`、`--dir` / `--port` / `--version` / `--data-dir` / `--media-dir` / `--site-name` / `--reconfigure` / `--uninstall` / `--dry-run` 与对应 `SOLUNE_*` 环境变量；已有安装自动识别模式，跨模式切换需先卸载；systemd 模式端口限制 1024–65535（非 root 服务用户），安装目录与数据目录禁止空白字符（systemd 单元路径），校验版本号与索引 URL；`--dry-run` 生成 `solune.service` 预览；`--uninstall` 停止并禁用服务、移除 unit / venv / Python 运行时与安装器配置，保留数据与媒体目录；升级时停止服务、安装失败尝试恢复旧服务、保留 `app.env` 与数据 / 媒体；支持 `SOLUNE_ADMIN_USERNAME` + `SOLUNE_ADMIN_PASSWORD` 自动创建管理员（优先 `systemd-run` 加载 `app.env`，回退 `runuser`）；`verify_release.py` 安装脚本契约校验扩展 systemd 约束。
+- **文档与测试**：README、`docs/部署指南.md` 新增 PyPI / GitHub Release + systemd 一键安装、参数、文件布局、升级 / 卸载与故障排查；新增 3 项安装器测试（systemd dry-run unit / config、输入校验与模式冲突、systemd uninstall）并扩展安全引导契约；CI 后端 Job 继续执行 `shellcheck deploy/install.sh`。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、品牌 Logo 版本徽章与锁文件（`uv.lock` 24 个 workspace 成员、`Cargo.lock` 的 `solune-desktop`、三个 `package-lock.json`）统一更新为 `0.1.14`；Android `versionCode 15` / `versionName 0.1.14`，iOS `CURRENT_PROJECT_VERSION 15` / `MARKETING_VERSION 0.1.14`；`deploy/compose.yaml` 默认标签升级为 `0.1.14`。
+- **测试**：`backend/tests/test_install_script.py` 增至 9 项；本地 `bash -n` / `shellcheck`、Docker 与 systemd 模拟全流程（含 PyPI 与 GitHub Release wheel、管理员创建、升级 / 卸载）验证通过；完整后端 / 前端 / E2E / 系统测试与发布验收记录见 `docs/测试报告.md`。
+
+[0.1.14]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.14
+
 ## [0.1.13] - 2026-12-25
 
 一键在线安装与部署体验版本：新增 Linux 服务器一键在线安装脚本，一条命令自动装齐 Docker Engine / Compose、官方镜像与持久化目录，无需用户额外手动安装 Docker、Python、ffmpeg 等运行时或依赖；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。

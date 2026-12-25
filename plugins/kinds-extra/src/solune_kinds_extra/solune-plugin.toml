@@ -1,7 +1,7 @@
 [plugin]
 id = "kinds.extra"
 name = "综艺 · 短剧 · 短视频"
-version = "0.1.13"
+version = "0.1.14"
 solune_api = ">=1.0,<2.0"
 type = ["capability"]
 description = "纯声明式地扩展出综艺（按期）、短剧（竖屏连播）与短视频（单条作品）三种中国用户高频媒体类型，展示「媒体类型即插件」的扩展能力。"
