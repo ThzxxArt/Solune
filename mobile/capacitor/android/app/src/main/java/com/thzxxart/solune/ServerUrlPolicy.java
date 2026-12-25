@@ -84,7 +84,7 @@ final class ServerUrlPolicy {
         return uri.getUserInfo() == null || uri.getUserInfo().isEmpty();
     }
 
-    /** Whether the current page belongs to the same origin as the configured server. */
+    /** Whether the current page belongs to the same origin and sub-path as the configured server. */
     static boolean isConfiguredServerPage(String activeServer, String rawUrl) {
         URI expected = parse(activeServer);
         URI current = parse(rawUrl);
@@ -95,7 +95,26 @@ final class ServerUrlPolicy {
         String currentHost = current.getHost();
         if (expectedHost == null || currentHost == null) return false;
         if (!expectedHost.equalsIgnoreCase(currentHost)) return false;
-        return normalizedPort(expected) == normalizedPort(current);
+        if (normalizedPort(expected) != normalizedPort(current)) return false;
+        return pathWithinBasePath(expected.getRawPath(), current.getRawPath());
+    }
+
+    /** Whether ``currentPath`` stays inside the configured server's sub-path (if any). */
+    static boolean pathWithinBasePath(String basePath, String currentPath) {
+        String base = trimTrailingSlashes(basePath);
+        String current = currentPath == null || currentPath.isEmpty() ? "/" : currentPath;
+        if (!current.startsWith("/")) current = "/" + current;
+        if (base.isEmpty()) return true;
+        return current.equals(base) || current.startsWith(base + "/");
+    }
+
+    private static String trimTrailingSlashes(String raw) {
+        if (raw == null) return "";
+        String value = raw;
+        while (value.endsWith("/")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        return value;
     }
 
     private static int normalizedPort(URI uri) {

@@ -1,7 +1,7 @@
 [plugin]
 id = "parser.zh"
 name = "中文文件名解析规则包"
-version = "0.1.11"
+version = "0.1.12"
 solune_api = ">=1.0,<2.0"
 type = ["capability"]
 description = "识别字幕组发布格式、国产剧 SxxExx、综艺日期/期数、短剧合集、电影年份等中文常见命名。纯声明式，无需写代码。"

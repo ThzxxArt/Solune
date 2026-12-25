@@ -1,5 +1,5 @@
 /** Small bridge layer for the official Tauri / Capacitor native shells. */
-import { withBase } from './runtime'
+import { APP_VERSION, withBase } from './runtime'
 
 export const TAURI_RECONFIGURE_URL = 'https://solune.invalid/reconfigure'
 
@@ -63,6 +63,59 @@ export function isNativeShell(): boolean {
   return nativePlatform() !== 'web'
 }
 
+const MOBILE_CLIENT_UA = /SoluneMobile\/([0-9][0-9A-Za-z.+-]*)/i
+
+/** Version reported by the native shell bridge or the Capacitor user-agent suffix. */
+export function nativeClientVersion(): string {
+  if (typeof window === 'undefined') return ''
+  const shell = window.__SOLUNE_SHELL__
+  if (shell?.platform === 'tauri' && typeof shell.version === 'string' && shell.version.trim()) {
+    return shell.version.trim()
+  }
+  const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent || '' : ''
+  const match = userAgent.match(MOBILE_CLIENT_UA)
+  return match ? match[1] : ''
+}
+
+/** Whether the app is running as an installed standalone PWA (or inside a native shell). */
+export function isStandaloneDisplay(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) {
+      return true
+    }
+  } catch {
+    /* matchMedia may be unavailable in embedded webviews */
+  }
+  return Boolean((navigator as unknown as { standalone?: boolean }).standalone)
+}
+
+export interface NativeClientInfo {
+  platform: NativePlatform
+  platformLabel: string
+  version: string
+  standalone: boolean
+  appVersion: string
+}
+
+/** Summarize the active client shell for the Settings page. */
+export function nativeClientInfo(): NativeClientInfo {
+  const platform = nativePlatform()
+  const labels: Record<NativePlatform, string> = {
+    android: 'Android 客户端',
+    ios: 'iOS 客户端',
+    tauri: '桌面客户端',
+    web: '网页 / PWA',
+  }
+  return {
+    platform,
+    platformLabel: labels[platform],
+    version: nativeClientVersion() || APP_VERSION,
+    standalone: platform !== 'web' || isStandaloneDisplay(),
+    appVersion: APP_VERSION,
+  }
+}
+
 /** Return to the shell's bundled setup page. */
 export function openServerSettings(): void {
   if (typeof window === 'undefined') return
@@ -88,7 +141,8 @@ export function openServerSettings(): void {
     let base = 'capacitor://localhost'
     try {
       const current = String(window.Capacitor?.getServerUrl?.() || '').replace(/\/+$/, '')
-      if (current) base = current
+      // Only trust the bundled local scheme; remote server configs may report their own URL.
+      if (/^capacitor:\/\//i.test(current)) base = current
     } catch {
       /* keep the default local origin */
     }
@@ -201,7 +255,9 @@ export function sanitizeFilename(raw: string, fallback = 'solune-download'): str
     .trim()
     .replace(/^[. ]+/, '')
     .replace(/[. ]+$/g, '')
-  return cleaned.slice(0, 120) || fallback
+  const safe = cleaned.slice(0, 120) || fallback
+  // Windows rejects reserved device names even when they carry an extension (e.g. CON.jpg).
+  return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe) ? `_${safe}` : safe
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -221,7 +277,7 @@ function blobToBase64(blob: Blob): Promise<string> {
   })
 }
 
-export type SaveBlobResult = 'native' | 'download'
+export type SaveBlobResult = 'native' | 'download' | 'cancelled'
 
 /**
  * Save a blob on desktop/mobile. Capacitor shells use native file pickers; browsers and the
@@ -241,7 +297,12 @@ export async function saveBlob(filename: string, mime: string, blob: Blob): Prom
   if (nativePlatform() === 'ios' && typeof window.Capacitor?.nativePromise === 'function') {
     try {
       const base64 = await blobToBase64(blob)
-      await window.Capacitor.nativePromise('SoluneFile', 'save', { filename: safeName, mime: type, base64 })
+      const result = await window.Capacitor.nativePromise('SoluneFile', 'save', {
+        filename: safeName,
+        mime: type,
+        base64,
+      })
+      if (result && typeof result === 'object' && (result as { saved?: unknown }).saved === false) return 'cancelled'
       return 'native'
     } catch {
       /* fall through to the browser download path */

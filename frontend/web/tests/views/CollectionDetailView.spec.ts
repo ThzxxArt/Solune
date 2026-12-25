@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import CollectionDetailView from '@/views/CollectionDetailView.vue'
 import { api } from '@/lib/api'
+import { saveBlob } from '@/lib/native'
 import { useUiStore } from '@/stores/ui'
 import type { Collection, Item } from '@/lib/types'
 import { freshPinia, makeTestRouter } from '../helpers'
@@ -12,7 +13,16 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, api: vi.fn() }
 })
 
+vi.mock('@/lib/native', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/native')>()
+  return {
+    ...actual,
+    saveBlob: vi.fn((...args: Parameters<typeof actual.saveBlob>) => actual.saveBlob(...args)),
+  }
+})
+
 const mockedApi = vi.mocked(api)
+const mockedSaveBlob = vi.mocked(saveBlob)
 let pinia: ReturnType<typeof freshPinia>
 
 const movie: Item = { id: 'm1', kind: 'movie', title: '电影一' }
@@ -519,5 +529,22 @@ describe('CollectionDetailView', () => {
     await flushPromises()
     expect(toastSpy).toHaveBeenCalledWith('导出失败', 'error')
     expect((exportBtn().element as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('shows an info toast when the native save dialog is cancelled', async () => {
+    mockedSaveBlob.mockResolvedValueOnce('cancelled')
+    const { wrapper } = await mountView(async (path: string) => {
+      if (path === '/me/collections/c1') return { collection: makeCollection() }
+      if (path === '/me/collections/c1/export') return { name: '我的片单', items: [] }
+      return {}
+    })
+    await flushPromises()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const exportBtn = wrapper.findAll('.collection-hero__actions button').find((b) => b.text().includes('导出'))!
+    await exportBtn.trigger('click')
+    await flushPromises()
+    expect(mockedSaveBlob).toHaveBeenCalledWith('我的片单.solune.json', 'application/json', expect.any(Blob))
+    expect(toastSpy).toHaveBeenCalledWith('已取消保存', 'info', 2000)
   })
 })

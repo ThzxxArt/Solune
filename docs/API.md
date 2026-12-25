@@ -264,7 +264,7 @@ WebSocket 消息（JSON 文本帧）：
 
 ## 8. 插件与前端扩展
 
-> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.11" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
+> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.12" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|

@@ -447,8 +447,17 @@ const dict: Record<string, string> = {
   '重新填写服务器地址并连接另一台自托管 Solune 服务。':
     'Enter another server address to connect to a different self-hosted Solune instance.',
   '切换服务器': 'Switch server',
+  '运行平台': 'Platform',
+  '客户端版本': 'Client version',
+  '连接地址': 'Server address',
+  'Android 客户端': 'Android app',
+  'iOS 客户端': 'iOS app',
+  '桌面客户端': 'Desktop app',
+  '网页 / PWA': 'Web / PWA',
   '已打开保存窗口': 'Save dialog opened',
+  '已取消保存': 'Save cancelled',
   '下载海报失败': 'Failed to download the poster',
+  '发现新版本，刷新页面即可更新': 'A new version is ready. Reload the page to update.',
   // Example search suggestions
   '让子弹飞': 'Let the Bullets Fly',
   '漫长的季节': 'The Long Season',

@@ -20,7 +20,8 @@ import {
 import { api, errorMessage, tokenStore } from '@/lib/api'
 import { copyText } from '@/lib/clipboard'
 import { locale, localizedDate, setLocale, t } from '@/lib/i18n'
-import { isNativeShell, openServerSettings } from '@/lib/native'
+import { BASE_PATH } from '@/lib/runtime'
+import { isNativeShell, nativeClientInfo, openServerSettings } from '@/lib/native'
 import { isTvMode, setTvMode } from '@/lib/tv'
 import type { ThemeName } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
@@ -31,6 +32,8 @@ const auth = useAuthStore()
 const libraryStore = useLibraryStore()
 const ui = useUiStore()
 const nativeShell = isNativeShell()
+const nativeInfo = nativeClientInfo()
+const connectionAddress = `${window.location.origin}${BASE_PATH}`
 
 function switchNativeServer() {
   openServerSettings()
@@ -566,6 +569,20 @@ async function restartOnboarding() {
           <Smartphone :size="15" /> {{ t('切换服务器') }}
         </button>
       </div>
+      <dl class="client-info" data-testid="native-client-info">
+        <div>
+          <dt>{{ t('运行平台') }}</dt>
+          <dd>{{ t(nativeInfo.platformLabel) }}</dd>
+        </div>
+        <div>
+          <dt>{{ t('客户端版本') }}</dt>
+          <dd>v{{ nativeInfo.version }}</dd>
+        </div>
+        <div>
+          <dt>{{ t('连接地址') }}</dt>
+          <dd class="clamp-1" :title="connectionAddress">{{ connectionAddress }}</dd>
+        </div>
+      </dl>
     </section>
   </div>
 </template>
@@ -875,6 +892,30 @@ async function restartOnboarding() {
   line-height: 1.6;
   color: var(--sol-text-3);
 }
+.client-info {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0 0;
+}
+.client-info div {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--sol-surface);
+  border: 1px solid var(--sol-border);
+}
+.client-info dt {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--sol-text-3);
+}
+.client-info dd {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sol-text);
+}
 .switch {
   flex-shrink: 0;
   position: relative;
@@ -1051,6 +1092,9 @@ async function restartOnboarding() {
     grid-template-columns: 1fr;
   }
   .password-form {
+    grid-template-columns: 1fr;
+  }
+  .client-info {
     grid-template-columns: 1fr;
   }
 }

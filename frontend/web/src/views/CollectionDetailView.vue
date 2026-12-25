@@ -212,7 +212,11 @@ async function exportCollection() {
     const data = await api(`/me/collections/${current.id}/export`)
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
     const result = await saveBlob(`${current.name}.solune.json`, 'application/json', blob)
-    ui.toast(result === 'native' ? t('已打开保存窗口') : t('片单已导出为 JSON'), 'success', 2000)
+    if (result === 'cancelled') {
+      ui.toast(t('已取消保存'), 'info', 2000)
+    } else {
+      ui.toast(result === 'native' ? t('已打开保存窗口') : t('片单已导出为 JSON'), 'success', 2000)
+    }
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {

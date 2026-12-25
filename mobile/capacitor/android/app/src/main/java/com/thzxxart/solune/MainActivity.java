@@ -1,5 +1,6 @@
 package com.thzxxart.solune;
 
+import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
@@ -19,9 +20,13 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.CapConfig;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -38,12 +43,13 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_ACTIVE_SERVER = "active_server_url";
     private static final String KEY_LAST_SERVER = "last_server_url";
     private static final String LOCAL_HOST = "localhost";
-    private static final String USER_AGENT_SUFFIX = "SoluneMobile/0.1.11 Android";
+    private static final String PENDING_SAVE_FILE = "pending-solune-save.bin";
+    private static final String USER_AGENT_SUFFIX = "SoluneMobile/0.1.12 Android";
     private static final int SHELL_BACKGROUND = Color.parseColor("#070810");
 
     private SharedPreferences prefs;
-    private ActivityResultLauncher<String> saveFileLauncher;
-    private byte[] pendingDownloadBytes;
+    private ActivityResultLauncher<Intent> saveFileLauncher;
+    private final AtomicBoolean saveBusy = new AtomicBoolean(false);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -71,7 +77,16 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         saveFileLauncher =
-            registerForActivityResult(new ActivityResultContracts.CreateDocument("application/octet-stream"), this::onSaveFileResult);
+            registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    Uri uri = null;
+                    if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                        uri = result.getData().getData();
+                    }
+                    onSaveFileResult(uri);
+                }
+            );
         configureSystemBars();
         installNativeBridge();
         registerBackNavigation();
@@ -161,26 +176,41 @@ public class MainActivity extends BridgeActivity {
         return ServerUrlPolicy.isConfiguredServerPage(prefs.getString(KEY_ACTIVE_SERVER, null), rawUrl);
     }
 
+    private File pendingSaveFile() {
+        return new File(getCacheDir(), PENDING_SAVE_FILE);
+    }
+
     private void onSaveFileResult(Uri uri) {
-        final byte[] data = pendingDownloadBytes;
-        pendingDownloadBytes = null;
-        if (data == null) return;
+        final File source = pendingSaveFile();
         if (uri == null) {
+            source.delete();
+            saveBusy.set(false);
             Toast.makeText(this, "已取消保存", Toast.LENGTH_SHORT).show();
             return;
         }
         new Thread(
             () -> {
                 boolean saved = false;
-                try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                    if (out != null) {
-                        out.write(data);
-                        out.flush();
-                        saved = true;
+                if (source.isFile() && source.length() > 0) {
+                    try (
+                        FileInputStream in = new FileInputStream(source);
+                        OutputStream out = getContentResolver().openOutputStream(uri)
+                    ) {
+                        if (out != null) {
+                            byte[] buffer = new byte[64 * 1024];
+                            int read;
+                            while ((read = in.read(buffer)) > 0) {
+                                out.write(buffer, 0, read);
+                            }
+                            out.flush();
+                            saved = true;
+                        }
+                    } catch (Exception ignored) {
+                        /* reported below */
                     }
-                } catch (Exception ignored) {
-                    /* reported below */
                 }
+                source.delete();
+                saveBusy.set(false);
                 final boolean success = saved;
                 runOnUiThread(
                     () -> Toast.makeText(this, success ? "已保存到所选位置" : "保存失败", Toast.LENGTH_SHORT).show()
@@ -264,6 +294,8 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean openExternal(final String rawUrl) {
             if (!ServerUrlPolicy.isExternalLink(rawUrl)) return false;
+            String page = activity.currentWebUrlSafely();
+            if (!activity.isConfiguredServerPage(page) && !activity.isLocalPage(page)) return false;
             final String url = rawUrl.trim();
             activity.runOnUiThread(
                 () -> {
@@ -283,29 +315,59 @@ public class MainActivity extends BridgeActivity {
         /**
          * Save a base64 file using the system document picker (works on scoped storage without
          * storage permissions). Only configured app pages or bundled shell pages may call this.
+         * Bytes are staged in the cache directory so configuration changes while the picker is open
+         * do not lose the pending file; only one save can be pending at a time.
          */
         @JavascriptInterface
         public boolean saveFile(final String rawName, final String mime, final String base64) {
             if (!DownloadPolicy.isValidSaveRequest(base64)) return false;
+            String page = activity.currentWebUrlSafely();
+            if (!activity.isConfiguredServerPage(page) && !activity.isLocalPage(page)) return false;
+            if (!activity.saveBusy.compareAndSet(false, true)) return false;
             final String filename = DownloadPolicy.sanitizeFilename(rawName);
+            final String mimeType = DownloadPolicy.sanitizeMimeType(mime);
             byte[] decoded;
             try {
                 decoded = Base64.decode(base64, Base64.DEFAULT);
             } catch (IllegalArgumentException error) {
+                activity.saveBusy.set(false);
                 return false;
             }
-            if (!DownloadPolicy.isValidSaveSize(decoded.length)) return false;
-            final byte[] data = decoded;
+            if (!DownloadPolicy.isValidSaveSize(decoded.length)) {
+                activity.saveBusy.set(false);
+                return false;
+            }
+            final File target = activity.pendingSaveFile();
+            try (FileOutputStream out = new FileOutputStream(target)) {
+                out.write(decoded);
+                out.flush();
+            } catch (Exception error) {
+                target.delete();
+                activity.saveBusy.set(false);
+                return false;
+            }
             activity.runOnUiThread(
                 () -> {
                     String current = activity.currentWebUrl();
-                    if (!activity.isConfiguredServerPage(current) && !activity.isLocalPage(current)) return;
-                    if (activity.saveFileLauncher == null) return;
-                    activity.pendingDownloadBytes = data;
+                    if (!activity.isConfiguredServerPage(current) && !activity.isLocalPage(current)) {
+                        activity.saveBusy.set(false);
+                        target.delete();
+                        return;
+                    }
+                    if (activity.saveFileLauncher == null) {
+                        activity.saveBusy.set(false);
+                        target.delete();
+                        return;
+                    }
                     try {
-                        activity.saveFileLauncher.launch(filename);
+                        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType(mimeType);
+                        intent.putExtra(Intent.EXTRA_TITLE, filename);
+                        activity.saveFileLauncher.launch(intent);
                     } catch (Exception error) {
-                        activity.pendingDownloadBytes = null;
+                        activity.saveBusy.set(false);
+                        target.delete();
                         Toast.makeText(activity, "无法打开保存窗口", Toast.LENGTH_SHORT).show();
                     }
                 }

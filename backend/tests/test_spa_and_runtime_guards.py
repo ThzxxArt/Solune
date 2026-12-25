@@ -40,7 +40,7 @@ def test_spa_mounting_static_assets_health_and_security_headers(tmp_path: Path):
 
     with TestClient(app) as tc:
         health = tc.get("/healthz")
-        assert health.status_code == 200 and health.json() == {"status": "ok", "version": "0.1.11"}
+        assert health.status_code == 200 and health.json() == {"status": "ok", "version": "0.1.12"}
         assert health.headers["access-control-allow-origin"] == "*"
         assert health.headers["cache-control"] == "no-store"
         assert health.headers["x-content-type-options"] == "nosniff"

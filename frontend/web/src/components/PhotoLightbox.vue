@@ -18,6 +18,7 @@ const current = computed(() => props.images[props.index] || null)
 const loaded = ref(false)
 let touchStartX = 0
 let touchStartY = 0
+let previousBodyOverflow = ''
 
 function go(delta: number) {
   const total = props.images.length
@@ -55,11 +56,12 @@ watch(
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  previousBodyOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
-  document.body.style.overflow = ''
+  document.body.style.overflow = previousBodyOverflow
 })
 </script>
 

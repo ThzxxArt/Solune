@@ -1,5 +1,7 @@
 package com.thzxxart.solune;
 
+import java.util.Locale;
+
 /** Pure-Java validation helpers for native file downloads. */
 final class DownloadPolicy {
     static final int MAX_BASE64_CHARS = 48 * 1024 * 1024;
@@ -37,5 +39,16 @@ final class DownloadPolicy {
 
     static boolean isValidSaveSize(int byteCount) {
         return byteCount > 0 && byteCount <= MAX_FILE_BYTES;
+    }
+
+    /** Keep a well-formed MIME type for ACTION_CREATE_DOCUMENT; fall back to generic binary. */
+    static String sanitizeMimeType(String raw) {
+        if (raw == null) return "application/octet-stream";
+        String value = raw.trim();
+        if (value.isEmpty() || value.length() > 128) return "application/octet-stream";
+        if (!value.matches("^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")) {
+            return "application/octet-stream";
+        }
+        return value.toLowerCase(Locale.ROOT);
     }
 }

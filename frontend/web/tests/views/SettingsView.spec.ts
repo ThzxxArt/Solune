@@ -442,7 +442,7 @@ describe('SettingsView', () => {
 
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
-      value: 'Mozilla/5.0 SoluneMobile/0.1.11 iOS',
+      value: 'Mozilla/5.0 SoluneMobile/0.1.12 iOS',
     })
     const openSetup = vi.fn()
     ;(window as any).SoluneNative = { openSetup }
@@ -452,6 +452,11 @@ describe('SettingsView', () => {
       expect(card.exists()).toBe(true)
       expect(card.text()).toContain('客户端服务器')
       expect(card.text()).toContain('切换 Solune 服务器')
+      const info = card.find('[data-testid="native-client-info"]')
+      expect(info.exists()).toBe(true)
+      expect(info.text()).toContain('Android 客户端')
+      expect(info.text()).toContain('v0.1.12')
+      expect(info.text()).toContain(window.location.origin)
       await card.find('.set-row button').trigger('click')
       expect(openSetup).toHaveBeenCalledTimes(1)
     } finally {
@@ -460,11 +465,13 @@ describe('SettingsView', () => {
     }
 
     const tauriOpen = vi.fn()
-    ;(window as any).__SOLUNE_SHELL__ = { platform: 'tauri', version: '0.1.11', openSetup: tauriOpen }
+    ;(window as any).__SOLUNE_SHELL__ = { platform: 'tauri', version: '0.1.12', openSetup: tauriOpen }
     try {
       const tauri = await mountView()
       const card = tauri.wrapper.find('[data-testid="native-server-card"]')
       expect(card.exists()).toBe(true)
+      expect(card.find('[data-testid="native-client-info"]').text()).toContain('桌面客户端')
+      expect(card.find('[data-testid="native-client-info"]').text()).toContain('v0.1.12')
       await card.find('.set-row button').trigger('click')
       expect(tauriOpen).toHaveBeenCalledTimes(1)
     } finally {

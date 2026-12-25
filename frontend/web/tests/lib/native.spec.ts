@@ -3,6 +3,9 @@ import {
   TAURI_RECONFIGURE_URL,
   installNativeLinkHandling,
   isNativeShell,
+  isStandaloneDisplay,
+  nativeClientInfo,
+  nativeClientVersion,
   nativePlatform,
   openExternal,
   openServerSettings,
@@ -47,18 +50,53 @@ describe('native shell bridge', () => {
     expect(nativePlatform()).toBe('web')
     expect(isNativeShell()).toBe(false)
 
-    setUserAgent('Mozilla/5.0 (Linux; Android 14) SoluneMobile/0.1.11 Android')
+    setUserAgent('Mozilla/5.0 (Linux; Android 14) SoluneMobile/0.1.12 Android')
     expect(nativePlatform()).toBe('android')
     expect(isNativeShell()).toBe(true)
 
-    setUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) SoluneMobile/0.1.11 iOS')
+    setUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) SoluneMobile/0.1.12 iOS')
     expect(nativePlatform()).toBe('ios')
     expect(isNativeShell()).toBe(true)
 
     setUserAgent(originalUserAgent)
-    setShell({ platform: 'tauri', version: '0.1.11' })
+    setShell({ platform: 'tauri', version: '0.1.12' })
     expect(nativePlatform()).toBe('tauri')
     expect(isNativeShell()).toBe(true)
+  })
+
+  it('reports client platform, shell version, standalone mode and address info', () => {
+    setUserAgent(originalUserAgent)
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as any)
+    expect(nativeClientVersion()).toBe('')
+    expect(isStandaloneDisplay()).toBe(false)
+    expect(nativeClientInfo()).toMatchObject({
+      platform: 'web',
+      version: '0.1.12',
+      standalone: false,
+    })
+
+    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.12 Android')
+    expect(nativeClientVersion()).toBe('0.1.12')
+    expect(nativeClientInfo()).toMatchObject({ platform: 'android', platformLabel: 'Android 客户端', version: '0.1.12', standalone: true })
+
+    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.12 iOS')
+    expect(nativeClientInfo()).toMatchObject({ platform: 'ios', platformLabel: 'iOS 客户端', version: '0.1.12' })
+
+    setUserAgent(originalUserAgent)
+    setShell({ platform: 'tauri', version: ' 0.1.12 ' })
+    expect(nativeClientVersion()).toBe('0.1.12')
+    expect(nativeClientInfo()).toMatchObject({ platform: 'tauri', platformLabel: '桌面客户端', version: '0.1.12' })
+    setShell(undefined)
+
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as any)
+    expect(isStandaloneDisplay()).toBe(true)
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as any)
+    Object.defineProperty(navigator, 'standalone', { configurable: true, value: true })
+    try {
+      expect(isStandaloneDisplay()).toBe(true)
+    } finally {
+      delete (navigator as any).standalone
+    }
   })
 
   it('falls back to Capacitor platform info when UA markers are absent', () => {
@@ -93,18 +131,25 @@ describe('native shell bridge', () => {
     expect(androidAssign).toHaveBeenCalledWith('http://localhost/index.html?setup=1')
 
     setSoluneNative(undefined)
-    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.11 iOS')
+    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.12 iOS')
     setCapacitor({ isNativePlatform: () => true, getServerUrl: () => 'capacitor://localhost/' })
     const assign = vi.fn()
     vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, assign } as any)
     openServerSettings()
     expect(assign).toHaveBeenCalledWith('capacitor://localhost/index.html?setup=1')
 
+    // A misbehaving bridge reporting a remote URL must not leave the bundled local shell.
+    setCapacitor({ isNativePlatform: () => true, getServerUrl: () => 'https://media.example.com' })
+    const assignRemote = vi.fn()
+    vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, assign: assignRemote } as any)
+    openServerSettings()
+    expect(assignRemote).toHaveBeenCalledWith('capacitor://localhost/index.html?setup=1')
+
     // Tauri shell calls the bridge injected by the Rust initialization script.
     setUserAgent(originalUserAgent)
     setCapacitor(undefined)
     const tauriOpen = vi.fn()
-    setShell({ platform: 'tauri', version: '0.1.11', openSetup: tauriOpen })
+    setShell({ platform: 'tauri', version: '0.1.12', openSetup: tauriOpen })
     openServerSettings()
     expect(tauriOpen).toHaveBeenCalledTimes(1)
 
@@ -123,7 +168,7 @@ describe('native shell bridge', () => {
 
   it('opens external URLs through native shells and falls back to window.open', async () => {
     const nativePromise = vi.fn().mockResolvedValue(undefined)
-    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.11 iOS')
+    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.12 iOS')
     setCapacitor({ isNativePlatform: () => true, nativePromise })
     await openExternal('https://example.com/docs')
     expect(nativePromise).toHaveBeenCalledWith('Browser', 'open', { url: 'https://example.com/docs' })
@@ -149,7 +194,7 @@ describe('native shell bridge', () => {
     setSoluneNative({})
 
     // Other shells rely on the platform's own external-link handling.
-    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.11 Android')
+    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.12 Android')
     await openExternal('https://example.com/android-fallback')
     expect(androidOpenWindow).toHaveBeenCalledWith('https://example.com/android-fallback', '_blank', 'noopener,noreferrer')
   })
@@ -174,7 +219,7 @@ describe('native shell bridge', () => {
     const nativePromise = vi.fn().mockResolvedValue(undefined)
     const assign = vi.fn()
     vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, assign } as any)
-    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.11 iOS')
+    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.12 iOS')
     setCapacitor({ isNativePlatform: () => true, nativePromise })
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
     document.body.innerHTML = `
@@ -224,6 +269,10 @@ describe('native shell bridge', () => {
     expect(sanitizeFilename('a/b\\c.json')).toBe('abc.json')
     expect(sanitizeFilename('...')).toBe('solune-download')
     expect(sanitizeFilename('x'.repeat(200))).toHaveLength(120)
+    expect(sanitizeFilename('CON.jpg')).toBe('_CON.jpg')
+    expect(sanitizeFilename('nul')).toBe('_nul')
+    expect(sanitizeFilename('com1.txt')).toBe('_com1.txt')
+    expect(sanitizeFilename('console.jpg')).toBe('console.jpg')
   })
 
   it('saves blobs through Android/iOS bridges and falls back to a browser download', async () => {
@@ -238,7 +287,7 @@ describe('native shell bridge', () => {
     expect(atob(base64)).toBe('{"ok":true}')
     setSoluneNative(undefined)
 
-    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.11 iOS')
+    setUserAgent('Mozilla/5.0 SoluneMobile/0.1.12 iOS')
     const nativePromise = vi.fn().mockResolvedValue(undefined)
     setCapacitor({ isNativePlatform: () => true, nativePromise, getServerUrl: () => 'capacitor://localhost' })
     await expect(saveBlob('poster.jpg', 'image/jpeg', new Blob(['hi'], { type: 'image/jpeg' }))).resolves.toBe('native')
@@ -247,6 +296,12 @@ describe('native shell bridge', () => {
       mime: 'image/jpeg',
       base64: 'aGk=',
     })
+
+    // Cancelling the iOS export picker is reported distinctly and must not trigger a second download.
+    nativePromise.mockResolvedValueOnce({ saved: false })
+    const createCancel = vi.spyOn(URL, 'createObjectURL')
+    await expect(saveBlob('poster.jpg', 'image/jpeg', new Blob(['hi']))).resolves.toBe('cancelled')
+    expect(createCancel).not.toHaveBeenCalled()
     setCapacitor(undefined)
 
     setUserAgent(originalUserAgent)

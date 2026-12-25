@@ -3,7 +3,7 @@
 
   const STORAGE_KEY = 'solune.serverUrl'
   const PROBE_TIMEOUT_MS = 8000
-  const VERSION = '0.1.11'
+  const VERSION = '0.1.12'
 
   const form = document.getElementById('connect-form')
   const input = document.getElementById('server-url')
@@ -55,6 +55,12 @@
     }
     if (parsed.username || parsed.password) {
       return { ok: false, code: 'credentials', message: '服务器地址不能包含账号或密码' }
+    }
+    if (/\s/.test(value)) {
+      return { ok: false, code: 'invalid', message: '服务器地址不能包含空格' }
+    }
+    if (parsed.search || parsed.hash) {
+      return { ok: false, code: 'query', message: '服务器地址不能包含查询参数（?）或片段（#）' }
     }
     const basePath = parsed.pathname.replace(/\/+$/, '')
     const normalized = parsed.origin + basePath
@@ -155,6 +161,9 @@
       .catch((error) => {
         if (timedOut || (error && error.name === 'AbortError')) {
           return { ok: false, code: 'timeout', message: '连接超时，请检查服务器地址、端口或网络' }
+        }
+        if (global.navigator && global.navigator.onLine === false) {
+          return { ok: false, code: 'offline', message: '当前设备处于离线状态，请连接网络后重试' }
         }
         return { ok: false, code: 'network', message: '无法连接到服务器，请检查地址、端口与网络' }
       })

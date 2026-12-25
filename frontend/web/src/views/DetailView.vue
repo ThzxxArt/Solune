@@ -356,6 +356,7 @@ async function downloadPoster() {
     const blob = await res.blob()
     const result = await saveBlob(`solune-${item.value.title}-poster.jpg`, 'image/jpeg', blob)
     if (result === 'native') ui.toast(t('已打开保存窗口'), 'success', 1800)
+    else if (result === 'cancelled') ui.toast(t('已取消保存'), 'info', 1800)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {

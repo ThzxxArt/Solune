@@ -3,7 +3,9 @@ import { createPinia } from 'pinia'
 import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
+import { t } from './lib/i18n'
 import { installNativeLinkHandling } from './lib/native'
+import { watchServiceWorkerUpdates } from './lib/pwa'
 import { initTvMode } from './lib/tv'
 import { BASE_PATH, withBase } from './lib/runtime'
 import { useUiStore } from './stores/ui'
@@ -22,7 +24,8 @@ const queryClient = new QueryClient({
 const pinia = createPinia()
 const app = createApp(App)
 app.use(pinia)
-useUiStore(pinia).initTheme()
+const ui = useUiStore(pinia)
+ui.initTheme()
 initTvMode()
 installNativeLinkHandling()
 app.use(router)
@@ -31,9 +34,16 @@ app.mount('#app')
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
+    const hadController = !!navigator.serviceWorker.controller
     const registration = BASE_PATH
       ? navigator.serviceWorker.register(withBase('/sw.js'), { scope: `${BASE_PATH}/` })
       : navigator.serviceWorker.register('/sw.js')
-    registration.catch(() => undefined)
+    registration
+      .then((reg) => {
+        watchServiceWorkerUpdates(reg, hadController, () => {
+          ui.toast(t('发现新版本，刷新页面即可更新'), 'info', 6000)
+        })
+      })
+      .catch(() => undefined)
   })
 }

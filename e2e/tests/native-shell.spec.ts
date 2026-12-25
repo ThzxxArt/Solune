@@ -64,17 +64,19 @@ async function storedServer(context: BrowserContext): Promise<string> {
 test.describe('原生壳连接设置页', () => {
   test('校验地址、拒绝无效协议与凭据、归一化子路径地址', async ({ page }) => {
     await openSetup(page)
-    await expect(page.locator('#shell-version')).toContainText('v0.1.11')
+    await expect(page.locator('#shell-version')).toContainText('v0.1.12')
 
     const normalized = await page.evaluate(() => {
       const api = (window as any).__soluneShell
       return [
-        api.normalizeServerUrl('https://Media.Example.com/solune///?x=1#frag'),
+        api.normalizeServerUrl('https://Media.Example.com/solune///'),
         api.normalizeServerUrl('HTTP://Example.com:80/'),
         api.normalizeServerUrl(''),
         api.normalizeServerUrl('javascript:alert(1)'),
         api.normalizeServerUrl('http://user:pass@example.com'),
         api.normalizeServerUrl('not a url'),
+        api.normalizeServerUrl('https://Media.Example.com/solune///?x=1#frag'),
+        api.normalizeServerUrl('https://example.com/a b'),
       ]
     })
     expect(normalized[0]).toMatchObject({
@@ -88,6 +90,8 @@ test.describe('原生壳连接设置页', () => {
     expect(normalized[3]).toMatchObject({ ok: false, code: 'scheme' })
     expect(normalized[4]).toMatchObject({ ok: false, code: 'credentials' })
     expect(normalized[5]).toMatchObject({ ok: false, code: 'invalid' })
+    expect(normalized[6]).toMatchObject({ ok: false, code: 'query' })
+    expect(normalized[7]).toMatchObject({ ok: false, code: 'invalid' })
 
     const redirected = await page.evaluate(() => {
       const api = (window as any).__soluneShell
@@ -96,11 +100,11 @@ test.describe('原生壳连接设置页', () => {
           ok: true,
           status: 200,
           url: 'https://secure.example.com/solune/healthz?probe=1',
-          json: async () => ({ status: 'ok', version: '0.1.11' }),
+          json: async () => ({ status: 'ok', version: '0.1.12' }),
         }),
       })
     })
-    expect(redirected).toMatchObject({ ok: true, url: 'https://secure.example.com/solune', version: '0.1.11' })
+    expect(redirected).toMatchObject({ ok: true, url: 'https://secure.example.com/solune', version: '0.1.12' })
 
     await page.locator('#server-url').fill('ftp://example.com')
     await page.locator('#connect-form').evaluate((form) => (form as HTMLFormElement).requestSubmit())
@@ -191,7 +195,7 @@ test.describe('原生壳连接设置页', () => {
       const html = await api.probeServer('http://127.0.0.1:9')
       return { ok, wrong, html }
     }, soluneBasePath)
-    expect(probes.ok).toMatchObject({ ok: true, version: '0.1.11' })
+    expect(probes.ok).toMatchObject({ ok: true, version: '0.1.12' })
     expect(probes.wrong.ok).toBe(false)
     expect(probes.html.ok).toBe(false)
 
@@ -255,12 +259,25 @@ test.describe('原生壳连接设置页', () => {
             })
           }),
       })
-      return { http, notSolune, timed }
+      const offlineResult = await (async () => {
+        Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+        try {
+          return await api.probeServer('https://x.example', {
+            fetchImpl: async () => {
+              throw new TypeError('Failed to fetch')
+            },
+          })
+        } finally {
+          delete (navigator as any).onLine
+        }
+      })()
+      return { http, notSolune, timed, offline: offlineResult }
     })
     expect(results.http).toMatchObject({ ok: false, code: 'http' })
     expect(results.http.message).toContain('HTTP 503')
     expect(results.notSolune).toMatchObject({ ok: false, code: 'not_solune' })
     expect(results.timed).toMatchObject({ ok: false, code: 'timeout' })
+    expect(results.offline).toMatchObject({ ok: false, code: 'offline' })
 
     await page.evaluate(() => localStorage.setItem('solune.serverUrl', 'https://slow.example'))
     await page.route('**/healthz?probe=*', async (route) => {
@@ -283,7 +300,7 @@ test.describe('原生壳连接设置页', () => {
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'userAgent', {
         configurable: true,
-        get: () => 'Mozilla/5.0 (Linux; Android 14) SoluneMobile/0.1.11 Android',
+        get: () => 'Mozilla/5.0 (Linux; Android 14) SoluneMobile/0.1.12 Android',
       })
     })
     await page.setViewportSize({ width: 360, height: 640 })
@@ -306,7 +323,7 @@ test.describe('原生壳连接设置页', () => {
       ;(window as any).__setupCalls = []
       ;(window as any).__SOLUNE_SHELL__ = {
         platform: 'tauri',
-        version: '0.1.11',
+        version: '0.1.12',
         openSetup() {
           ;(window as any).__setupCalls.push('openSetup')
         },

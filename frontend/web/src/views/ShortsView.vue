@@ -6,7 +6,13 @@ import { ChevronDown, ChevronUp, Clapperboard, Heart, Info, Play, Volume2, Volum
 import { api, errorMessage } from '@/lib/api'
 import { detectCapabilities } from '@/lib/capabilities'
 import { t } from '@/lib/i18n'
-import { gradientFor } from '@/lib/media'
+import { artworkUrl, gradientFor } from '@/lib/media'
+import {
+  installMediaActions,
+  setMediaMetadata,
+  setMediaPlaybackState,
+  setMediaPosition,
+} from '@/lib/media-session'
 import { ADMIN_PATH } from '@/lib/runtime'
 import type { Item, PlaybackDecision } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
@@ -41,6 +47,7 @@ let touchStartX = 0
 let lastTap = 0
 let lastTouchLikeAt = 0
 let requestSeq = 0
+let disposeMediaActions: (() => void) | null = null
 
 const current = computed<Item | null>(() => items.value[index.value] || null)
 const ambient = computed(() => gradientFor(current.value?.title || 'solune'))
@@ -58,6 +65,87 @@ function destroyMedia() {
     el.removeAttribute('src')
     el.load()
   }
+}
+
+function clearMediaSession() {
+  disposeMediaActions?.()
+  disposeMediaActions = null
+  setMediaMetadata(null)
+  setMediaPlaybackState('none')
+  setMediaPosition(null)
+}
+
+function clampSeek(target: number): number {
+  const el = videoEl.value
+  if (!el) return 0
+  const max = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Number.POSITIVE_INFINITY
+  return Math.max(0, Math.min(max, target))
+}
+
+function seekBy(delta: number) {
+  const el = videoEl.value
+  if (!el) return
+  el.currentTime = clampSeek((el.currentTime || 0) + delta)
+  syncMediaState()
+}
+
+function syncMediaState() {
+  const el = videoEl.value
+  if (!el) return
+  setMediaPlaybackState(el.paused ? 'paused' : 'playing')
+  if (Number.isFinite(el.duration) && el.duration > 0) {
+    setMediaPosition({ duration: el.duration, position: el.currentTime || 0, rate: 1 })
+  }
+}
+
+function setupMediaSession(item: Item) {
+  disposeMediaActions?.()
+  setMediaMetadata({
+    title: item.title,
+    artist: item.extra?.author || t('拾光'),
+    album: t('短视频'),
+    artwork: artworkUrl(item.poster) || null,
+  })
+  disposeMediaActions = installMediaActions({
+    play: () => {
+      const el = videoEl.value
+      if (el && el.paused) void el.play().catch(() => undefined)
+    },
+    pause: () => videoEl.value?.pause(),
+    stop: () => {
+      const el = videoEl.value
+      if (!el) return
+      el.pause()
+      el.currentTime = 0
+      syncMediaState()
+    },
+    nexttrack: () => void next(),
+    previoustrack: () => prev(),
+    seekto: (details) => {
+      const el = videoEl.value
+      if (!el || typeof details.seekTime !== 'number' || !Number.isFinite(details.seekTime)) return
+      el.currentTime = clampSeek(details.seekTime)
+      syncMediaState()
+    },
+    seekbackward: (details) => {
+      const offset = typeof details.seekOffset === 'number' && details.seekOffset > 0 ? details.seekOffset : 10
+      seekBy(-offset)
+    },
+    seekforward: (details) => {
+      const offset = typeof details.seekOffset === 'number' && details.seekOffset > 0 ? details.seekOffset : 10
+      seekBy(offset)
+    },
+  })
+}
+
+function onVideoPlay() {
+  paused.value = false
+  syncMediaState()
+}
+
+function onVideoPause() {
+  paused.value = true
+  syncMediaState()
 }
 
 /** Report progress/stop the active transcode session before switching items or leaving. */
@@ -89,6 +177,7 @@ async function activate(target: number) {
   finishCurrentPlayback(false)
   const seq = ++requestSeq
   destroyMedia()
+  clearMediaSession()
   index.value = target
   progress.value = 0
   paused.value = false
@@ -116,6 +205,7 @@ async function activate(target: number) {
       }
       return
     }
+    setupMediaSession(item)
     if (d.mode === 'direct') {
       el.src = d.url
     } else if (Hls.isSupported()) {
@@ -138,6 +228,7 @@ async function activate(target: number) {
     } catch {
       paused.value = true
     }
+    syncMediaState()
   } catch (e) {
     if (seq === requestSeq) {
       playError.value = errorMessage(e)
@@ -216,6 +307,7 @@ onBeforeUnmount(() => {
   requestSeq += 1
   finishCurrentPlayback(false)
   destroyMedia()
+  clearMediaSession()
 })
 
 watch(muted, (value) => {
@@ -266,7 +358,11 @@ function toggleMute() {
 }
 function onTime() {
   const el = videoEl.value
-  if (el && el.duration > 0) progress.value = Math.min(1, el.currentTime / el.duration)
+  if (!el) return
+  if (el.duration > 0) {
+    progress.value = Math.min(1, el.currentTime / el.duration)
+    setMediaPosition({ duration: el.duration, position: el.currentTime || 0, rate: 1 })
+  }
 }
 async function like(item: Item | null) {
   if (!item || likeBusy.value) return
@@ -403,8 +499,8 @@ function retry() {
           @dblclick="onDoubleClick"
           @ended="onEnded"
           @timeupdate="onTime"
-          @play="paused = false"
-          @pause="paused = true"
+          @play="onVideoPlay"
+          @pause="onVideoPause"
           @error="onVideoError"
         ></video>
         <div class="shorts-shade"></div>
@@ -532,6 +628,7 @@ function retry() {
     0 34px 90px -26px rgba(0, 0, 0, 0.92),
     0 0 0 1px rgba(255, 255, 255, 0.1);
   user-select: none;
+  touch-action: none;
 }
 .shorts-video {
   width: 100%;
@@ -737,7 +834,10 @@ function retry() {
 
 @media (max-width: 1023px) {
   .shorts-page {
-    height: calc(100dvh - var(--sol-topbar-h) - var(--sol-tabbar-h) - env(safe-area-inset-bottom));
+    height: calc(
+      100dvh - var(--sol-topbar-h) - env(safe-area-inset-top) - var(--sol-tabbar-h) -
+        env(safe-area-inset-bottom)
+    );
     gap: 0;
     margin-top: 0;
   }

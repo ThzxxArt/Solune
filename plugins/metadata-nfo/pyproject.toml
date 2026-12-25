@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-metadata-nfo"
-version = "0.1.11"
+version = "0.1.12"
 description = "Local .nfo metadata provider for Solune (Jellyfin/Kodi compatible, with local artwork)"
 requires-python = ">=3.13"
 license = "MIT"

@@ -1,17 +1,29 @@
 // Prevents an additional console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::webview::{DownloadEvent, NewWindowResponse};
+use tauri::{
+    AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 const WINDOW_LABEL: &str = "main";
 const WINDOW_TITLE: &str = "Solune · 拾光";
+const WINDOW_STATE_FILE: &str = "window-state.txt";
 const RECONFIGURE_URL: &str = "https://solune.invalid/reconfigure";
+const DEFAULT_WIDTH: f64 = 1280.0;
+const DEFAULT_HEIGHT: f64 = 820.0;
+const MIN_WIDTH: f64 = 960.0;
+const MIN_HEIGHT: f64 = 640.0;
+const MAX_WINDOW_DIMENSION: f64 = 8192.0;
+const MIN_ZOOM: f64 = 0.5;
+const MAX_ZOOM: f64 = 2.0;
+const ZOOM_STEP: f64 = 0.1;
 
 /// Shared navigation state for the single main webview.
 ///
@@ -25,11 +37,16 @@ struct ShellState {
     local_base: Arc<Mutex<Option<Url>>>,
     active_origin: Arc<Mutex<Option<String>>>,
     quitting: Arc<AtomicBool>,
+    window_state_path: Arc<Mutex<Option<PathBuf>>>,
+    zoom: Arc<Mutex<f64>>,
 }
 
 impl ShellState {
     fn new() -> Self {
-        Self::default()
+        Self {
+            zoom: Arc::new(Mutex::new(1.0)),
+            ..Self::default()
+        }
     }
 
     fn reset_active_origin(&self) {
@@ -37,6 +54,181 @@ impl ShellState {
             *active = None;
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowGeometry {
+    width: f64,
+    height: f64,
+    maximized: bool,
+}
+
+impl WindowGeometry {
+    fn defaults() -> Self {
+        Self {
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
+            maximized: false,
+        }
+    }
+
+    fn sanitized(self) -> Self {
+        let width = if self.width.is_finite() {
+            self.width.clamp(MIN_WIDTH, MAX_WINDOW_DIMENSION)
+        } else {
+            DEFAULT_WIDTH
+        };
+        let height = if self.height.is_finite() {
+            self.height.clamp(MIN_HEIGHT, MAX_WINDOW_DIMENSION)
+        } else {
+            DEFAULT_HEIGHT
+        };
+        Self {
+            width,
+            height,
+            maximized: self.maximized,
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        let mut parts = raw.split_whitespace();
+        let width = parts.next()?.parse::<f64>().ok()?;
+        let height = parts.next()?.parse::<f64>().ok()?;
+        let maximized = match parts.next()? {
+            "1" | "true" => true,
+            "0" | "false" => false,
+            _ => return None,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(
+            Self {
+                width,
+                height,
+                maximized,
+            }
+            .sanitized(),
+        )
+    }
+
+    fn serialize(self) -> String {
+        let geometry = self.sanitized();
+        format!(
+            "{:.0} {:.0} {}\n",
+            geometry.width,
+            geometry.height,
+            if geometry.maximized { 1 } else { 0 }
+        )
+    }
+}
+
+fn load_window_geometry(path: &Path) -> Option<WindowGeometry> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    WindowGeometry::parse(&raw)
+}
+
+fn save_window_geometry(path: &Path, geometry: WindowGeometry) {
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let _ = std::fs::write(path, geometry.serialize());
+}
+
+fn current_window_geometry<R: Runtime>(window: &WebviewWindow<R>) -> WindowGeometry {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (width, height) = window
+        .inner_size()
+        .map(|size| {
+            let logical = size.to_logical::<f64>(scale);
+            (logical.width, logical.height)
+        })
+        .unwrap_or((DEFAULT_WIDTH, DEFAULT_HEIGHT));
+    WindowGeometry {
+        width,
+        height,
+        maximized: window.is_maximized().unwrap_or(false),
+    }
+    .sanitized()
+}
+
+fn persist_window_state<R: Runtime>(window: &WebviewWindow<R>, state: &ShellState) {
+    let path = match state.window_state_path.lock() {
+        Ok(guard) => guard.clone(),
+        Err(_) => None,
+    };
+    if let Some(path) = path {
+        save_window_geometry(&path, current_window_geometry(window));
+    }
+}
+
+fn next_zoom(current: f64, delta: f64) -> f64 {
+    let base = if current.is_finite() { current } else { 1.0 };
+    let clamped = (base + delta).clamp(MIN_ZOOM, MAX_ZOOM);
+    (clamped * 10.0).round() / 10.0
+}
+
+fn apply_zoom(app: &AppHandle, delta: Option<f64>) {
+    let state = app.state::<ShellState>();
+    let mut zoom = match state.zoom.lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    *zoom = match delta {
+        Some(step) => next_zoom(*zoom, step),
+        None => 1.0,
+    };
+    let value = *zoom;
+    if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+        let _ = window.set_zoom(value);
+    }
+}
+
+fn toggle_fullscreen(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+        let next = !window.is_fullscreen().unwrap_or(false);
+        let _ = window.set_fullscreen(next);
+    }
+}
+
+/// Keep webview downloads (posters, collections exports) working across all three desktop
+/// runtimes: Wry only installs its download delegate when `on_download` is registered.
+fn handle_download(event: DownloadEvent<'_>) -> bool {
+    match event {
+        DownloadEvent::Requested { destination, .. } => {
+            if !destination.is_absolute() {
+                let name = destination
+                    .file_name()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("solune-download"));
+                *destination = default_download_dir().join(name);
+            }
+            if let Some(parent) = destination.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            true
+        }
+        DownloadEvent::Finished { success, .. } => {
+            if !success {
+                eprintln!("Solune download did not complete successfully");
+            }
+            true
+        }
+        _ => true,
+    }
+}
+
+fn default_download_dir() -> PathBuf {
+    if cfg!(target_os = "windows") {
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            return PathBuf::from(profile).join("Downloads");
+        }
+    } else if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join("Downloads");
+    }
+    std::env::temp_dir()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -173,10 +365,30 @@ fn open_external(url: &Url) {
 
 fn build_menu<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<tauri::menu::Menu<R>> {
     let reload = MenuItem::with_id(app, "reload", "刷新页面", true, Some("CmdOrCtrl+R"))?;
+    let fullscreen = MenuItem::with_id(
+        app,
+        "fullscreen",
+        "切换全屏",
+        true,
+        Some(if cfg!(target_os = "macos") {
+            "Ctrl+Cmd+F"
+        } else {
+            "F11"
+        }),
+    )?;
+    let zoom_in = MenuItem::with_id(app, "zoom_in", "放大页面", true, Some("CmdOrCtrl+="))?;
+    let zoom_out = MenuItem::with_id(app, "zoom_out", "缩小页面", true, Some("CmdOrCtrl+-"))?;
+    let zoom_reset = MenuItem::with_id(app, "zoom_reset", "重置缩放", true, Some("CmdOrCtrl+0"))?;
     let reconfigure = MenuItem::with_id(app, "reconfigure", "切换服务器…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Solune", true, Some("CmdOrCtrl+Q"))?;
     let submenu = SubmenuBuilder::new(app, "Solune")
         .item(&reload)
+        .item(&fullscreen)
+        .separator()
+        .item(&zoom_in)
+        .item(&zoom_out)
+        .item(&zoom_reset)
+        .separator()
         .item(&reconfigure)
         .separator()
         .item(&quit)
@@ -246,6 +458,9 @@ fn schedule_reconfigure(app: &AppHandle) {
 
 fn quit_app(app: &AppHandle) {
     let state = app.state::<ShellState>();
+    if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+        persist_window_state(&window, state.inner());
+    }
     state.quitting.store(true, Ordering::SeqCst);
     app.exit(0);
 }
@@ -293,62 +508,85 @@ fn main() {
                     let _ = window.reload();
                 }
             }
+            "fullscreen" => toggle_fullscreen(app),
+            "zoom_in" => apply_zoom(app, Some(ZOOM_STEP)),
+            "zoom_out" => apply_zoom(app, Some(-ZOOM_STEP)),
+            "zoom_reset" => apply_zoom(app, None),
             "reconfigure" => schedule_reconfigure(app),
             "quit" => quit_app(app),
             _ => {}
         })
         .setup(|app| {
             let menu = build_menu(app)?;
+            let state_path = app
+                .path()
+                .app_config_dir()
+                .ok()
+                .map(|dir| dir.join(WINDOW_STATE_FILE));
+            if let Ok(mut guard) = app.state::<ShellState>().window_state_path.lock() {
+                *guard = state_path.clone();
+            }
+            let geometry = state_path
+                .as_deref()
+                .and_then(load_window_geometry)
+                .unwrap_or_else(WindowGeometry::defaults);
             let navigation_state = app.state::<ShellState>().inner().clone();
             let new_window_state = app.state::<ShellState>().inner().clone();
             let navigation_app = app.handle().clone();
             let new_window_app = app.handle().clone();
-            let window =
+            let builder =
                 WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
                     .title(WINDOW_TITLE)
-                    .inner_size(1280.0, 820.0)
-                    .min_inner_size(960.0, 640.0)
+                    .inner_size(geometry.width, geometry.height)
+                    .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
                     .resizable(true)
                     .center()
                     .menu(menu)
-                    .initialization_script(desktop_bridge_script())
-                    .on_navigation(
-                        move |url| match classify_navigation(url, &navigation_state) {
-                            NavAction::Allow => true,
-                            NavAction::OpenExternal => {
-                                open_external(url);
-                                false
-                            }
-                            NavAction::Reconfigure => {
-                                schedule_reconfigure(&navigation_app);
-                                false
-                            }
-                            NavAction::Block => false,
-                        },
-                    )
-                    .on_new_window(move |url, _features| {
-                        // Only one privileged webview is kept inside the shell. Same-origin target=_blank
-                        // links stay in-app; external links open in the system browser.
-                        match classify_new_window(&url, &new_window_state) {
-                            NewWindowAction::NavigateInApp => {
-                                navigate_main_window(&new_window_app, url)
-                            }
-                            NewWindowAction::OpenExternal => open_external(&url),
-                            NewWindowAction::Block => {}
+                    .initialization_script(desktop_bridge_script());
+            let builder = if geometry.maximized {
+                builder.maximized(true)
+            } else {
+                builder
+            };
+            let window = builder
+                .on_navigation(
+                    move |url| match classify_navigation(url, &navigation_state) {
+                        NavAction::Allow => true,
+                        NavAction::OpenExternal => {
+                            open_external(url);
+                            false
                         }
-                        NewWindowResponse::Deny
-                    })
-                    .on_document_title_changed(|window, title| {
-                        let title = title.trim();
-                        if title.is_empty() {
-                            let _ = window.set_title(WINDOW_TITLE);
-                        } else if title.contains("Solune") || title.contains("拾光") {
-                            let _ = window.set_title(title);
-                        } else {
-                            let _ = window.set_title(&format!("{title} · Solune 拾光"));
+                        NavAction::Reconfigure => {
+                            schedule_reconfigure(&navigation_app);
+                            false
                         }
-                    })
-                    .build()?;
+                        NavAction::Block => false,
+                    },
+                )
+                .on_new_window(move |url, _features| {
+                    // Only one privileged webview is kept inside the shell. Same-origin target=_blank
+                    // links stay in-app; external links open in the system browser.
+                    match classify_new_window(&url, &new_window_state) {
+                        NewWindowAction::NavigateInApp => {
+                            navigate_main_window(&new_window_app, url)
+                        }
+                        NewWindowAction::OpenExternal => open_external(&url),
+                        NewWindowAction::Block => {}
+                    }
+                    NewWindowResponse::Deny
+                })
+                .on_download(|_webview, event| handle_download(event))
+                .on_document_title_changed(|window, title| {
+                    let title = title.trim();
+                    if title.is_empty() {
+                        let _ = window.set_title(WINDOW_TITLE);
+                    } else if title.contains("Solune") || title.contains("拾光") {
+                        let _ = window.set_title(title);
+                    } else {
+                        let _ = window.set_title(&format!("{title} · Solune 拾光"));
+                    }
+                })
+                .build()?;
 
             let local_base = window
                 .url()
@@ -366,6 +604,7 @@ fn main() {
             let state_for_close = app.state::<ShellState>().inner().clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::CloseRequested { api, .. } = event {
+                    persist_window_state(&window_to_hide, &state_for_close);
                     if tray_installed && !state_for_close.quitting.load(Ordering::SeqCst) {
                         api.prevent_close();
                         let _ = window_to_hide.hide();
@@ -541,5 +780,76 @@ mod tests {
         assert!(script.contains(RECONFIGURE_URL));
         assert!(script.contains("openSetup"));
         assert!(script.contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn window_geometry_round_trips_and_sanitizes_unsafe_values() {
+        let saved = WindowGeometry {
+            width: 1440.0,
+            height: 900.0,
+            maximized: true,
+        };
+        assert_eq!(WindowGeometry::parse(&saved.serialize()), Some(saved));
+        assert_eq!(WindowGeometry::parse("1440 900 true"), Some(saved));
+
+        let tiny = WindowGeometry::parse("320 200 0").expect("clamped geometry");
+        assert_eq!(tiny.width, MIN_WIDTH);
+        assert_eq!(tiny.height, MIN_HEIGHT);
+        assert!(!tiny.maximized);
+
+        let huge = WindowGeometry::parse("99999 99999 1").expect("clamped geometry");
+        assert_eq!(huge.width, MAX_WINDOW_DIMENSION);
+        assert_eq!(huge.height, MAX_WINDOW_DIMENSION);
+        assert!(huge.maximized);
+
+        let non_finite = WindowGeometry {
+            width: f64::NAN,
+            height: f64::INFINITY,
+            maximized: false,
+        }
+        .sanitized();
+        assert_eq!(non_finite.width, DEFAULT_WIDTH);
+        assert_eq!(non_finite.height, DEFAULT_HEIGHT);
+
+        assert_eq!(WindowGeometry::parse(""), None);
+        assert_eq!(WindowGeometry::parse("1280 820 maybe"), None);
+        assert_eq!(WindowGeometry::parse("1280 820 1 extra"), None);
+    }
+
+    #[test]
+    fn window_geometry_file_helpers_ignore_missing_or_bad_state() {
+        let dir = std::env::temp_dir().join(format!("solune-window-state-{}", std::process::id()));
+        let path = dir.join(WINDOW_STATE_FILE);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(load_window_geometry(&path), None);
+
+        let geometry = WindowGeometry {
+            width: 1600.0,
+            height: 1000.0,
+            maximized: true,
+        };
+        save_window_geometry(&path, geometry);
+        assert_eq!(load_window_geometry(&path), Some(geometry));
+
+        std::fs::write(&path, "broken state").expect("write broken state");
+        assert_eq!(load_window_geometry(&path), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zoom_steps_clamp_to_supported_range() {
+        assert!((next_zoom(1.0, ZOOM_STEP) - 1.1).abs() < f64::EPSILON);
+        assert!((next_zoom(1.0, -ZOOM_STEP) - 0.9).abs() < f64::EPSILON);
+        assert_eq!(next_zoom(MAX_ZOOM, ZOOM_STEP), MAX_ZOOM);
+        assert_eq!(next_zoom(MIN_ZOOM, -ZOOM_STEP), MIN_ZOOM);
+        assert!((next_zoom(1.04, 0.0) - 1.0).abs() < f64::EPSILON);
+        assert_eq!(next_zoom(f64::NAN, ZOOM_STEP), 1.1);
+    }
+
+    #[test]
+    fn download_fallback_directory_prefers_user_downloads() {
+        let dir = default_download_dir();
+        assert!(dir.is_absolute());
+        assert!(dir.ends_with("Downloads") || dir == std::env::temp_dir());
     }
 }

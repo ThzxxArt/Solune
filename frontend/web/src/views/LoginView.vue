@@ -260,7 +260,8 @@ async function submit() {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: clamp(20px, 4vw, 56px) 18px;
+  padding: max(clamp(20px, 4vw, 56px), env(safe-area-inset-top)) max(18px, env(safe-area-inset-right))
+    max(clamp(20px, 4vw, 56px), env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
   overflow: hidden;
 }
 .login__glow {

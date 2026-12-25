@@ -114,6 +114,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
+  delete (navigator as any).mediaSession
 })
 
 async function mountView(apiImpl = defaultApi(), opts: { loadedStore?: boolean; libs?: Library[] } = {}) {
@@ -744,5 +746,74 @@ describe('ShortsView', () => {
     expect(
       mockedApi.mock.calls.some(([p]) => p === '/playback/progress'),
     ).toBe(false)
+  })
+
+  it('publishes shorts metadata and media-session actions, then cleans up on unmount', async () => {
+    const handlers = new Map<string, (details?: any) => void>()
+    const session = {
+      metadata: null as any,
+      playbackState: 'none',
+      setPositionState: vi.fn(),
+      setActionHandler: vi.fn((action: string, handler: ((details?: any) => void) | null) => {
+        if (handler) handlers.set(action, handler)
+        else handlers.delete(action)
+      }),
+    }
+    class FakeMetadata {
+      title = ''
+      artist = ''
+      album = ''
+      artwork: any[] = []
+      constructor(init: any) {
+        Object.assign(this, init)
+      }
+    }
+    vi.stubGlobal('MediaMetadata', FakeMetadata)
+    Object.defineProperty(navigator, 'mediaSession', { configurable: true, value: session })
+
+    const { wrapper } = await mountView()
+    await flushPromises()
+    await flushPromises()
+    expect(session.metadata).toMatchObject({ title: '短视频一', artist: '作者A', album: '短视频' })
+    expect(handlers.has('play')).toBe(true)
+    expect(handlers.has('pause')).toBe(true)
+    expect(handlers.has('nexttrack')).toBe(true)
+    expect(handlers.has('previoustrack')).toBe(true)
+    expect(handlers.has('seekto')).toBe(true)
+    expect(handlers.has('seekbackward')).toBe(true)
+    expect(handlers.has('seekforward')).toBe(true)
+
+    const video = wrapper.find('video').element as HTMLVideoElement
+    const ctl = controlVideo(video)
+    ctl.setDuration(120)
+    ctl.setTime(30)
+    await wrapper.find('video').trigger('timeupdate')
+    expect(session.setPositionState).toHaveBeenCalledWith({ duration: 120, position: 30, playbackRate: 1 })
+
+    handlers.get('seekto')?.({ seekTime: 999 })
+    expect(video.currentTime).toBe(120)
+    handlers.get('seekbackward')?.({ seekOffset: 15 })
+    expect(video.currentTime).toBe(105)
+    handlers.get('seekforward')?.({})
+    expect(video.currentTime).toBe(115)
+
+    handlers.get('nexttrack')?.()
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('.shorts-title').text()).toBe('短视频二')
+    expect(session.metadata).toMatchObject({ title: '短视频二', album: '短视频' })
+    expect(session.metadata.artist).toBe('拾光')
+
+    handlers.get('play')?.()
+    expect(ctl.play).toHaveBeenCalled()
+    handlers.get('stop')?.()
+    expect(ctl.pause).toHaveBeenCalled()
+    expect(video.currentTime).toBe(0)
+
+    wrapper.unmount()
+    await flushPromises()
+    expect(session.metadata).toMatchObject({ title: '', artist: '', album: '' })
+    expect(session.playbackState).toBe('none')
+    expect(handlers.size).toBe(0)
   })
 })

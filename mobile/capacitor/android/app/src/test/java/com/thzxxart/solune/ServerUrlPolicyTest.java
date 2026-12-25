@@ -79,16 +79,25 @@ public class ServerUrlPolicyTest {
     @Test
     public void comparesConfiguredServerOriginIncludingPorts() {
         String active = "http://192.168.1.20:8000/solune";
-        assertTrue(ServerUrlPolicy.isConfiguredServerPage(active, "http://192.168.1.20:8000/"));
-        assertTrue(ServerUrlPolicy.isConfiguredServerPage(active, "http://192.168.1.20:8000/item/1?tab=info"));
-        assertFalse(ServerUrlPolicy.isConfiguredServerPage(active, "http://192.168.1.20:9000/"));
-        assertFalse(ServerUrlPolicy.isConfiguredServerPage(active, "https://192.168.1.20:8000/"));
-        assertFalse(ServerUrlPolicy.isConfiguredServerPage(active, "http://evil.example/"));
-        assertFalse(ServerUrlPolicy.isConfiguredServerPage(null, "http://192.168.1.20:8000/"));
+        assertTrue(ServerUrlPolicy.isConfiguredServerPage(active, "http://192.168.1.20:8000/solune"));
+        assertTrue(ServerUrlPolicy.isConfiguredServerPage(active, "http://192.168.1.20:8000/solune/"));
+        assertTrue(ServerUrlPolicy.isConfiguredServerPage(active, "http://192.168.1.20:8000/solune/item/1?tab=info"));
+        assertFalse(ServerUrlPolicy.isConfiguredServerPage(active, "http://192.168.1.20:8000/"));
+        assertFalse(ServerUrlPolicy.isConfiguredServerPage(active, "http://192.168.1.20:8000/other"));
+        assertFalse(ServerUrlPolicy.isConfiguredServerPage(active, "http://192.168.1.20:8000/soluneer"));
+        assertFalse(ServerUrlPolicy.isConfiguredServerPage(active, "http://192.168.1.20:9000/solune"));
+        assertFalse(ServerUrlPolicy.isConfiguredServerPage(active, "https://192.168.1.20:8000/solune"));
+        assertFalse(ServerUrlPolicy.isConfiguredServerPage(active, "http://evil.example/solune"));
+        assertFalse(ServerUrlPolicy.isConfiguredServerPage(null, "http://192.168.1.20:8000/solune"));
         assertFalse(ServerUrlPolicy.isConfiguredServerPage(active, null));
-        // Explicit default ports match omitted ones.
+        // Explicit default ports match omitted ones and root deployments accept every path.
         assertTrue(
             ServerUrlPolicy.isConfiguredServerPage("https://media.example.com", "https://media.example.com:443/x")
         );
+        assertTrue(
+            ServerUrlPolicy.isConfiguredServerPage("https://media.example.com/", "https://media.example.com/anything")
+        );
+        assertTrue(ServerUrlPolicy.pathWithinBasePath("/solune/", "/solune/settings"));
+        assertFalse(ServerUrlPolicy.pathWithinBasePath("/solune", "/"));
     }
 }

@@ -36,7 +36,7 @@ function resolveAdminPath(value: string | undefined, basePath: string): string {
 export const ADMIN_PATH = resolveAdminPath(runtimeConfig().adminPath, BASE_PATH)
 
 /** Injected server version; kept as a fallback for isolated frontend builds/tests. */
-export const APP_VERSION = String(runtimeConfig().version || '0.1.11')
+export const APP_VERSION = String(runtimeConfig().version || '0.1.12')
 
 export function withBase(path: string): string {
   if (!path) return path

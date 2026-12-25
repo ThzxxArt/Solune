@@ -59,6 +59,11 @@ test.describe('子路径部署（SOLUNE_BASE_PATH=/solune）', () => {
     expect(webHtml).toContain('<base href="/solune/" />')
     expect(webHtml).toContain('"basePath": "/solune"')
     expect(webHtml).toContain('"adminPath": "/solune/admin/"')
+    // PWA links must stay relative to the injected base so sub-path deployments never hit the root.
+    expect(webHtml).toContain('href="./manifest.webmanifest"')
+    expect(webHtml).toContain('href="./branding/favicon.svg"')
+    expect(webHtml).toContain('href="./branding/icon-192.png"')
+    expect(webHtml).not.toContain('href="/manifest.webmanifest"')
     const adminHtml = await (await request.get('/solune/admin/')).text()
     expect(adminHtml).toContain('<base href="/solune/admin/" />')
     expect(adminHtml).toContain('"basePath": "/solune"')

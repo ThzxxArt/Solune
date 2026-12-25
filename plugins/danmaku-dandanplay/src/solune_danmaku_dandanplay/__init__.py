@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.11 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.12 (https://github.com/ThzxxArt/Solune)"
 _API_BASE = "/api/v2"
 
 

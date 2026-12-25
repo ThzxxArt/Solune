@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/verify_release.py
-    python3 scripts/verify_release.py --version 0.1.11
-    python3 scripts/verify_release.py --tag v0.1.11
+    python3 scripts/verify_release.py --version 0.1.12
+    python3 scripts/verify_release.py --tag v0.1.12
     python3 scripts/verify_release.py --print-version
 """
 
@@ -201,6 +201,77 @@ def _auxiliary_release_errors(repo: Path, version: str) -> list[str]:
                 errors.append(
                     f"uv.lock workspace member {member}: expected {version}, found {versions.get(str(member))}"
                 )
+    errors.extend(_native_client_errors(repo))
+    return errors
+
+
+def _native_client_errors(repo: Path) -> list[str]:
+    """Guard desktop/mobile shell packaging and security invariants that regress silently."""
+
+    errors: list[str] = []
+    index_html = repo / "frontend" / "web" / "index.html"
+    if not index_html.is_file():
+        errors.append("frontend/web/index.html is missing")
+    else:
+        text = index_html.read_text(encoding="utf-8")
+        for expected in (
+            'href="%BASE_URL%manifest.webmanifest"',
+            'href="%BASE_URL%branding/favicon.svg"',
+            'href="%BASE_URL%branding/icon-192.png"',
+        ):
+            if expected not in text:
+                errors.append(f"frontend/web/index.html must reference assets via BASE_URL ({expected})")
+
+    capability = repo / "desktop" / "tauri" / "src-tauri" / "capabilities" / "default.json"
+    if not capability.is_file():
+        errors.append("desktop Tauri default capability is missing")
+    else:
+        try:
+            data = _read_json(capability)
+            permissions = data.get("permissions")
+            if permissions != ["core:default"]:
+                errors.append(
+                    f"desktop Tauri capability permissions: expected ['core:default'], found {permissions}"
+                )
+            if data.get("remote"):
+                errors.append("desktop Tauri capability must not grant IPC access to remote origins")
+        except ValueError as error:
+            errors.append(f"desktop Tauri capability is invalid JSON: {error}")
+
+    tauri_conf = repo / "desktop" / "tauri" / "src-tauri" / "tauri.conf.json"
+    if not tauri_conf.is_file():
+        errors.append("desktop/tauri/src-tauri/tauri.conf.json is missing")
+    else:
+        try:
+            data = _read_json(tauri_conf)
+            csp = str((data.get("app") or {}).get("security", {}).get("csp") or "")
+            if "script-src 'self'" not in csp or "default-src 'self'" not in csp:
+                errors.append("desktop Tauri CSP must keep default-src and script-src restricted to 'self'")
+        except ValueError as error:
+            errors.append(f"desktop/tauri/src-tauri/tauri.conf.json is invalid JSON: {error}")
+
+    plist = repo / "mobile" / "capacitor" / "ios" / "App" / "App" / "Info.plist"
+    if not plist.is_file():
+        errors.append("iOS Info.plist is missing")
+    else:
+        text = plist.read_text(encoding="utf-8")
+        if "<key>UIBackgroundModes</key>" not in text or "<string>audio</string>" not in text:
+            errors.append("iOS Info.plist must keep the background audio declaration")
+        if "<key>ITSAppUsesNonExemptEncryption</key>" not in text:
+            errors.append("iOS Info.plist must declare ITSAppUsesNonExemptEncryption")
+
+    manifest = repo / "frontend" / "web" / "public" / "manifest.webmanifest"
+    if not manifest.is_file():
+        errors.append("frontend/web/public/manifest.webmanifest is missing")
+    else:
+        try:
+            data = _read_json(manifest)
+            if data.get("display") != "standalone":
+                errors.append("web manifest display must stay standalone")
+            if not data.get("icons"):
+                errors.append("web manifest icons must not be empty")
+        except ValueError as error:
+            errors.append(f"web manifest is invalid JSON: {error}")
     return errors
 
 

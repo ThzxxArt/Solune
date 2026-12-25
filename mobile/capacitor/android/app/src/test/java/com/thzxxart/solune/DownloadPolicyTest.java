@@ -30,4 +30,16 @@ public class DownloadPolicyTest {
         assertFalse(DownloadPolicy.isValidSaveSize(0));
         assertFalse(DownloadPolicy.isValidSaveSize(DownloadPolicy.MAX_FILE_BYTES + 1));
     }
+
+    @Test
+    public void sanitizesMimeTypesForDocumentPicker() {
+        assertEquals("application/json", DownloadPolicy.sanitizeMimeType(" Application/JSON "));
+        assertEquals("image/jpeg", DownloadPolicy.sanitizeMimeType("image/jpeg"));
+        assertEquals("application/octet-stream", DownloadPolicy.sanitizeMimeType(null));
+        assertEquals("application/octet-stream", DownloadPolicy.sanitizeMimeType(""));
+        assertEquals("application/octet-stream", DownloadPolicy.sanitizeMimeType("text/html; charset=utf-8"));
+        assertEquals("application/octet-stream", DownloadPolicy.sanitizeMimeType("text/html\r\nX-Evil: 1"));
+        assertEquals("application/octet-stream", DownloadPolicy.sanitizeMimeType("no-slash"));
+        assertEquals("application/octet-stream", DownloadPolicy.sanitizeMimeType("a".repeat(140) + "/b"));
+    }
 }

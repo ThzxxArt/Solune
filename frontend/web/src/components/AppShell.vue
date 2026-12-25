@@ -245,7 +245,8 @@ async function logout() {
   display: flex;
   flex-direction: column;
   width: var(--sol-sidebar-w);
-  padding: 22px 14px 16px;
+  padding: calc(22px + env(safe-area-inset-top)) 14px calc(16px + env(safe-area-inset-bottom))
+    max(14px, env(safe-area-inset-left));
   background: linear-gradient(180deg, rgba(14, 17, 32, 0.94), rgba(8, 10, 19, 0.92));
   border-right: 1px solid var(--sol-border);
   backdrop-filter: blur(24px);
@@ -450,6 +451,7 @@ async function logout() {
   position: sticky;
   top: 0;
   z-index: 40;
+  padding-top: env(safe-area-inset-top);
   background: linear-gradient(180deg, rgba(7, 8, 16, 0.92) 0%, rgba(7, 8, 16, 0.62) 68%, rgba(7, 8, 16, 0) 100%);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);

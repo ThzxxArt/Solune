@@ -1160,6 +1160,28 @@ describe('DetailView', () => {
     }
   })
 
+  it('reports cancelled native poster saves without treating them as failures', async () => {
+    const originalFetch = globalThis.fetch
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      blob: () => Promise.resolve(new Blob(['poster-bytes'], { type: 'image/jpeg' })),
+    })
+    globalThis.fetch = fetchMock as any
+    mockedSaveBlob.mockReset().mockResolvedValue('cancelled')
+    try {
+      const { wrapper } = await mountDetail(movieApi(), '/item/it1')
+      await wrapper.find('[aria-label="分享海报"]').trigger('click')
+      const ui = useUiStore(pinia)
+      const toastSpy = vi.spyOn(ui, 'toast')
+      await wrapper.find('.poster-actions a').trigger('click')
+      await flushPromises()
+      expect(mockedSaveBlob).toHaveBeenCalledTimes(1)
+      expect(toastSpy).toHaveBeenCalledWith('已取消保存', 'info', 1800)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
   it('ignores stale subscription lookups after navigating to another series', async () => {
     let resolveFirst!: (v: any) => void
     const seriesKind = makeKind({

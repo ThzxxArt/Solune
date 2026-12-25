@@ -21,7 +21,7 @@ from solune_plugin_sdk.metadata import (
 )
 from solune_plugin_sdk.storage import FoundFile, RemoteCacheBackend, RemoteFile
 
-__version__ = "0.1.11"
+__version__ = "0.1.12"
 API_VERSION = "1.0"
 
 ENTRYPOINT_GROUP = "solune.plugins"

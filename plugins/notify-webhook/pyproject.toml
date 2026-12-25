@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-notify-webhook"
-version = "0.1.11"
+version = "0.1.12"
 description = "Webhook notification channel for Solune (item.imported, library.scanned, item.metadata.updated)"
 requires-python = ">=3.13"
 license = "MIT"

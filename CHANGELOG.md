@@ -2,6 +2,27 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.12] - 2026-12-25
+
+桌面与移动客户端体验优化及缺陷修复版本：聚焦 Tauri 桌面壳下载/窗口状态/缩放全屏、Capacitor 移动壳文件保存与桥接安全边界、原生设置页地址校验与离线提示、PWA 子路径资源与更新提醒、短视频媒体会话与移动端安全区；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **Tauri 桌面壳**：注册 `on_download` 下载处理器，修复无下载委托时 macOS / Linux WebView 中「下载海报 / 导出片单」无法可靠落盘的问题，并为缺失或非绝对目标路径回退到系统下载目录与创建父目录；新增窗口尺寸 / 最大化状态持久化（`window-state.txt`，写入非法或非有限值时安全限制到最小/最大边界）并在关闭隐藏到托盘与退出时保存；应用菜单新增「切换全屏」（F11 / macOS `Ctrl+Cmd+F`）、放大 / 缩小 / 重置缩放（`Cmd/Ctrl+=` / `-` / `0`）并同步 WebView 缩放级别；Rust 单测增至 11 项。
+- **Android 移动壳**：文件保存改用 `ACTION_CREATE_DOCUMENT` + `StartActivityForResult` 并透传校验后的 MIME 类型（`DownloadPolicy.sanitizeMimeType`），数据先暂存到缓存文件，配置变更 / Activity 重建后仍可完成保存；增加 `AtomicBoolean saveBusy` 单次保存锁，并发或非法请求返回 `false` 让 Web 端回退；`openExternal` / `saveFile` 在桥线程同步校验当前页面是否位于已配置服务器或本地壳，并拒绝越界路径；`ServerUrlPolicy.isConfiguredServerPage` 收紧为同时校验 origin 与子路径（`/solune` 不再信任 `/` 或 `/other`）；JVM 单测增至 11 项。
+- **iOS 与原生壳设置页**：`SoluneFilePlugin` 的 `{saved:false}` 取消结果在 `saveBlob` 中识别为 `cancelled`，海报下载与片单导出显示「已取消保存」而不再误报成功或重复触发下载；`openServerSettings` 仅信任 `capacitor://` 本地壳地址，避免异常桥接把设置页导航到远程服务器；共用 `native/shell` 拒绝含空格、查询参数（`?`）或片段（`#`）的服务器地址，与 Android/iOS 策略保持一致；设备离线时 `/healthz` 探测返回明确的离线提示。
+- **PWA 子路径与更新提示**：用户侧 `index.html` 的 favicon、Apple Touch Icon 与 manifest 改用 `%BASE_URL%` 相对注入，修复 `SOLUNE_BASE_PATH` 子路径部署时这些资源请求落到站点根路径 404 的问题；新增 `lib/pwa.ts` 监听 Service Worker `updatefound` / `statechange`，已受控页面发现新版本安装完成后弹出「发现新版本，刷新页面即可更新」提示，并在卸载时清理监听。
+- **移动端 Web 体验**：短视频接入 Media Session（标题 / 作者 / 封面元数据、播放状态与进度、播放 / 暂停 / 停止 / 上一首 / 下一首 / 跳转 / 快进快退动作），切条与卸载时释放处理器并清除元数据；短视频舞台启用 `touch-action: none` 避免触摸滑动触发页面手势；App 侧边栏 / 顶栏、登录页与短视频页补齐顶部 / 底部安全区（刘海、状态栏、Home Indicator）并调整移动端短视频高度计算；图片灯箱关闭时恢复原有 `body` 溢出状态。
+- **客户端信息与下载安全**：用户侧 `native.ts` 新增 `nativeClientVersion` / `isStandaloneDisplay` / `nativeClientInfo`，设置页原生客户端卡片展示运行平台、客户端版本与连接地址（Android / iOS / 桌面 / 网页 PWA）；下载文件名清洗补充 Windows 保留设备名（`CON` / `PRN` / `AUX` / `NUL` / `COM1-9` / `LPT1-9`）前缀保护。
+- **发布校验与测试**：`verify_release.py` 新增原生客户端检查（`%BASE_URL%` PWA 资源引用、Tauri 默认 capability 仅 `core:default` 且不向远程 origin 授权、CSP 限制、iOS 后台音频 / 加密合规声明、Web manifest 有效性，不改变 73 个版本标记计数）；新增 `backend/tests/test_v0112_client_improvements.py` 与前端 `pwa` / 原生桥 / 设置页 / 短视频 / 保存取消回归用例，并更新原生壳 E2E 覆盖查询串拒绝与离线探测。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、品牌 Logo 版本徽章与锁文件（`uv.lock` 24 个 workspace 成员、`Cargo.lock` 的 `solune-desktop`、三个 `package-lock.json`）统一更新为 `0.1.12`；Android `versionCode 13` / `versionName 0.1.12`，iOS `CURRENT_PROJECT_VERSION 13` / `MARKETING_VERSION 0.1.12`；`verify_release.py` 继续以 73 个版本标记计数并加强原生客户端校验。
+- **测试**：后端新增 `backend/tests/test_v0112_client_improvements.py` 7 项回归测试；前端 Vitest、Playwright E2E / 视觉基线、真实服务器系统测试、单包 `solune` 分发与发布验收记录见 `docs/测试报告.md`。
+
+[0.1.12]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.12
+
 ## [0.1.11] - 2026-12-25
 
 管理侧与用户侧体验优化及缺陷修复版本：聚焦管理后台输入/会话/并发可靠性、用户侧登录自助注册与播放器/弹幕/一起看状态机、媒体缓存与内置插件容错，以及发布校验补强；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
