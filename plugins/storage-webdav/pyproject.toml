@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-storage-webdav"
-version = "0.1.9"
+version = "0.1.10"
 description = "WebDAV remote storage backend for Solune"
 requires-python = ">=3.13"
 license = "MIT"

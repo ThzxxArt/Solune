@@ -56,23 +56,28 @@ _CREW_ROLES = {
 }
 
 
-def _year_of(date_text: str | None) -> int | None:
-    if date_text and len(date_text) >= 4 and date_text[:4].isdigit():
-        return int(date_text[:4])
+def _year_of(date_text: Any) -> int | None:
+    text = str(date_text or "").strip()
+    if len(text) >= 4 and text[:4].isdigit():
+        year = int(text[:4])
+        return year if 1800 <= year <= 2200 else None
     return None
 
 
 def _to_int(value: Any) -> int | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
     try:
-        return int(value) if value not in (None, "") else None
-    except (TypeError, ValueError):
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def map_age_rating(data: dict[str, Any]) -> int | None:
     """Map TMDB content ratings to a Chinese-style age hint (0/6/12/16/18)."""
 
-    results = (data.get("content_ratings") or {}).get("results") or []
+    content = data.get("content_ratings")
+    results = content.get("results") if isinstance(content, dict) else None
     if not isinstance(results, list):
         return None
     ordered = sorted(
@@ -221,10 +226,12 @@ class TmdbProvider:
         for result in results[:8]:
             if not isinstance(result, dict) or not result.get("id"):
                 continue
-            date = result.get("release_date") or result.get("first_air_date") or ""
+            date = str(result.get("release_date") or result.get("first_air_date") or "")
             try:
                 popularity = float(result.get("popularity") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
+                popularity = 0.0
+            if not math.isfinite(popularity):
                 popularity = 0.0
             candidates.append(
                 MetadataCandidate(
@@ -263,10 +270,12 @@ class TmdbProvider:
 
         title = data.get("title") or data.get("name") or candidate.title
         original = data.get("original_title") or data.get("original_name")
-        date = data.get("release_date") or data.get("first_air_date") or ""
-        genres = [g.get("name") for g in (data.get("genres") or []) if g.get("name")]
+        date = str(data.get("release_date") or data.get("first_air_date") or "")
+        genres = [str(g["name"]) for g in (data.get("genres") or []) if isinstance(g, dict) and g.get("name")]
         countries: list[str] = []
         for country in data.get("production_countries") or []:
+            if not isinstance(country, dict):
+                continue
             name = country.get("name") or country.get("iso_3166_1")
             if name:
                 countries.append(str(name))
@@ -274,26 +283,30 @@ class TmdbProvider:
             countries = [str(code) for code in (data.get("origin_country") or []) if code]
 
         cast: list[dict[str, str]] = []
-        credits = data.get("credits") or {}
-        for member in (credits.get("cast") or [])[:20]:
-            if not member.get("name"):
+        credits = data.get("credits") if isinstance(data.get("credits"), dict) else {}
+        raw_cast = credits.get("cast")
+        for member in (raw_cast if isinstance(raw_cast, list) else [])[:20]:
+            if not isinstance(member, dict) or not member.get("name"):
                 continue
             entry = {
-                "name": str(member["name"]),
+                "name": str(member["name"])[:128],
                 "role": "actor",
-                "character": str(member.get("character") or ""),
+                "character": str(member.get("character") or "")[:255],
             }
             avatar = self._image(member.get("profile_path"), "w185")
             if avatar:
                 entry["avatar"] = avatar
             cast.append(entry)
-        for member in credits.get("crew") or []:
+        raw_crew = credits.get("crew")
+        for member in raw_crew if isinstance(raw_crew, list) else []:
+            if not isinstance(member, dict):
+                continue
             role = _CREW_ROLES.get(str(member.get("job") or ""))
             if not role or not member.get("name"):
                 continue
-            if any(c["name"] == member["name"] and c["role"] == role for c in cast):
+            if any(c["name"] == str(member["name"])[:128] and c["role"] == role for c in cast):
                 continue
-            entry = {"name": str(member["name"]), "role": role, "character": ""}
+            entry = {"name": str(member["name"])[:128], "role": role, "character": ""}
             avatar = self._image(member.get("profile_path"), "w185")
             if avatar:
                 entry["avatar"] = avatar
@@ -309,7 +322,7 @@ class TmdbProvider:
                 if not isinstance(season, dict):
                     continue
                 season_number = season.get("season_number")
-                if season_number is None:
+                if season_number is None or isinstance(season_number, bool):
                     continue
                 try:
                     number = int(season_number)
@@ -342,11 +355,12 @@ class TmdbProvider:
                 )
                 if not isinstance(season_data, dict):
                     continue
-                for episode in season_data.get("episodes") or []:
+                raw_episodes = season_data.get("episodes")
+                for episode in raw_episodes if isinstance(raw_episodes, list) else []:
                     if not isinstance(episode, dict):
                         continue
                     episode_number = episode.get("episode_number")
-                    if episode_number is None:
+                    if episode_number is None or isinstance(episode_number, bool):
                         continue
                     try:
                         episode_num = int(episode_number)
@@ -363,18 +377,17 @@ class TmdbProvider:
                         )
                     )
 
+        raw_external = data.get("external_ids") if isinstance(data.get("external_ids"), dict) else {}
         external_ids = {
-            key: str(value)
-            for key, value in (data.get("external_ids") or {}).items()
-            if value and key in {"imdb_id", "tvdb_id"}
+            key: str(value) for key, value in raw_external.items() if value and key in {"imdb_id", "tvdb_id"}
         }
         ratings: dict[str, float] = {}
         try:
             vote = float(data.get("vote_average") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             vote = 0.0
-        if vote:
-            ratings["tmdb"] = round(vote, 1)
+        if math.isfinite(vote) and vote > 0:
+            ratings["tmdb"] = round(min(10.0, vote), 1)
         runtime: int | None = None
         if media == "movie":
             runtime = _to_int(data.get("runtime"))
@@ -382,8 +395,9 @@ class TmdbProvider:
             run_times = data.get("episode_run_time") or []
             runtime = _to_int(run_times[0]) if isinstance(run_times, list) and run_times else None
 
-        images = data.get("images") or {}
-        logo_url = self._pick_logo(images.get("logos") or []) if isinstance(images, dict) else None
+        images = data.get("images") if isinstance(data.get("images"), dict) else {}
+        logos = images.get("logos") if isinstance(images.get("logos"), list) else []
+        logo_url = self._pick_logo(logos)
 
         extra: dict[str, Any] = {}
         if external_ids:
@@ -395,21 +409,31 @@ class TmdbProvider:
             extra["homepage"] = str(data["homepage"])
         if data.get("status"):
             extra["status"] = str(data["status"])
-        networks = [str(n.get("name")) for n in (data.get("networks") or []) if n.get("name")]
+        networks = [
+            str(n["name"]) for n in (data.get("networks") or []) if isinstance(n, dict) and n.get("name")
+        ]
         if networks:
             extra["networks"] = networks
-        companies = [str(c.get("name")) for c in (data.get("production_companies") or []) if c.get("name")]
+        companies = [
+            str(c["name"])
+            for c in (data.get("production_companies") or [])
+            if isinstance(c, dict) and c.get("name")
+        ]
         if companies:
             extra["productionCompanies"] = companies
         languages = [
             str(lang.get("english_name") or lang.get("name"))
             for lang in (data.get("spoken_languages") or [])
-            if lang.get("english_name") or lang.get("name")
+            if isinstance(lang, dict) and (lang.get("english_name") or lang.get("name"))
         ]
         if languages:
             extra["languages"] = languages
+        keyword_block = data.get("keywords") if isinstance(data.get("keywords"), dict) else {}
+        raw_keywords = keyword_block.get("keywords")
         keywords = [
-            str(k.get("name")) for k in ((data.get("keywords") or {}).get("keywords") or []) if k.get("name")
+            str(k["name"])
+            for k in (raw_keywords if isinstance(raw_keywords, list) else [])
+            if isinstance(k, dict) and k.get("name")
         ]
         if keywords:
             extra["keywords"] = keywords

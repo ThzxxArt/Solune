@@ -68,7 +68,9 @@ def parse_subject_html(html: str) -> dict[str, Any]:
         data["title"] = _clean_text(match.group(1))
     match = _YEAR_RE.search(html)
     if match:
-        data["year"] = int(match.group(1))
+        parsed_year = int(match.group(1))
+        if 1800 <= parsed_year <= 2200:
+            data["year"] = parsed_year
     match = _RATING_RE.search(html)
     if match:
         try:
@@ -109,7 +111,9 @@ def parse_subject_html(html: str) -> dict[str, Any]:
             data["aliases"] = list(dict.fromkeys(aliases))[:6]
     match = _POSTER_RE.search(html) or _POSTER_RE_ALT.search(html)
     if match:
-        poster = html_lib.unescape(match.group(1) or match.group(2) or "")
+        poster = html_lib.unescape(match.group(1) or match.group(2) or "").strip()
+        if poster.startswith("//"):
+            poster = "https:" + poster
         poster = poster.replace("/s_ratio_poster/", "/l_ratio_poster/").replace("/s_ratio/", "/l_ratio/")
         data["poster"] = poster
     directors = [_clean_text(d) for d in _DIRECTOR_RE.findall(html) if _clean_text(d)]
@@ -199,13 +203,19 @@ class DoubanProvider:
             if allowed_types and subject_type and subject_type not in allowed_types:
                 continue
             year_text = str(item.get("year") or "")
+            try:
+                year: int | None = int(year_text) if year_text.isdigit() else None
+            except (TypeError, ValueError, OverflowError):
+                year = None
+            if year is not None and not 1800 <= year <= 2200:
+                year = None
             candidates.append(
                 MetadataCandidate(
                     provider="douban",
                     external_id=subject_id,
                     title=str(item.get("title") or ""),
                     original_title=(item.get("sub_title") or None),
-                    year=int(year_text) if year_text.isdigit() else None,
+                    year=year,
                     poster_url=item.get("img"),
                     score=0.5,
                     payload={

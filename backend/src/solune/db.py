@@ -79,16 +79,21 @@ async def upsert_row(
     """Insert or update a row atomically on SQLite and PostgreSQL.
 
     Concurrent cache writers (plugin KV caches, metadata caches) race when they use a
-    SELECT-then-INSERT pattern; a single dialect-native ``ON CONFLICT DO UPDATE`` statement
-    avoids integrity errors and lost updates on both supported databases.
+    SELECT-then-INSERT pattern; a single dialect-native ``ON CONFLICT`` statement
+    avoids integrity errors and lost updates on both supported databases. Passing an
+    empty ``update_columns`` uses ``DO NOTHING`` for idempotent inserts (favorites,
+    subscriptions).
     """
 
     bind = session.get_bind()
     dialect = str(getattr(getattr(bind, "dialect", None), "name", "sqlite") or "sqlite").lower()
     insert_fn = postgresql_insert if dialect in {"postgres", "postgresql"} else sqlite_insert
     statement = insert_fn(model).values(**values)
-    statement = statement.on_conflict_do_update(
-        index_elements=index_elements,
-        set_={column: getattr(statement.excluded, column) for column in update_columns},
-    )
+    if not update_columns:
+        statement = statement.on_conflict_do_nothing(index_elements=index_elements)
+    else:
+        statement = statement.on_conflict_do_update(
+            index_elements=index_elements,
+            set_={column: getattr(statement.excluded, column) for column in update_columns},
+        )
     await session.execute(statement)

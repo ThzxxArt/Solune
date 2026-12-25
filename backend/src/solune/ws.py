@@ -28,6 +28,7 @@ FORWARD_EVENTS = {
 
 class WsHub:
     ADMIN_EVENTS = {"job.updated"}
+    MAX_TICKETS = 1024
 
     def __init__(self) -> None:
         self._connections: set[WebSocket] = set()
@@ -44,6 +45,8 @@ class WsHub:
 
     def issue_ticket(self, user_id: str, *, is_admin: bool = False) -> str:
         self._purge()
+        while len(self._tickets) >= self.MAX_TICKETS:
+            self._tickets.pop(next(iter(self._tickets)))
         ticket = secrets.token_urlsafe(24)
         self._tickets[ticket] = (user_id, bool(is_admin), time.monotonic() + 60.0)
         return ticket
@@ -71,6 +74,22 @@ class WsHub:
             self._owners[ws] = user_id
             if is_admin:
                 self._admins.add(ws)
+
+    async def disconnect_user(self, user_id: str) -> int:
+        """Close all live sockets and pending tickets for a user (disable / role change)."""
+
+        target = str(user_id)
+        sockets = [ws for ws in list(self._connections) if self._owners.get(ws) == target]
+        for ws in sockets:
+            self._connections.discard(ws)
+            self._owners.pop(ws, None)
+            self._admins.discard(ws)
+        for ticket in [key for key, value in self._tickets.items() if value[0] == target]:
+            self._tickets.pop(ticket, None)
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(ws.close(code=4401), timeout=1.0)
+        return len(sockets)
 
     def disconnect(self, ws: WebSocket) -> None:
         self._connections.discard(ws)

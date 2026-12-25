@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import json
 import math
+import re
 import struct
 from dataclasses import dataclass, field
 from statistics import median
@@ -51,6 +52,7 @@ _CHAPTER_KEYWORDS = {
         "intro",
         "opening",
         "op",
+        "ncop",
         "片头",
         "片头曲",
         "开场",
@@ -62,6 +64,7 @@ _CHAPTER_KEYWORDS = {
         "ending",
         "end",
         "ed",
+        "nced",
         "credits",
         "片尾",
         "片尾曲",
@@ -114,6 +117,10 @@ def classify_chapter_title(title: str) -> str | None:
     low = (title or "").strip().lower()
     if not low:
         return None
+    if re.match(r"^(?:op|ncop)\s*\d+$", low):
+        return "intro"
+    if re.match(r"^(?:ed|nced)\s*\d+$", low):
+        return "outro"
     for kind, keywords in _CHAPTER_KEYWORDS.items():
         for keyword in keywords:
             if keyword in {"op", "ed", "end"}:
@@ -403,7 +410,8 @@ async def _run_quiet(args: list[str], timeout: float = 30.0) -> tuple[int, bytes
     except TimeoutError:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        await proc.wait()
+        with contextlib.suppress(Exception):
+            await proc.wait()
         return 124, b""
     except BaseException:
         with contextlib.suppress(ProcessLookupError):
@@ -580,13 +588,15 @@ class IntroDetectionService:
             if frames:
                 intro_frames.append(frames)
                 intro_durations.append(duration_ms)
-            outro_start = max(0.0, duration_ms / 1000 - window) if duration_ms > 0 else 0.0
-            tail = await extract_frames(
-                self.ctx.settings.ffmpeg,
-                str(path),
-                start_seconds=outro_start,
-                duration_seconds=window,
-            )
+            tail: list[list[float] | None] = []
+            if duration_ms > 0:
+                outro_start = max(0.0, duration_ms / 1000 - window)
+                tail = await extract_frames(
+                    self.ctx.settings.ffmpeg,
+                    str(path),
+                    start_seconds=outro_start,
+                    duration_seconds=window,
+                )
             if tail:
                 outro_frames.append(tail)
                 outro_durations.append(duration_ms)

@@ -23,7 +23,7 @@ import httpx
 from solune_plugin_sdk import Plugin, PluginContext
 from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
 
-USER_AGENT = "Solune/0.1.9"
+USER_AGENT = "Solune/0.1.10"
 
 
 def _timeout_seconds(config: dict[str, Any]) -> float:
@@ -244,9 +244,11 @@ class AliyunAdapter(CloudAdapter):
             batch = [item for item in batch if isinstance(item, dict)] if isinstance(batch, list) else []
             items.extend(batch)
             marker = str(data.get("next_marker") or "")
-            if not marker or not batch or marker in seen_markers:
+            if not marker or not batch:
                 completed = True
                 break
+            if marker in seen_markers:
+                raise RuntimeError("阿里云盘分页游标重复，已中止遍历以免误标缺失")
             seen_markers.add(marker)
         if not completed:
             raise RuntimeError("阿里云盘目录分页超过 50 页上限，已中止遍历以免误标缺失")
@@ -445,9 +447,13 @@ class Cloud115Adapter(CloudAdapter):
                     continue
                 rel = f"{prefix}/{name}" if prefix else name
                 if self._is_folder(item):
-                    stack.append((str(item.get("cid") or item.get("fid")), rel))
+                    folder_id = str(item.get("cid") or item.get("fid") or "")
+                    if folder_id:
+                        stack.append((folder_id, rel))
                     continue
                 pick = str(item.get("pick_code") or item.get("pickcode") or item.get("fid") or "")
+                if not pick:
+                    continue
                 out.append(
                     RemoteFile(
                         rel_path=rel,
@@ -601,12 +607,17 @@ class QuarkAdapter(CloudAdapter):
                     continue
                 rel = f"{prefix}/{name}" if prefix else name
                 if self._is_folder(item):
-                    stack.append((str(item.get("fid")), rel))
+                    folder_id = str(item.get("fid") or "")
+                    if folder_id:
+                        stack.append((folder_id, rel))
+                    continue
+                file_id = str(item.get("fid") or "")
+                if not file_id:
                     continue
                 out.append(
                     RemoteFile(
                         rel_path=rel,
-                        remote_id=str(item.get("fid")),
+                        remote_id=file_id,
                         size=int(item.get("size") or 0),
                         mtime=_parse_time(item.get("updated_at") or item.get("last_update_at")),
                     )

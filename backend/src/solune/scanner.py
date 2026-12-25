@@ -64,7 +64,9 @@ def subtitle_matches_stem(stem: str, sibling_stem: str) -> bool:
     ``Show.S01E02.1080p.mkv`` + ``Show.S01E02.zh-Hans.srt`` layouts.
     """
 
-    if sibling_stem == stem or sibling_stem.startswith(stem + "."):
+    stem_cmp = stem.casefold()
+    sibling_cmp = sibling_stem.casefold()
+    if sibling_cmp == stem_cmp or sibling_cmp.startswith(stem_cmp + "."):
         return True
     marker = re.search(r"(?i)s(\d{1,2})e(\d{1,3})", stem)
     if marker is None:
@@ -345,10 +347,11 @@ class Scanner:
                 )
 
         async with self.ctx.sessionmaker() as session:
+            await self._sync_container_counts(session, library_id, spec)
             lib = await session.get(Library, library_id)
             if lib is not None:
                 lib.updated_at = utcnow()
-                await session.commit()
+            await session.commit()
 
         for top_id in top_targets:
             self.ctx.events.publish("item.imported", {"itemId": top_id, "libraryId": library_id})
@@ -807,15 +810,21 @@ class Scanner:
             .scalars()
             .all()
         )
-        # Keep distinct remakes with the same title separate when both years are known.
+        # Prefer an exact year remake match before falling back to an unrated entry;
+        # a folder without a year should never shadow an explicit remake year.
         series = next(
             (
                 candidate
                 for candidate in candidates
-                if series_year is None or candidate.year is None or candidate.year == series_year
+                if series_year is not None and candidate.year == series_year
             ),
             None,
         )
+        if series is None:
+            series = next(
+                (candidate for candidate in candidates if series_year is None or candidate.year is None),
+                None,
+            )
         new_top = False
         if series is None:
             series = MediaItem(
@@ -933,6 +942,49 @@ class Scanner:
             await self.ctx.search.index_item(session, episode)
         return series, new_top, episode
 
+    async def _sync_container_counts(self, session: AsyncSession, library_id: str, spec: KindSpec) -> None:
+        """Keep album/photo-album child counts in camelCase ``extra`` in sync with DB rows."""
+
+        if spec.structure == "album":
+            child_kind, key, legacy_key = track_kind(spec.kind), "trackCount", "track_count"
+        elif spec.structure == "photo_album":
+            child_kind, key, legacy_key = image_kind(spec.kind), "photoCount", "photo_count"
+        else:
+            return
+        rows = (
+            await session.execute(
+                select(MediaItem.parent_id, func.count(MediaItem.id))
+                .where(
+                    MediaItem.library_id == library_id,
+                    MediaItem.kind == child_kind,
+                    MediaItem.deleted_at.is_(None),
+                    MediaItem.parent_id.is_not(None),
+                )
+                .group_by(MediaItem.parent_id)
+            )
+        ).all()
+        counts = {str(parent_id): int(count) for parent_id, count in rows if parent_id}
+        parents = (
+            (
+                await session.execute(
+                    select(MediaItem).where(
+                        MediaItem.library_id == library_id,
+                        MediaItem.kind == spec.kind,
+                        MediaItem.deleted_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for parent in parents:
+            extra = dict(parent.extra or {})
+            count = counts.get(parent.id, 0)
+            if extra.get(key) != count or legacy_key in extra:
+                extra[key] = count
+                extra.pop(legacy_key, None)
+                parent.extra = extra
+
     async def _resolve_album(
         self,
         session: AsyncSession,
@@ -945,10 +997,18 @@ class Scanner:
     ) -> tuple[MediaItem, bool, MediaItem]:
         media_dirs = [part for part in dir_parts if not _DISC_DIR_RE.match(part)]
         folder_album = media_dirs[-1] if media_dirs else ""
-        folder_artist = media_dirs[-2] if len(media_dirs) >= 2 else "未知艺术家"
+        folder_artist = media_dirs[-2] if len(media_dirs) >= 2 else ""
         album_title = str(tags.get("album") or folder_album or "未知专辑")
-        track_artist = str(tags.get("artist") or folder_artist)
-        artist = str(tags.get("album_artist") or track_artist)
+        track_artist = str(tags.get("artist") or folder_artist or "未知艺术家")
+        album_artist_tag = str(tags.get("album_artist") or "").strip()
+        # An explicit album-artist tag wins; otherwise a two-level Artist/Album folder keeps
+        # compilation tracks (different per-track artists) in one album.
+        if album_artist_tag:
+            artist = album_artist_tag
+        elif len(media_dirs) >= 2:
+            artist = folder_artist
+        else:
+            artist = track_artist
 
         candidates = (
             (
@@ -1096,7 +1156,7 @@ class Scanner:
                 title=album_title,
                 sort_title=to_sort_title(album_title),
                 status="discovered",
-                extra={"photo_count": 0},
+                extra={"photoCount": 0},
             )
             session.add(album)
             await session.flush()
@@ -1118,7 +1178,7 @@ class Scanner:
         await session.flush()
         album.extra = {
             **(album.extra or {}),
-            "photo_count": int((album.extra or {}).get("photo_count", 0)) + 1,
+            "photoCount": int((album.extra or {}).get("photoCount", 0)) + 1,
         }
         return album, new_top, image
 
@@ -1360,8 +1420,14 @@ class Scanner:
                 path = str(stream.path or "")
                 if path in desired_by_path:
                     item = desired_by_path[path]
-                    if not stream.language and item["language"]:
+                    if (
+                        stream.language != item["language"]
+                        or stream.format != item["format"]
+                        or stream.codec != item["codec"]
+                    ):
                         stream.language = item["language"]
+                        stream.format = item["format"]
+                        stream.codec = item["codec"]
                         changed = True
                     continue
                 await session.delete(stream)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -95,18 +96,31 @@ def normalize_container(format_name: str, ext: str = "") -> str:
 
 
 def _to_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
     try:
-        return int(float(value))
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not math.isfinite(number):
+        return 0
+    try:
+        return int(number)
+    except (OverflowError, ValueError):
         return 0
 
 
+def _tags(stream: dict[str, Any]) -> dict[str, Any]:
+    tags = stream.get("tags")
+    return tags if isinstance(tags, dict) else {}
+
+
 def _lang(stream: dict[str, Any]) -> str:
-    return str((stream.get("tags") or {}).get("language") or "").strip()
+    return str(_tags(stream).get("language") or "").strip()
 
 
 def _title(stream: dict[str, Any]) -> str:
-    return str((stream.get("tags") or {}).get("title") or "").strip()[:255]
+    return str(_tags(stream).get("title") or "").strip()[:255]
 
 
 async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | None:
@@ -132,7 +146,8 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
     except TimeoutError:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        await proc.wait()
+        with contextlib.suppress(Exception):
+            await proc.wait()
         return None
     except BaseException:
         with contextlib.suppress(ProcessLookupError):
@@ -147,19 +162,26 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
     except json.JSONDecodeError:
         return None
 
-    fmt = data.get("format") or {}
+    if not isinstance(data, dict):
+        return None
+    raw_format = data.get("format")
+    fmt = raw_format if isinstance(raw_format, dict) else {}
     try:
         duration_ms = max(0, int(float(fmt.get("duration") or 0) * 1000))
     except (TypeError, ValueError, OverflowError):
         duration_ms = 0
     result = ProbeResult(
-        container=normalize_container(fmt.get("format_name", ""), Path(path).suffix),
+        container=normalize_container(str(fmt.get("format_name") or ""), Path(path).suffix),
         duration_ms=duration_ms,
         bitrate=_to_int(fmt.get("bit_rate")),
         raw=data,
     )
-    for stream in data.get("streams") or []:
-        disposition = stream.get("disposition") or {}
+    raw_streams = data.get("streams")
+    for stream in raw_streams if isinstance(raw_streams, list) else []:
+        if not isinstance(stream, dict):
+            continue
+        disposition = stream.get("disposition")
+        disposition = disposition if isinstance(disposition, dict) else {}
         if disposition.get("attached_pic"):
             continue
         ctype = stream.get("codec_type")
@@ -232,35 +254,62 @@ def read_audio_tags(path: str | Path) -> dict[str, Any]:
         return {}
     if audio is None:
         return {}
-    tags = audio.tags or {}
+    raw_tags = getattr(audio, "tags", None)
+    tags = raw_tags if raw_tags is not None else {}
 
-    def first(*keys: str) -> str | None:
+    def value_for(*keys: str) -> Any:
         for key in keys:
             try:
                 value = tags.get(key)
             except Exception:
                 value = None
-            if value:
-                if isinstance(value, (list, tuple)):
-                    value = value[0]
-                text = str(value).strip()
-                if text:
-                    return text
+            if value is not None and value != "" and value != [] and value != ():
+                return value
         return None
 
-    def _first_number(keys: tuple[str, ...]) -> int | None:
-        value = first(*keys)
+    def first(*keys: str) -> str | None:
+        value = value_for(*keys)
         if not value:
             return None
-        match = re.match(r"\d+", value)
+        if isinstance(value, (list, tuple)):
+            for entry in value:
+                text = str(entry).strip()
+                if text:
+                    return text
+            return None
+        text = str(value).strip()
+        return text or None
+
+    def _number(value: Any) -> int | None:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value if value > 0 else None
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                return None
+            number = int(value)
+            return number if number > 0 else None
+        if isinstance(value, (list, tuple)):
+            for entry in value:
+                number = _number(entry)
+                if number is not None:
+                    return number
+            return None
+        if isinstance(value, bytes):
+            value = value.decode("ascii", "ignore")
+        match = re.match(r"\s*(\d+)", str(value))
         if not match:
             return None
-        number = int(match.group())
+        number = int(match.group(1))
         return number if number > 0 else None
 
-    track_no = _first_number(("tracknumber", "TRCK", "trkn"))
-    disc_no = _first_number(("discnumber", "TPOS", "disk"))
-    date = first("date", "TYER", "TDRC", "year")
+    def _first_number(*keys: str) -> int | None:
+        return _number(value_for(*keys))
+
+    track_no = _first_number("tracknumber", "TRACKNUMBER", "TRCK", "trkn")
+    disc_no = _first_number("discnumber", "DISCNUMBER", "TPOS", "disk")
+    date = first("date", "DATE", "TYER", "TDRC", "\xa9day", "year")
     year: int | None = None
     if date:
         match = re.match(r"(\d{4})", date)
@@ -268,16 +317,17 @@ def read_audio_tags(path: str | Path) -> dict[str, Any]:
             year = int(match.group(1))
     try:
         duration_ms = int(float(getattr(getattr(audio, "info", None), "length", 0) or 0) * 1000)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         duration_ms = 0
 
     # Album artist (TPE2 / aART / albumartist) groups compilation albums; disc numbers keep
-    # multi-disc albums in playback order.
+    # multi-disc albums in playback order. MP4 atoms (©nam/©ART/aART/©alb/trkn/disk/©day)
+    # and Vorbis uppercase keys are read alongside ID3 frames.
     return {
-        "title": first("title", "TIT2"),
-        "artist": first("artist", "TPE1", "albumartist"),
-        "album_artist": first("albumartist", "album_artist", "TPE2", "aART"),
-        "album": first("album", "TALB"),
+        "title": first("title", "TITLE", "TIT2", "\xa9nam"),
+        "artist": first("artist", "ARTIST", "TPE1", "\xa9ART", "albumartist"),
+        "album_artist": first("albumartist", "ALBUMARTIST", "album_artist", "TPE2", "aART"),
+        "album": first("album", "ALBUM", "TALB", "\xa9alb"),
         "track": track_no,
         "disc": disc_no,
         "year": year,
@@ -344,7 +394,8 @@ async def extract_video_frame(
     except TimeoutError:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        await proc.wait()
+        with contextlib.suppress(Exception):
+            await proc.wait()
         return False
     except BaseException:
         with contextlib.suppress(ProcessLookupError):

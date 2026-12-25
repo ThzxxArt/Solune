@@ -309,14 +309,18 @@ class AssistantService:
     """Natural-language search interpretation with a graceful local fallback."""
 
     KIND_WORDS = {
-        "movie": ("电影", "影片", "movie", "film"),
-        "series": ("电视剧", "剧集", "美剧", "日剧", "韩剧", "国产剧", "series", "tv"),
+        "movie": ("电影", "影片", "movie", "movies", "film", "films"),
+        "series": ("电视剧", "剧集", "美剧", "日剧", "韩剧", "国产剧", "series", "tv", "shows"),
         "variety": ("综艺", "variety"),
         "short_drama": ("短剧",),
         "short_video": ("短视频", "shorts"),
-        "music": ("音乐", "专辑", "歌曲", "music"),
-        "photo": ("图片", "相册", "照片", "photo"),
+        "music": ("音乐", "专辑", "歌曲", "music", "songs", "albums"),
+        "photo": ("图片", "相册", "照片", "photo", "photos"),
     }
+    _FILLER_WORDS = ("想看", "想找", "推荐", "一些", "类似", "关于", "有关", "的")
+    _YEAR_SPAN_RE = re.compile(
+        r"(?<!\d)(?:19|20)\d{2}\s*年?(?:\s*(?:-|–|—|~|～|至|到)\s*(?:19|20)\d{2}\s*年?)?"
+    )
 
     def __init__(self, ctx: AppContext) -> None:
         self.ctx = ctx
@@ -328,24 +332,45 @@ class AssistantService:
                 out.append((record.name, record.impl))
         return out
 
+    @staticmethod
+    def _contains_words(lowered: str, words: tuple[str, ...]) -> bool:
+        for word in words:
+            escaped = re.escape(word)
+            if word.isascii():
+                if re.search(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])", lowered):
+                    return True
+            elif word in lowered:
+                return True
+        return False
+
+    def _strip_query_words(self, text: str) -> str:
+        words = {word for group in self.KIND_WORDS.values() for word in group} | set(self._FILLER_WORDS)
+        parts: list[str] = []
+        for word in sorted(words, key=len, reverse=True):
+            escaped = re.escape(word)
+            if word.isascii():
+                parts.append(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])")
+            else:
+                parts.append(escaped)
+        if not parts:
+            return text
+        return re.sub("|".join(parts), " ", text, flags=re.IGNORECASE)
+
     def local_interpret(self, query: str) -> dict[str, Any]:
         text = (query or "").strip()
         kinds: list[str] = []
         lowered = text.lower()
         for kind, words in self.KIND_WORDS.items():
-            if any(word in lowered for word in words):
+            if self._contains_words(lowered, words):
                 kinds.append(kind)
-        years = sorted({int(value) for value in re.findall(r"(19\d{2}|20\d{2})", text)})
+        years = sorted({int(value) for value in re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", text)})
         year_from = years[0] if years else None
         year_to = years[-1] if len(years) > 1 else None
-        cleaned = re.sub(
-            r"(19\d{2}|20\d{2})\s*年?|电影|电视剧|剧集|综艺|短剧|短视频|音乐|专辑|相册|图片|照片|的|想看|推荐|一些|类似|关于",
-            " ",
-            text,
-        )
-        keywords = [part[:100] for part in re.split(r"[\s,，。;；!！?？]+", cleaned) if part]
-        if not keywords:
-            keywords = [text[:100]] if text else []
+        without_years = self._YEAR_SPAN_RE.sub(" ", text)
+        cleaned = self._strip_query_words(without_years)
+        keywords = [
+            part.strip()[:100] for part in re.split(r"[\s,，。;；!！?？、/|]+", cleaned) if part.strip()
+        ]
         keywords = keywords[:6]
         explanation = f"本地理解：关键词「{' '.join(keywords) or text}」"
         if kinds:

@@ -27,10 +27,11 @@
 |---|---|
 | 400 | `invalid_password` |
 | 401 | `unauthorized`、`invalid_credentials`、`invalid_refresh_token` |
-| 403 | `forbidden`、`account_disabled` |
+| 403 | `forbidden`、`account_disabled`、`registration_disabled` |
 | 404 | `not_found`、`library_not_found`、`collection_not_found`、`file_missing`、`room_not_found`、`session_not_found`、`subtitle_not_found` |
-| 409 | `already_initialized`、`username_taken`、`not_cancellable`、`not_retryable` |
-| 422 | `validation_error`、`unknown_kind`、`invalid_path`、`duplicate_path`、`storage_in_use`、`invalid_kind`、`invalid_mark`、`invalid_name`、`not_playable`、`last_admin`、`cannot_disable_self`、`cannot_demote_self`、`subtitle_unsupported`、`translate_unavailable`、`invalid_action`、`market_error` |
+| 409 | `already_initialized`、`username_taken`、`setup_required`、`not_cancellable`、`not_retryable` |
+| 422 | `validation_error`、`unknown_kind`、`invalid_path`、`duplicate_path`、`storage_in_use`、`invalid_kind`、`invalid_mark`、`invalid_name`、`not_playable`、`not_a_series`、`last_admin`、`cannot_disable_self`、`cannot_demote_self`、`subtitle_unsupported`、`translate_unavailable`、`invalid_action`、`market_error` |
+| 429 | `too_many_attempts` |
 | 502 | `subtitle_download_failed`、`translate_failed`、`cast_failed`、`market_unavailable` |
 
 ## 2. 认证与个人
@@ -39,7 +40,8 @@
 |---|---|---|---|
 | GET | `/auth/status` | 公开 | `{ setupRequired, allowRegistration, siteName, version }` |
 | POST | `/auth/setup` | 公开（仅首次） | 创建管理员并登录：`{ username, password, displayName? }` |
-| POST | `/auth/login` | 公开 | `{ username, password, deviceName? }` |
+| POST | `/auth/register` | 公开（需 `allowRegistration`） | 自助注册普通用户：`{ username, password, displayName? }` → 返回令牌对与用户；未开放 403 `registration_disabled`，未初始化 409 `setup_required`，用户名冲突 409 `username_taken`；初始化前不会绕过 `/auth/setup` |
+| POST | `/auth/login` | 公开 | `{ username, password, deviceName? }`；同账号 / 同来源 5 次失败 / 5 分钟返回 429 `too_many_attempts` |
 | POST | `/auth/refresh` | 刷新令牌 | 轮换刷新令牌并返回新令牌对 |
 | POST | `/auth/logout` | 任意 | 撤销刷新令牌并清除 Cookie |
 | GET | `/auth/me` | 登录 | `{ user, permissions: { isAdmin }, server }` |
@@ -68,7 +70,7 @@
 | GET | `/posters/templates` | 海报模板列表 `{ items: [{ id, label, description }] }` |
 | GET | `/items/{id}/danmaku?refresh=` | 聚合弹幕提供方返回 `{ itemId, comments: [{ time, mode, color, text }], count, providers, cached }`（按条目与提供方集合缓存 10 分钟；全部提供方故障时不缓存空结果，若已有可用快照则继续返回快照） |
 
-`Item` 关键字段：`id, kind, title, originalTitle, year, poster, backdrop, rating, ratings, genres, tags, overview, durationMs, libraryId, seriesId, parentId, seasonNumber, episodeNumber, airDate, extra, externalIds, status, progress, favorite, playable, files, cast, children, childrenTotal, library, series, season`。`externalIds` 为归一化后的外部 ID 映射（`imdb` / `tvdb` / `tmdb` / `nfo` 等 provider 键）。
+`Item` 关键字段：`id, kind, title, originalTitle, year, poster, backdrop, rating, ratings, genres, tags, overview, durationMs, libraryId, seriesId, parentId, seasonNumber, episodeNumber, airDate, extra, externalIds, status, progress, favorite, playable, files, cast, children, childrenTotal, library, series, season`。`externalIds` 为归一化后的外部 ID 映射（`imdb` / `tvdb` / `tmdb` / `nfo` 等 provider 键）；音乐专辑 `extra.trackCount` 与相册 `extra.photoCount` 为扫描同步的子项数量（兼容旧 `photo_count` / `track_count` 输出）。
 
 `poster` / `backdrop` 是内容哈希，拼接 `/api/v1/media/images/{hash}?size=sm|md|lg|orig&token=…` 获取；图片条目的 `poster` 形如 `file:<fileId>`，对应 `/api/v1/media/photos/{fileId}?size=…&token=…`。
 
@@ -110,7 +112,7 @@
 |---|---|---|
 | GET | `/me/subscriptions` | 我追更的剧集列表：`{ items: [{ id, seriesId, series, createdAt }], total }` |
 | GET | `/me/subscriptions/{seriesId}` | 查询是否已追更：`{ seriesId, subscribed }` |
-| POST | `/me/subscriptions` | 追更 `{ seriesId }`（幂等；条目需可见） |
+| POST | `/me/subscriptions` | 追更 `{ seriesId }`（幂等；仅允许剧集类顶层条目，非剧集返回 422 `not_a_series`） |
 | DELETE | `/me/subscriptions/{seriesId}` | 取消追更 |
 
 扫描入库时若发现已追更剧集的新剧集（`*.episode`），内核会发布 `episode.imported` 与 `watchlist.new_episode` 事件（payload 含 `seriesId / episodeId / seriesTitle / episodeTitle / seasonNumber / episodeNumber / userIds / libraryId`），`notify.webhook`、`notify.bark`、`notify.wecom` 等通知渠道可订阅。
@@ -201,7 +203,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/playback/progress` | `{ itemId, fileId?, positionMs, durationMs?, finished? }` → `{ progress }`；`finished` 首次置真时 `playCount + 1`；同时刷新该用户活跃转码会话的心跳 |
+| POST | `/playback/progress` | `{ itemId, fileId?, positionMs, durationMs?, finished? }` → `{ progress }`；并发首次写入与重复写入使用方言原子 upsert；`finished` 首次由 false 置真时 `playCount + 1`（已为 true 时重复上报不重复计数）；同时刷新该用户活跃转码会话的心跳 |
 | POST | `/playback/sessions/{id}/stop` | 停止转码/重封装会话并清理临时文件（本人或管理员） |
 | GET | `/playback/profiles` | 可用转码档位列表 |
 
@@ -223,11 +225,11 @@
 
 ## 7. 实时通道（WebSocket）
 
-1. `POST /ws/ticket` → `{ ticket, expiresIn: 60 }`（一次性，60 秒有效）；
-2. 连接 `/api/v1/ws?ticket=<ticket>`（支持 `ws://` / `wss://`，同源）；
+1. `POST /ws/ticket` → `{ ticket, expiresIn: 60 }`（一次性，60 秒有效；每个进程最多保留 1024 张未使用票据，过期自动清理）；
+2. 连接 `/api/v1/ws?ticket=<ticket>`（支持 `ws://` / `wss://`，同源；连接时重新校验账号仍启用并读取当前角色，账号被禁用或角色变化后以新角色重建连接）；
 3. 服务端推送：`{ "type": "event", "event": "job.updated", "payload": {…} }`。
 
-转发的事件：`job.updated`、`library.scanned`、`item.imported`、`item.metadata.updated`、`playback.started`、`playback.stopped`、`playback.sync`（其中 `job.updated` 仅向管理员连接转发；含 `userId` 的播放事件仅发给对应用户连接）。客户端可发送 `ping` 收到 `{"type":"pong"}`。
+转发的事件：`job.updated`、`library.scanned`、`item.imported`、`item.metadata.updated`、`playback.started`、`playback.stopped`、`playback.sync`（其中 `job.updated` 仅向管理员连接转发；含 `userId` 的播放事件仅发给对应用户连接）。客户端可发送 `ping` 收到 `{"type":"pong"}`。管理侧禁用 / 删除用户、修改角色或重置密码会立即关闭该用户全部实时连接并使其未使用票据失效。
 
 ### 7.1 一起看 Watch Party
 
@@ -244,15 +246,13 @@ WebSocket 消息（JSON 文本帧）：
 | 客户端 → 服务端 | `{ "type": "control", "action": "play"\|"pause"\|"seek", "positionMs": 12345 }` | 仅房主有效；其他成员发送会收到 `error`（`code: "not_host"`） |
 | 客户端 → 服务端 | `{ "type": "chat", "text": "…" }` | 发送聊天消息（最长 400 字） |
 | 客户端 → 服务端 | `{ "type": "sync_request" }` / `{ "type": "ping" }` | 请求当前同步状态 / 心跳 |
-
-同一账号可同时保持多个标签页 / 设备连接，成员与房主身份仅在该账号全部连接关闭后移除；房主离开后由最早加入的在线成员自动晋升。
 | 服务端 → 客户端 | `{ "type": "state", roomId, itemId, hostId, members, chats, positionMs, paused, at }` | 加入房间后的完整快照 |
-| 服务端 → 客户端 | `{ "type": "sync", roomId, itemId, hostId, positionMs, paused, at, by? }` | 房主播放 / 暂停 / 跳转时广播（`at` 为毫秒时间戳，客户端据此外推进度）；`sync_request` 的响应 |
+| 服务端 → 客户端 | `{ "type": "sync", roomId, itemId, hostId, positionMs, paused, at, by? }` | 房主播放 / 暂停 / 跳转时广播（`at` 为毫秒时间戳，客户端据此外推进度）；`sync_request` 的响应（v0.1.10 起包含 `itemId`） |
 | 服务端 → 客户端 | `{ "type": "members", hostId, members }` | 成员加入 / 离开 |
 | 服务端 → 客户端 | `{ "type": "chat", userId, name, text, at? }` | 聊天消息广播 |
 | 服务端 → 客户端 | `{ "type": "error", code, message }` | 错误（如 `invalid_action` / `not_host`） |
 
-房主断开或离开后放映厅结束；前端在 `?party=<roomId>` 参数下自动调用 `sync_request` 并跟随房主同步播放、暂停与进度。
+同一账号可同时保持多个标签页 / 设备连接，成员与房主身份仅在该账号全部连接关闭后移除；房主离开后由最早加入的在线成员自动晋升，最后一名成员离开或房间空闲后放映厅结束。前端在 `?party=<roomId>` 参数下自动调用 `sync_request` 并跟随房主同步播放、暂停与进度。
 
 ### 7.2 DLNA 投屏
 
@@ -264,7 +264,7 @@ WebSocket 消息（JSON 文本帧）：
 
 ## 8. 插件与前端扩展
 
-> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.9" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
+> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.10" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|

@@ -20,6 +20,8 @@ from ..access import (
     can_access_library,
     item_accessible,
 )
+from ..db import upsert_row
+from ..images import is_valid_image_key
 from ..kinds import (
     episode_kind,
     image_kind,
@@ -554,9 +556,14 @@ async def add_favorite(item_id: str, user: CurrentUser, db: DbDep) -> dict[str, 
     item = await db.get(MediaItem, item_id)
     if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
-    if await db.get(Favorite, (user.id, item_id)) is None:
-        db.add(Favorite(user_id=user.id, item_id=item_id, created_at=utcnow()))
-        await db.commit()
+    await upsert_row(
+        db,
+        Favorite,
+        {"user_id": user.id, "item_id": item_id, "created_at": utcnow()},
+        index_elements=[Favorite.user_id, Favorite.item_id],
+        update_columns=[],
+    )
+    await db.commit()
     return {"favorite": True}
 
 
@@ -778,7 +785,7 @@ async def item_share_poster(
         raise api_error(422, "invalid_accent", "强调色必须为 #RRGGBB 格式")
     image_path = None
     for key in (item.poster, item.backdrop):
-        if key and ":" not in key and len(key) >= 16:
+        if is_valid_image_key(key):
             candidate = await asyncio.to_thread(ctx.images.ensure_variant, key, "lg")
             if candidate is not None and candidate.is_file():
                 image_path = candidate

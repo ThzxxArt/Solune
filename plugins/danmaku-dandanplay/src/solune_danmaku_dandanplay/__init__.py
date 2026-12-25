@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.9 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.10 (https://github.com/ThzxxArt/Solune)"
 _API_BASE = "/api/v2"
 
 
@@ -127,8 +127,16 @@ def _parse_color(value: Any) -> int:
         return 0xFFFFFF
     if isinstance(value, str):
         try:
-            text = value.strip().lstrip("#")
-            number = int(text, 16) if any(c.isalpha() for c in text) else int(text)
+            raw = value.strip()
+            prefixed = raw.startswith("#")
+            text = raw.lstrip("#")
+            if prefixed and len(text) == 3 and all(c in "0123456789abcdefABCDEF" for c in text):
+                text = "".join(c * 2 for c in text)
+            number = (
+                int(text, 16)
+                if text.lower().startswith("0x") or any(c.isalpha() for c in text)
+                else int(text)
+            )
         except (ValueError, OverflowError):
             number = 0xFFFFFF
     else:

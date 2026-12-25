@@ -85,7 +85,8 @@ class EventBus:
         except asyncio.QueueFull:
             dropped_name = event_type
             with contextlib.suppress(asyncio.QueueEmpty):
-                dropped_name = self._queue.get_nowait()[0]
+                dropped = self._queue.get_nowait()
+                dropped_name = dropped[0] if isinstance(dropped, tuple) else "shutdown"
                 self._queue.task_done()
             logger.warning("event queue full, dropping oldest event", dropped=dropped_name)
             with contextlib.suppress(asyncio.QueueFull):

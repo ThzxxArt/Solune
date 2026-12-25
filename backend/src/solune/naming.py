@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -40,8 +41,11 @@ def chinese_to_int(text: str) -> int | None:
     text = text.strip()
     if not text:
         return None
-    if text.isdigit():
-        return int(text)
+    if text.isdecimal():
+        try:
+            return int(text)
+        except ValueError:
+            return None
     total = 0
     current = 0
     seen = False
@@ -128,9 +132,13 @@ def normalize_date(value: str) -> str | None:
     if len(digits) != 8:
         return None
     year, month, day = int(digits[:4]), int(digits[4:6]), int(digits[6:8])
-    if not (1900 <= year <= 2100 and 1 <= month <= 12 and 1 <= day <= 31):
+    if not 1900 <= year <= 2100:
         return None
-    return f"{year:04d}-{month:02d}-{day:02d}"
+    try:
+        parsed = dt.date(year, month, day)
+    except ValueError:
+        return None
+    return parsed.isoformat()
 
 
 def clean_title(title: str) -> str:

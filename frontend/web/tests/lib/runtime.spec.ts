@@ -46,6 +46,6 @@ describe('runtime base path helpers', () => {
   it('falls back to the bundled app version when version is not injected', async () => {
     vi.resetModules()
     const runtime = await import('@/lib/runtime')
-    expect(runtime.APP_VERSION).toBe('0.1.9')
+    expect(runtime.APP_VERSION).toBe('0.1.10')
   })
 })

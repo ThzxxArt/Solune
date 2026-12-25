@@ -185,6 +185,14 @@ def didl_metadata(title: str, url: str, mime: str = "video/mp4") -> str:
         title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
     )
     escaped_url = url.replace("&", "&amp;")
+    escaped_mime = (
+        str(mime)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&apos;")
+    )
     return (
         '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
         'xmlns:dc="http://purl.org/dc/elements/1.1/" '
@@ -192,7 +200,7 @@ def didl_metadata(title: str, url: str, mime: str = "video/mp4") -> str:
         '<item id="solune-cast" parentID="-1" restricted="1">'
         f"<dc:title>{escaped_title}</dc:title>"
         "<upnp:class>object.item.videoItem</upnp:class>"
-        f'<res protocolInfo="http-get:*:{mime}:*">{escaped_url}</res>'
+        f'<res protocolInfo="http-get:*:{escaped_mime}:*">{escaped_url}</res>'
         "</item></DIDL-Lite>"
     )
 

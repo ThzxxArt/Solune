@@ -284,7 +284,7 @@ class ProcessRpc:
             future = self._pending.pop(request_id, None)
             if future is None or future.done():
                 continue
-            if message.get("error"):
+            if message.get("error") is not None:
                 future.set_exception(RuntimeError(str(message["error"])))
             else:
                 future.set_result(message.get("result"))
@@ -316,7 +316,9 @@ class ProcessRpc:
             async with self._write_lock:
                 process.stdin.write((payload + "\n").encode("utf-8"))
                 await process.stdin.drain()
-        except Exception:
+        except BaseException:
+            # Covers stdin failures, timeouts and cancellation while draining the write lock;
+            # no pending future may outlive a call that never reached the reader loop.
             self._pending.pop(request_id, None)
             raise
         try:

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from sqlalchemy import or_, select
 
 from ..access import item_accessible
-from ..images import VALID_SIZES
+from ..images import VALID_SIZES, is_valid_image_key
 from ..models import MediaCredit, MediaFile, MediaItem, MediaStream, Person, PlaybackSession
 from ..playback import file_stream_response
 from ..storage import safe_join
@@ -23,7 +23,6 @@ from .deps import CtxDep, CurrentUser, DbDep, OptionalUser, api_error
 
 router = APIRouter(prefix="/media", tags=["media"])
 
-_IMAGE_KEY_RE = re.compile(r"^[a-f0-9]{16,64}$")
 _HLS_FILE_RE = re.compile(r"^(index\.m3u8|init\.mp4|seg_\d+\.m4s)$")
 _IMMUTABLE = {"Cache-Control": "private, max-age=31536000, immutable"}
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -79,7 +78,7 @@ async def _image_key_accessible(db: DbDep, key: str, user: object | None) -> boo
 
 @router.get("/images/{key}")
 async def get_image(key: str, user: OptionalUser, ctx: CtxDep, db: DbDep, size: str = "md") -> Response:
-    if not _IMAGE_KEY_RE.fullmatch(key) or size not in VALID_SIZES:
+    if not is_valid_image_key(key) or size not in VALID_SIZES:
         raise api_error(404, "image_not_found", "图片不存在")
     if not await _image_key_accessible(db, key, user):
         raise api_error(404, "image_not_found", "图片不存在")

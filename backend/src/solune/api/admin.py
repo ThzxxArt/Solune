@@ -1051,6 +1051,10 @@ async def admin_update_user(
         changes["preferences"] = True
     _audit(db, admin, "user.update", user.username, changes, request)
     await db.commit()
+    if "role" in changes or changes.get("password") or body.disabled is True:
+        # Access tokens remain stateless, but live realtime sockets must not retain old
+        # admin/visibility privileges or stay connected to a disabled/reset account.
+        await ctx.ws.disconnect_user(user.id)
     await db.refresh(user)
     return {"user": user_public(user)}
 
@@ -1092,6 +1096,7 @@ async def admin_delete_user(
     await db.delete(user)
     _audit(db, admin, "user.delete", username, {}, request)
     await db.commit()
+    await ctx.ws.disconnect_user(user_id)
     return {"ok": True}
 
 

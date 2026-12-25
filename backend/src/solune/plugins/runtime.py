@@ -115,7 +115,7 @@ def _lex_sql(sql: str) -> list[tuple[str, str, int, int]]:
                     index += 1
                     break
                 index += 1
-            tokens.append(("string", "", start, index))
+            tokens.append(("string", sql[start + 1 : max(start + 1, index - 1)], start, index))
             continue
         if char == '"':
             start = index
@@ -244,6 +244,10 @@ class PluginDB:
                     continue
                 if probe < len(tokens) and tokens[probe][0] in {"word", "ident"}:
                     cursor = probe
+                elif probe < len(tokens) and tokens[probe][0] == "string":
+                    raise PermissionError(
+                        f"plugin {self.plugin_id!r} may not use string literals as table names"
+                    )
                 elif cursor < len(tokens) and tokens[cursor][0] in {"word", "ident"}:
                     pass
                 else:
@@ -359,6 +363,10 @@ class PluginDB:
             if probe >= len(tokens):
                 return None
             kind, value = tokens[probe]
+        if kind == "string":
+            # SQLite accepts single-quoted strings as identifiers in several contexts
+            # (DQS compatibility); never let one smuggle a table outside the namespace.
+            raise PermissionError(f"plugin {self.plugin_id!r} may not use string literals as table names")
         if kind not in {"word", "ident"}:
             return None
         if (
@@ -452,7 +460,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.9 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.10 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:

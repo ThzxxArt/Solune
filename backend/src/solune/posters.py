@@ -8,6 +8,7 @@ the same template list returned by :data:`POSTER_TEMPLATES`.
 from __future__ import annotations
 
 import io
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -410,6 +411,18 @@ _RENDERERS = {
 }
 
 
+def _safe_rating(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return max(0.0, min(10.0, number))
+
+
 def render_share_poster(
     *,
     title: str,
@@ -430,7 +443,7 @@ def render_share_poster(
     data = {
         "title": title,
         "year": year,
-        "rating": rating,
+        "rating": _safe_rating(rating),
         "genres": genres or [],
         "tagline": tagline,
         "brand": brand,
@@ -473,7 +486,7 @@ def poster_metadata(item: Any) -> dict[str, Any]:
     return {
         "title": item.title or "未命名",
         "year": item.year,
-        "rating": item.rating_value or None,
+        "rating": _safe_rating(item.rating_value),
         "genres": list(item.genres or []),
         "tagline": (item.overview or "").strip().split("\n")[0][:80],
     }

@@ -26,7 +26,7 @@ desktop/tauri/
 
 ## 本地开发
 
-前置：Rust 1.77+、Node 22+，以及各平台的 [Tauri 2 系统依赖](https://v2.tauri.app/start/prerequisites/)（Debian/Ubuntu 需要 `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf`）。
+前置：Rust 1.92+（锁定 Tauri 2.13 与 edition 2024）、Node 22+，以及各平台的 [Tauri 2 系统依赖](https://v2.tauri.app/start/prerequisites/)（Debian/Ubuntu 需要 `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf`）。
 
 ```bash
 cd desktop/tauri
@@ -37,7 +37,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 npm run build        # 产出当前平台的安装包（Windows/macOS 需在对应平台并配置签名证书）
 ```
 
-CI 会在 Ubuntu runner 上安装系统依赖并执行 Rust 格式检查、Clippy、单元测试与 `tauri build --bundles deb`（随后校验 `.deb` 包版本），并上传 `Solune_0.1.9_amd64.deb` 构建产物。正式发布（tag `v0.1.9`）由 `.github/workflows/release.yml` 在 Ubuntu 22.04 / Windows / macOS 上分别构建 `.deb` / `.rpm` / `.AppImage`、NSIS `.exe` / MSI `.msi` 与 Universal `.dmg`；配置 `APPLE_*` / `WINDOWS_CERTIFICATE*` Secrets 后自动签名与公证，未配置则产出未签名安装包。所需 Secrets 与发布步骤见 [`docs/发布指南.md`](../../docs/发布指南.md)。
+CI 会在 Ubuntu runner 上安装系统依赖并执行 Rust 格式检查、Clippy、单元测试与 `tauri build --bundles deb`（随后校验 `.deb` 包版本），并上传 `Solune_0.1.10_amd64.deb` 构建产物。正式发布（tag `v0.1.10`）由 `.github/workflows/release.yml` 在 Ubuntu 22.04 / Windows / macOS 上分别构建 `.deb` / `.rpm` / `.AppImage`、NSIS `.exe` / MSI `.msi` 与 Universal `.dmg`；配置 `APPLE_*` / `WINDOWS_CERTIFICATE*` Secrets 后自动签名与公证，未配置则产出未签名安装包。所需 Secrets 与发布步骤见 [`docs/发布指南.md`](../../docs/发布指南.md)。
 
 ## 说明
 

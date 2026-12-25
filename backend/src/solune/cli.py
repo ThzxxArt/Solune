@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import re
 import sys
 
 from . import __version__
+
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -119,14 +122,21 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 async def _create_admin(username: str, password: str, data_dir: str | None, db_url: str | None) -> int:
-    from sqlalchemy import func, select
+    from sqlalchemy import func, select, update
 
     from .config import Settings
     from .db import create_engine, create_sessionmaker
     from .migrations_runner import run_migrations
-    from .models import User
+    from .models import RefreshToken, User
     from .security import hash_password
 
+    username = username.strip()
+    if not _USERNAME_RE.match(username):
+        print("用户名需为 3–32 位字母、数字、下划线、点或短横线", file=sys.stderr)
+        return 2
+    if not 8 <= len(password) <= 128:
+        print("密码长度需为 8–128 位", file=sys.stderr)
+        return 2
     overrides: dict = {}
     if data_dir:
         overrides["data_dir"] = data_dir
@@ -158,6 +168,11 @@ async def _create_admin(username: str, password: str, data_dir: str | None, db_u
                 user.password_hash = hash_password(password)
                 user.role = "admin"
                 user.disabled = False
+                # Resetting an admin password from the CLI must invalidate every old refresh
+                # token just like the admin API and password-change endpoint do.
+                await session.execute(
+                    update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True)
+                )
                 print(f"已重置密码并设为管理员：{username}")
             await session.commit()
     finally:
@@ -173,8 +188,8 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "create-admin":
         password = args.password or getpass.getpass("新密码（至少 8 位）：")
-        if len(password) < 8:
-            print("密码长度至少为 8 位", file=sys.stderr)
+        if not 8 <= len(password) <= 128:
+            print("密码长度需为 8–128 位", file=sys.stderr)
             raise SystemExit(2)
         raise SystemExit(asyncio.run(_create_admin(args.username, password, args.data_dir, args.db_url)))
     if args.command in (None, "serve"):

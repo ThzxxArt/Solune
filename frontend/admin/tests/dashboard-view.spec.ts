@@ -33,7 +33,7 @@ function fullOverview(overrides: Record<string, any> = {}) {
       ...(overrides.stats || {}),
     },
     system: {
-      version: '0.1.9',
+      version: '0.1.10',
       uptimeSeconds: 3660,
       ffmpeg: true,
       dataDir: '/data/solune',

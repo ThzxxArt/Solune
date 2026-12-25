@@ -10,7 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..access import item_accessible
-from ..models import IntroMark, MediaItem, utcnow
+from ..db import upsert_row
+from ..models import IntroMark, MediaItem, User, new_id, utcnow
 from .deps import CtxDep, CurrentUser, DbDep, api_error
 
 router = APIRouter(tags=["library"])
@@ -54,11 +55,17 @@ async def _serialize(
         if row.kind in {"intro", "outro"}:
             data[row.kind] = {"startMs": row.start_ms, "endMs": row.end_ms}
 
-    # Community suggestions: aggregate other users' saved marks for the same series/item.
+    # Community suggestions: aggregate other active users' saved marks for the same item.
     others = (
         (
             await db.execute(
-                select(IntroMark).where(IntroMark.item_id == target_id, IntroMark.user_id != user_id)
+                select(IntroMark)
+                .join(User, User.id == IntroMark.user_id)
+                .where(
+                    IntroMark.item_id == target_id,
+                    IntroMark.user_id != user_id,
+                    User.disabled.is_(False),
+                )
             )
         )
         .scalars()
@@ -87,10 +94,18 @@ async def _serialize(
         if isinstance(cached, dict):
             for kind in ("intro", "outro"):
                 candidate = cached.get(kind)
-                if isinstance(candidate, dict) and candidate.get("endMs", 0) > candidate.get("startMs", 0):
-                    data["auto"][kind] = candidate
+                if not isinstance(candidate, dict):
+                    continue
+                try:
+                    start_ms = int(candidate.get("startMs") or 0)
+                    end_ms = int(candidate.get("endMs") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if 0 <= start_ms < end_ms:
+                    safe_candidate = {**candidate, "startMs": start_ms, "endMs": end_ms}
+                    data["auto"][kind] = safe_candidate
                     if data[kind] is None and data["suggested"][kind] is None:
-                        data["suggested"][kind] = candidate
+                        data["suggested"][kind] = safe_candidate
     return data
 
 
@@ -128,31 +143,21 @@ async def put_skip_mark(
     if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     target_id = mark_target_id(item)
-    row = (
-        (
-            await db.execute(
-                select(IntroMark).where(
-                    IntroMark.user_id == user.id, IntroMark.item_id == target_id, IntroMark.kind == kind
-                )
-            )
-        )
-        .scalars()
-        .first()
+    await upsert_row(
+        db,
+        IntroMark,
+        {
+            "id": new_id(),
+            "user_id": user.id,
+            "item_id": target_id,
+            "kind": kind,
+            "start_ms": int(body.startMs),
+            "end_ms": int(body.endMs),
+            "updated_at": utcnow(),
+        },
+        index_elements=[IntroMark.user_id, IntroMark.item_id, IntroMark.kind],
+        update_columns=["start_ms", "end_ms", "updated_at"],
     )
-    if row is None:
-        db.add(
-            IntroMark(
-                user_id=user.id,
-                item_id=target_id,
-                kind=kind,
-                start_ms=int(body.startMs),
-                end_ms=int(body.endMs),
-            )
-        )
-    else:
-        row.start_ms = int(body.startMs)
-        row.end_ms = int(body.endMs)
-        row.updated_at = utcnow()
     await db.commit()
     return await _serialize(db, user.id, target_id, ctx)
 

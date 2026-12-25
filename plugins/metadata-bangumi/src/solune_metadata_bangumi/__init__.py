@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from solune_plugin_sdk import (
     PluginContext,
 )
 
-USER_AGENT = "Solune/0.1.9 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.10 (https://github.com/ThzxxArt/Solune)"
 SUBJECT_TYPE_ANIME = 2
 SUBJECT_TYPE_LIVE_ACTION = 6
 SUBJECT_TYPES_BY_KIND = {
@@ -30,9 +31,11 @@ SUBJECT_CACHE_TTL = 7 * 86400
 
 
 def _year(value: Any) -> int | None:
-    text = str(value or "")
-    year = text[:4]
-    return int(year) if year.isdigit() else None
+    text = str(value or "").strip()[:4]
+    if not text.isdigit():
+        return None
+    year = int(text)
+    return year if 1800 <= year <= 2200 else None
 
 
 def parse_search_payload(payload: Any) -> list[dict[str, Any]]:
@@ -85,8 +88,11 @@ def parse_subject(payload: Any, *, external_id: str) -> MetadataResult | None:
     rating_score = rating.get("score") if isinstance(rating, dict) else None
     try:
         score = float(rating_score) if rating_score else 0.0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         score = 0.0
+    if not math.isfinite(score) or score <= 0:
+        score = 0.0
+    score = min(10.0, score)
     date = str(payload.get("date") or "").strip()
     extra: dict[str, Any] = {
         "bangumi_id": str(payload.get("id") or external_id),

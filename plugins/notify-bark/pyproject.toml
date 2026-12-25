@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-notify-bark"
-version = "0.1.9"
+version = "0.1.10"
 description = "Bark push notification channel for Solune"
 requires-python = ">=3.13"
 license = "MIT"

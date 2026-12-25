@@ -49,6 +49,12 @@ class LoginRequest(BaseModel):
     deviceName: str = Field(default="", max_length=120)
 
 
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(min_length=8, max_length=128)
+    displayName: str | None = Field(default=None, max_length=64)
+
+
 class RefreshRequest(BaseModel):
     refreshToken: str | None = Field(default=None, max_length=256)
 
@@ -156,6 +162,48 @@ async def initial_setup(
         await db.commit()
         await db.refresh(user)
         return await _issue_tokens(ctx, db, user, request, response, "setup")
+
+
+@router.post("/register")
+async def register(
+    body: RegisterRequest, request: Request, response: Response, ctx: CtxDep, db: DbDep
+) -> dict[str, Any]:
+    if not ctx.settings.allow_registration:
+        raise api_error(403, "registration_disabled", "当前站点未开放自助注册")
+    async with ctx.setup_lock:
+        user_count = int((await db.execute(select(func.count()).select_from(User))).scalar_one())
+        if user_count == 0:
+            raise api_error(409, "setup_required", "请先完成管理员初始化")
+        username = body.username.strip()
+        if not _USERNAME_RE.match(username):
+            raise api_error(422, "invalid_username", "用户名需为 3–32 位字母、数字、下划线、点或短横线")
+        existing = (
+            (await db.execute(select(User).where(func.lower(User.username) == username.lower())))
+            .scalars()
+            .first()
+        )
+        if existing is not None:
+            raise api_error(409, "username_taken", "用户名已存在")
+        user = User(
+            username=username,
+            display_name=(body.displayName or username).strip()[:64] or username,
+            password_hash=await asyncio.to_thread(hash_password, body.password),
+            role="user",
+            preferences={},
+        )
+        db.add(user)
+        await db.flush()
+        db.add(
+            AuditLog(
+                actor_id=user.id,
+                action="auth.register",
+                target=user.username,
+                ip=request.client.host if request.client else None,
+            )
+        )
+        await db.commit()
+        await db.refresh(user)
+        return await _issue_tokens(ctx, db, user, request, response, "register")
 
 
 def _login_throttle_key(request: Request, username: str) -> str:

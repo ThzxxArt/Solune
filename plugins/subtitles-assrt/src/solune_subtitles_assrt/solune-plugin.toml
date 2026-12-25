@@ -1,7 +1,7 @@
 [plugin]
 id = "subtitle.assrt"
 name = "字幕搜索 · 伪射手 Assrt"
-version = "0.1.9"
+version = "0.1.10"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 description = "通过 伪射手（assrt.net）开放 API 搜索并下载中文字幕，适合国产剧与动画。默认关闭，需要填写你的 API Token。"

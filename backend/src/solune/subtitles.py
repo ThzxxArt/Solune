@@ -10,6 +10,31 @@ from pathlib import Path
 SUB_EXTENSIONS = {"srt", "ass", "ssa", "vtt", "sub"}
 
 
+def _legacy_text_score(text: str) -> int:
+    """Rank a decoded legacy-CJK candidate so Big5 noise does not beat GB18030 (and vice versa)."""
+
+    score = 0
+    for ch in text:
+        code = ord(ch)
+        if ch == "\ufffd":
+            score -= 10
+        elif code < 0x80:
+            score += 1 if ch.isprintable() or ch in "\r\n\t" else -5
+        elif 0x4E00 <= code <= 0x9FFF:
+            score += 2
+        elif 0x3000 <= code <= 0x303F or 0xFF00 <= code <= 0xFFEF:
+            score += 1
+        elif 0xE000 <= code <= 0xF8FF:
+            score -= 12
+        elif 0x3040 <= code <= 0x30FF:
+            score -= 2
+        elif ch.isprintable():
+            score -= 1
+        else:
+            score -= 8
+    return score
+
+
 def decode_subtitle_bytes(data: bytes) -> str:
     """Decode subtitle text, preferring BOM-declared UTF-16 over legacy CJK encodings."""
 
@@ -23,11 +48,23 @@ def decode_subtitle_bytes(data: bytes) -> str:
         return data[2:].decode("utf-16-le", errors="replace")
     if data.startswith(codecs.BOM_UTF16_BE):
         return data[2:].decode("utf-16-be", errors="replace")
-    for encoding in ("utf-8", "gb18030", "big5"):
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    legacy: list[str] = []
+    for encoding in ("gb18030", "big5"):
         try:
-            return data.decode(encoding)
+            legacy.append(data.decode(encoding))
         except (UnicodeDecodeError, LookupError):
             continue
+    if legacy:
+        if len(legacy) == 1:
+            return legacy[0]
+        # GB18030 accepts almost every Big5 byte sequence (often as kana/PUA noise); compare
+        # both strict decodings instead of blindly trusting the first successful codec.
+        gb_text, big5_text = legacy[0], legacy[1]
+        return big5_text if _legacy_text_score(big5_text) > _legacy_text_score(gb_text) else gb_text
     return data.decode("utf-8", errors="replace")
 
 

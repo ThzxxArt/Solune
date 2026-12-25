@@ -18,12 +18,12 @@ const config: CapacitorConfig = {
   },
   android: {
     backgroundColor: '#070810',
-    appendUserAgent: 'SoluneMobile/0.1.9 Android',
+    appendUserAgent: 'SoluneMobile/0.1.10 Android',
   },
   ios: {
     contentInset: 'automatic',
     backgroundColor: '#070810',
-    appendUserAgent: 'SoluneMobile/0.1.9 iOS',
+    appendUserAgent: 'SoluneMobile/0.1.10 iOS',
   },
 }
 

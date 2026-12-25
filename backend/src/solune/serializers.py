@@ -31,7 +31,13 @@ def user_public(user: User) -> dict[str, Any]:
 
 
 def public_extra(extra: dict[str, Any] | None) -> dict[str, Any]:
-    return {k: v for k, v in (extra or {}).items() if not str(k).startswith("_")}
+    data = {k: v for k, v in (extra or {}).items() if not str(k).startswith("_")}
+    # Backward compatibility for libraries scanned before camelCase container counts.
+    if "photo_count" in data:
+        data.setdefault("photoCount", data.pop("photo_count"))
+    if "track_count" in data:
+        data.setdefault("trackCount", data.pop("track_count"))
+    return data
 
 
 def item_brief(item: MediaItem, progress: PlaybackState | None = None) -> dict[str, Any]:

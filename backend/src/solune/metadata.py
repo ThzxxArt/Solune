@@ -170,9 +170,11 @@ class MetadataService:
             }
             extras = {k: v for k, v in raw.items() if k not in known}
             cand = MetadataCandidate(
-                external_id=str(known["external_id"] or ""),
-                title=str(known["title"] or ""),
-                original_title=known["original_title"],
+                external_id=str(known["external_id"] or "")[:128],
+                title=str(known["title"] or "")[:512],
+                original_title=(
+                    str(known["original_title"])[:512] if known["original_title"] is not None else None
+                ),
                 year=_safe_int(known.get("year")),
                 overview=str(known["overview"] or ""),
                 poster_url=known["poster_url"],
@@ -185,7 +187,10 @@ class MetadataService:
         if not isinstance(cand.payload, dict):
             cand.payload = {}
         cand.provider = provider
-        cand.external_id = str(cand.external_id or "")
+        cand.external_id = str(cand.external_id or "")[:128]
+        cand.title = str(cand.title or "")[:512]
+        if cand.original_title is not None:
+            cand.original_title = str(cand.original_title)[:512]
         cand.year = _safe_int(cand.year)
         cand.score = score_candidate(query, cand)
         return cand
@@ -220,16 +225,18 @@ class MetadataService:
     @staticmethod
     def candidate_from_payload(provider: str, data: dict[str, Any]) -> MetadataCandidate:
         return MetadataCandidate(
-            provider=str(data.get("provider") or provider),
-            external_id=str(data.get("external_id") or ""),
-            title=str(data.get("title") or ""),
-            original_title=data.get("original_title"),
+            provider=str(data.get("provider") or provider)[:64],
+            external_id=str(data.get("external_id") or "")[:128],
+            title=str(data.get("title") or "")[:512],
+            original_title=(
+                str(data.get("original_title"))[:512] if data.get("original_title") is not None else None
+            ),
             year=_safe_int(data.get("year")),
             overview=str(data.get("overview") or ""),
             poster_url=data.get("poster_url"),
             backdrop_url=data.get("backdrop_url"),
             score=_safe_float(data.get("score")),
-            payload=dict(data.get("payload") or {}),
+            payload=dict(data.get("payload") or {}) if isinstance(data.get("payload"), dict) else {},
         )
 
     # -- enrichment ----------------------------------------------------------------
@@ -417,24 +424,40 @@ class MetadataService:
         def editable(field: str) -> bool:
             return field not in locked
 
+        def clean_terms(values: Any, limit: int = 64, max_length: int = 255) -> list[str]:
+            out: list[str] = []
+            if not isinstance(values, (list, tuple, set)):
+                return out
+            for entry in values:
+                if isinstance(entry, bool) or entry is None:
+                    continue
+                text = str(entry).strip()[:max_length]
+                if text and text not in out:
+                    out.append(text)
+                if len(out) >= limit:
+                    break
+            return out
+
         if result.title and editable("title") and not is_episode:
-            item.title = result.title
-            item.sort_title = to_sort_title(result.title)
+            title = str(result.title).strip()[:512]
+            if title:
+                item.title = title
+                item.sort_title = to_sort_title(title)
         if result.original_title and editable("original_title"):
-            item.original_title = result.original_title
+            item.original_title = str(result.original_title).strip()[:512] or None
         year = _safe_int(result.year)
         if year is not None and editable("year"):
             item.year = year
         if result.overview and editable("overview"):
-            item.overview = result.overview
-        if result.ratings and editable("ratings"):
+            item.overview = str(result.overview)
+        if isinstance(result.ratings, dict) and result.ratings and editable("ratings"):
             clean_ratings: dict[str, float] = {}
             for key, value in result.ratings.items():
                 if value is None:
                     continue
                 try:
                     number = float(value)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 if math.isfinite(number):
                     clean_ratings[str(key)] = round(max(0.0, min(10.0, number)), 4)
@@ -446,15 +469,23 @@ class MetadataService:
             if preferred is not None:
                 item.rating_value = float(preferred)
         if result.genres and editable("genres"):
-            item.genres = list(dict.fromkeys(result.genres))
+            cleaned = clean_terms(result.genres)
+            if cleaned:
+                item.genres = cleaned
         if result.tags and editable("tags"):
-            item.tags = list(dict.fromkeys(result.tags))
+            cleaned = clean_terms(result.tags)
+            if cleaned:
+                item.tags = cleaned
         if result.countries and editable("countries"):
-            item.countries = list(dict.fromkeys(result.countries))
+            cleaned = clean_terms(result.countries, max_length=120)
+            if cleaned:
+                item.countries = cleaned
         if result.premiere_date and editable("premiere_date"):
-            item.premiere_date = result.premiere_date
-            if not item.year and editable("year") and result.premiere_date[:4].isdigit():
-                item.year = int(result.premiere_date[:4])
+            premiere = str(result.premiere_date).strip()[:32]
+            if premiere:
+                item.premiere_date = premiere
+                if not item.year and editable("year") and premiere[:4].isdigit():
+                    item.year = int(premiere[:4])
         runtime_ms = _safe_int(result.runtime_ms)
         if (
             runtime_ms
@@ -464,12 +495,12 @@ class MetadataService:
             and not is_episode
         ):
             item.duration_ms = runtime_ms
-        if result.extra:
+        if isinstance(result.extra, dict) and result.extra:
             extra = dict(item.extra or {})
             for key, value in result.extra.items():
-                if key.startswith("_"):
+                if str(key).startswith("_"):
                     continue
-                extra[key] = value
+                extra[str(key)] = value
             item.extra = extra
         age_rating = _safe_int(result.age_rating)
         if age_rating is not None and editable("age_rating") and not item.age_rating:
@@ -518,7 +549,7 @@ class MetadataService:
                     follow_redirects=True,
                     max_redirects=5,
                     headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.9; +https://github.com/ThzxxArt/Solune)"
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.10; +https://github.com/ThzxxArt/Solune)"
                     },
                 ) as client,
                 client.stream("GET", str(url)) as response,
@@ -580,7 +611,8 @@ class MetadataService:
     async def _upsert_external_id(
         self, session: AsyncSession, item_id: str, provider: str, external_id: str, title: str
     ) -> None:
-        provider = normalize_external_provider(provider)
+        provider = normalize_external_provider(provider)[:64]
+        external_id = str(external_id or "").strip()[:128]
         if not provider or not external_id:
             return
         rows = (
@@ -607,12 +639,14 @@ class MetadataService:
     ) -> None:
         entries: list[tuple[str, str, str, str]] = []
         for member in cast or []:
-            name = (member.get("name") or "").strip()
+            if not isinstance(member, dict):
+                continue
+            name = str(member.get("name") or "").strip()[:128]
             if not name:
                 continue
-            role = (member.get("role") or "actor").strip() or "actor"
-            character = (member.get("character") or "").strip()[:255]
-            avatar = (member.get("avatar") or "").strip()
+            role = str(member.get("role") or "actor").strip()[:32] or "actor"
+            character = str(member.get("character") or "").strip()[:255]
+            avatar = str(member.get("avatar") or "").strip()
             entries.append((name, role, character, avatar))
         if not entries:
             return
@@ -699,7 +733,7 @@ class MetadataService:
             if overview and "overview" not in locked:
                 target.overview = overview
                 changed = True
-            air_date = str(info.get("air_date") or info.get("airDate") or "").strip()
+            air_date = str(info.get("air_date") or info.get("airDate") or "").strip()[:32]
             if air_date and "premiere_date" not in locked and "air_date" not in locked:
                 target.air_date = air_date
                 target.premiere_date = air_date
@@ -752,15 +786,19 @@ class MetadataService:
             locked = set(target.locked or [])
             changed = False
             if info.title and "title" not in locked:
-                target.title = info.title
-                target.sort_title = to_sort_title(info.title)
-                changed = True
+                title = str(info.title).strip()[:512]
+                if title:
+                    target.title = title
+                    target.sort_title = to_sort_title(title)
+                    changed = True
             if info.overview and "overview" not in locked:
-                target.overview = info.overview
+                target.overview = str(info.overview)
                 changed = True
             if info.air_date and "air_date" not in locked and "premiere_date" not in locked:
-                target.air_date = info.air_date
-                changed = True
+                air_date = str(info.air_date).strip()[:32]
+                if air_date:
+                    target.air_date = air_date
+                    changed = True
             if info.still_url and "backdrop" not in locked and (force or not target.backdrop):
                 data = await self._download_image(info.still_url)
                 if data:

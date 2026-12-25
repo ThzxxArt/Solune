@@ -1109,6 +1109,7 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
         assert health.status_code == 200 and health.json()["status"] == "ok"
         status = api.get("/api/v1/auth/status", user=None)
         assert status.json()["setupRequired"] is True
+        assert status.json()["allowRegistration"] is False
         setup = api.post(
             "/api/v1/auth/setup",
             user=None,
@@ -1124,6 +1125,14 @@ def run_system_test(*, results: Results, keep_frontends: bool = True) -> Results
         plugin_config(api, "metadata.douban", {"enabled": False})
         api.get("/api/v1/auth/me")
         api.patch("/api/v1/auth/me", json={"preferences": {"theme": "dark"}})
+        # Self-registration is disabled by default and can not bypass the initial admin setup.
+        register_disabled = api.post(
+            "/api/v1/auth/register",
+            user=None,
+            json={"username": "self-register", "password": "self-register-pass"},
+            expect=403,
+        )
+        assert register_disabled.json()["error"]["code"] == "registration_disabled"
 
         # Separate session for refresh/logout rotation tests.
         rotating = api.post(
@@ -2213,6 +2222,7 @@ def test_granian_runtime(workdir: Path) -> dict[str, Any]:
         port=free_port(),
         with_frontends=False,
         server_impl="granian",
+        extra_env={"SOLUNE_ALLOW_REGISTRATION": "true"},
     )
     server.start()
     client = httpx.Client(base_url=server.base_url, timeout=20.0)
@@ -2221,8 +2231,20 @@ def test_granian_runtime(workdir: Path) -> dict[str, Any]:
         if health.status_code != 200 or health.json().get("status") != "ok":
             raise SystemTestFailure(f"granian healthz failed: {health.status_code} {health.text}")
         status = client.get("/api/v1/auth/status")
-        if status.status_code != 200 or not status.json().get("setupRequired"):
+        if (
+            status.status_code != 200
+            or not status.json().get("setupRequired")
+            or not status.json().get("allowRegistration")
+        ):
             raise SystemTestFailure(f"granian auth status failed: {status.status_code} {status.text}")
+        early_register = client.post(
+            "/api/v1/auth/register",
+            json={"username": "granian-self", "password": "granian-self-12345"},
+        )
+        if early_register.status_code != 409 or early_register.json()["error"]["code"] != "setup_required":
+            raise SystemTestFailure(
+                f"granian registration before setup failed: {early_register.status_code} {early_register.text}"
+            )
         setup = client.post(
             "/api/v1/auth/setup",
             json={"username": "granian-admin", "password": "granian-pass-123"},
@@ -2230,10 +2252,36 @@ def test_granian_runtime(workdir: Path) -> dict[str, Any]:
         if setup.status_code != 200:
             raise SystemTestFailure(f"granian setup failed: {setup.status_code} {setup.text}")
         headers = {"Authorization": f"Bearer {setup.json()['accessToken']}"}
+        register = client.post(
+            "/api/v1/auth/register",
+            json={"username": "granian-self", "password": "granian-self-12345", "displayName": "自助用户"},
+        )
+        if register.status_code != 200 or register.json().get("user", {}).get("role") != "user":
+            raise SystemTestFailure(f"granian registration failed: {register.status_code} {register.text}")
+        self_headers = {"Authorization": f"Bearer {register.json()['accessToken']}"}
+        self_me = client.get("/api/v1/auth/me", headers=self_headers)
+        if self_me.status_code != 200 or self_me.json()["user"]["username"] != "granian-self":
+            raise SystemTestFailure(
+                f"granian registered session failed: {self_me.status_code} {self_me.text}"
+            )
+        duplicate = client.post(
+            "/api/v1/auth/register",
+            json={"username": "granian-self", "password": "granian-self-12345"},
+        )
+        if duplicate.status_code != 409 or duplicate.json()["error"]["code"] != "username_taken":
+            raise SystemTestFailure(
+                f"granian duplicate registration failed: {duplicate.status_code} {duplicate.text}"
+            )
         profiles = client.get("/api/v1/playback/profiles", headers=headers)
         if profiles.status_code != 200 or not profiles.json().get("items"):
             raise SystemTestFailure(f"granian API failed: {profiles.status_code} {profiles.text}")
-        return {"server": "granian", "healthz": "ok", "auth": "ok", "api": "ok"}
+        return {
+            "server": "granian",
+            "healthz": "ok",
+            "auth": "ok",
+            "registration": "ok",
+            "api": "ok",
+        }
     finally:
         client.close()
         server.stop()

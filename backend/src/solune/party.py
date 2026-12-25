@@ -215,6 +215,7 @@ class PartyManager:
         payload: dict[str, Any] = {
             "type": "sync",
             "roomId": room.id,
+            "itemId": room.item_id,
             "positionMs": self.current_position(room, now),
             "paused": room.paused,
             "at": int(now * 1000),

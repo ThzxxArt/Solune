@@ -2,6 +2,25 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.10] - 2026-12-25
+
+内核与内置插件核心功能增强与缺陷修复版本：聚焦插件 SQL 命名空间守卫与进程 RPC / 任务队列 / 播放进度并发可靠性、实时通道账号状态校验、音乐标签与合辑 / 多碟整理、字幕编码 / 语言与元数据边界容错、内置插件分页与畸形响应处理；新增可选自助注册 API，保持 `solune_api = 1.0` 兼容性不变。
+
+### 修复与增强
+
+- **插件运行时与内核安全**：`PluginDB` 拒绝 SQLite DQS 单引号字符串作为表名（覆盖 FROM / JOIN / INTO / UPDATE / REFERENCES / CREATE INDEX / 逗号连接与括号），彻底堵住命名空间绕过；`ProcessRpc.call` 在写入 stdin / 等待 `drain()` 阶段被取消时也清理 pending future，并将显式 `error` 载荷（含空串 / 0）按错误处理；`JobQueue` worker 捕获最终状态持久化异常不再整条 worker 退出，`retry` 与领取 / 取消共用 `_claim_lock`，`recover` 清理取消标记；`EventBus` 队列溢出丢弃关闭哨兵时记录真实事件；`StorageManager.path_for` 捕获后端构造 / 解析异常并返回不可用占位路径，拒绝声明式字典后端充当存储实现；`ImageService` 校验图片哈希键（防路径穿越）、原子写入源标记并在写入失败时清理临时文件；`WsHub` 票据上限 1024、按用户关闭全部实时连接并失效未用票据（禁用 / 删除 / 角色变更 / 重置密码时同步踢下线），WebSocket 连接时重新读取账号启用状态与当前角色；`solune create-admin` 校验用户名 3–32 位与密码 8–128 位，重置已有账号时撤销全部旧刷新令牌。
+- **认证与 API**：新增可选自助注册 `POST /api/v1/auth/register`（需 `SOLUNE_ALLOW_REGISTRATION=true`，不能绕过 `/auth/setup` 初始化顺序，创建普通用户、写审计日志并签发会话；未开放返回 403 `registration_disabled`，用户名冲突 409）；追更订阅仅允许剧集类顶层条目（否则 422 `not_a_series`）；收藏 / 追更 / 跳过标记改用方言原生原子 upsert（`DO NOTHING` / `DO UPDATE`），并发重复写入不再唯一约束冲突；播放进度 `PlaybackState` 改为方言原子 upsert，并发首次进度写入不再主键冲突且 `finished` 仅在 false→true 转换时 `playCount` 递增一次；社区跳过标记聚合排除已禁用账号并校验缓存探测值。
+- **扫描、音乐与字幕**：`read_audio_tags` 支持 MP4 / M4A 原子标签（`©nam` / `©ART` / `aART` / `©alb` / `trkn` / `disk` / `©day`）与 Vorbis 大写键，并从 tuple 曲目 / 碟号安全提取数字；音乐合辑在无 `album_artist` 标签时用 `Artist/Album` 目录的歌手目录归组，避免不同曲目歌手被拆成多张专辑；专辑 / 相册扫描结束同步 `extra.trackCount` / `extra.photoCount`（兼容旧 `photo_count` / `track_count` 序列化）；剧集同名年份匹配优先精确年份再回退无年份条目；外挂字幕匹配大小写不敏感并刷新已有字幕轨语言 / 格式 / 编解码；`decode_subtitle_bytes` 在 GB18030 与 Big5 同时可解时按文本合理性评分避免 Big5 乱码；`normalize_date` 校验真实日历日期，`chinese_to_int` 仅接受十进制数字。
+- **播放、元数据与辅助服务**：`intro_detect` 支持 `OP1` / `ED2` / `NCOP` / `NCED` 章节标题并在未知时长时跳过尾段抽帧，避免把头段误判为片尾；`AssistantService.local_interpret` 清理年份区间（`2020-2022` / `2020 2022` 年）与英文类型 / 填充词，纯年份类型查询不再把原句污染为关键词；元数据管线统一截断标题 / 原名 / 外部 ID / 流派标签与制片国家、强制字符串与类型白名单、过滤非有限评分与畸形演职员、非词典类型安全跳过，未识别数值不覆盖已有标签；海报评分归一化到有限 0–10 并忽略 NaN/Inf；投屏 DIDL `protocolInfo` MIME 属性转义；`probe` 容忍畸形 ffprobe streams / format / tags 与异常数值，子进程超时统一回收。
+- **内置插件**：`storage.cloud` 阿里云盘分页游标重复显式报错，115 重复页安全终止兼容不分页服务端，115 / 夸克跳过缺失目录 ID；`danmaku.dandanplay` 支持 `#RGB` 短十六进制颜色且不误改十进制颜色；`metadata.tmdb` 对畸形演职员 / 季 / 关键词 / 网络 / 语言 / 外部 ID / content_ratings 与 NaN/Inf 数值全面容错；`metadata.bangumi` / `metadata.douban` / `metadata.nfo` 校验年份 1800–2200，Bangumi 评分限有限 0–10，豆瓣补全协议相对海报地址；`api.playback` 进度锁 / 计数与 `party.sync` 补齐 `itemId`。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、品牌 Logo 版本徽章与锁文件（`uv.lock` 24 个 workspace 成员、`Cargo.lock` 的 `solune-desktop`、三个 `package-lock.json`）统一更新为 `0.1.10`；Android `versionCode 11` / `versionName 0.1.10`，iOS `CURRENT_PROJECT_VERSION 11` / `MARKETING_VERSION 0.1.10`；`verify_release.py` 新增品牌 Logo / 锁文件一致性校验（不改变 73 个源码标记计数）。
+- **测试**：后端新增 `backend/tests/test_v0110_kernel_plugin_improvements.py` 24 项回归测试（总 281 项，覆盖率见 `docs/测试报告.md`）；前端 608 项 Vitest、71 项 Playwright E2E 与 42 张视觉基线、7 项 Rust 单测、9 项 Android JVM 单测、真实服务器系统测试与单包 `solune` sdist/wheel 验收记录见 `docs/测试报告.md`。
+
+[0.1.10]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.10
+
 ## [0.1.9] - 2026-12-25
 
 内核与内置插件核心功能增强与缺陷修复版本：聚焦插件生命周期与运行时安全边界、后台任务队列竞态、媒体扫描多碟音乐与异常目录保护、播放决策/转码宽高适配、元数据/字幕/弹幕插件容错与凭据持久化；保持 `solune_api = 1.0` 兼容性不变。

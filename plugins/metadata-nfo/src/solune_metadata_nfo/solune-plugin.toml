@@ -1,7 +1,7 @@
 [plugin]
 id = "metadata.nfo"
 name = "本地 NFO 元数据"
-version = "0.1.9"
+version = "0.1.10"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 entry = "solune_metadata_nfo:plugin"

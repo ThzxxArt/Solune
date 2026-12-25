@@ -8,7 +8,9 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import case, select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..access import age_condition, is_admin, item_accessible, parental_limit
@@ -445,26 +447,51 @@ async def report_progress(body: ProgressRequest, ctx: CtxDep, db: DbDep, user: C
         file = files[0] if files else None
         file_id = file.id if file else None
 
-    state = await db.get(PlaybackState, (user.id, item.id))
+    existing = await db.get(PlaybackState, (user.id, item.id))
     now = utcnow()
-    if state is None:
-        state = PlaybackState(user_id=user.id, item_id=item.id, play_count=0, finished=False)
-        db.add(state)
     duration = (
-        body.durationMs or (file.duration_ms if file else 0) or item.duration_ms or state.duration_ms or 0
+        body.durationMs
+        or (file.duration_ms if file else 0)
+        or item.duration_ms
+        or (existing.duration_ms if existing else 0)
+        or 0
     )
-    was_finished = bool(state.finished)
     position = max(0, int(body.positionMs))
     if duration:
         position = min(position, int(duration))
-    state.file_id = file_id or state.file_id
-    state.position_ms = position
-    state.duration_ms = int(duration or 0)
-    state.finished = bool(body.finished)
-    if body.finished and not was_finished:
-        state.play_count = int(state.play_count or 0) + 1
-    state.updated_at = now
-    state.last_played_at = now
+    values: dict[str, Any] = {
+        "user_id": user.id,
+        "item_id": item.id,
+        "file_id": file_id or (existing.file_id if existing else None),
+        "position_ms": position,
+        "duration_ms": int(duration or 0),
+        "finished": bool(body.finished),
+        "play_count": 1 if body.finished else 0,
+        "updated_at": now,
+        "last_played_at": now,
+    }
+    bind = db.get_bind()
+    dialect = str(getattr(getattr(bind, "dialect", None), "name", "sqlite") or "sqlite").lower()
+    insert_fn = postgresql_insert if dialect in {"postgres", "postgresql"} else sqlite_insert
+    statement = insert_fn(PlaybackState).values(**values)
+    update_values: dict[str, Any] = {
+        "file_id": statement.excluded.file_id,
+        "position_ms": statement.excluded.position_ms,
+        "duration_ms": statement.excluded.duration_ms,
+        "finished": statement.excluded.finished,
+        "updated_at": statement.excluded.updated_at,
+        "last_played_at": statement.excluded.last_played_at,
+    }
+    if body.finished:
+        # Increment exactly once on the false -> true transition, atomically with the update.
+        update_values["play_count"] = PlaybackState.play_count + case(
+            (PlaybackState.finished.is_(False), 1), else_=0
+        )
+    statement = statement.on_conflict_do_update(
+        index_elements=[PlaybackState.user_id, PlaybackState.item_id],
+        set_=update_values,
+    )
+    await db.execute(statement)
 
     # Heartbeat for any active transcode sessions of this user on the same file.
     if file_id:
@@ -487,7 +514,13 @@ async def report_progress(body: ProgressRequest, ctx: CtxDep, db: DbDep, user: C
                 ctx.transcode.touch(playback.id)
 
     await db.commit()
-    await db.refresh(state)
+    state = (
+        await db.execute(
+            select(PlaybackState)
+            .where(PlaybackState.user_id == user.id, PlaybackState.item_id == item.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
     ctx.events.publish(
         "playback.sync",
         {

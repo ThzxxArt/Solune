@@ -151,6 +151,7 @@ class JobQueue:
                 job.status = "pending"
                 job.started_at = None
                 job.message = "已从上次中断中恢复"
+                self._cancelled.discard(job.id)
             if rows:
                 await session.commit()
         self._wakeup()
@@ -253,7 +254,9 @@ class JobQueue:
         return False
 
     async def retry(self, job_id: str) -> Job | None:
-        async with self._sessionmaker() as session:
+        # Serialize with ``_claim``/``cancel`` so a retried job cannot be claimed between
+        # our commit and refresh (which would leak a running state into the response).
+        async with self._claim_lock, self._sessionmaker() as session:
             job = await session.get(Job, job_id)
             if job is None or job.status not in {"failed", "cancelled"}:
                 return None
@@ -345,7 +348,14 @@ class JobQueue:
                 logger.exception("failed to claim job", queue=queue)
                 job = None
             if job is not None:
-                await self._run(job)
+                try:
+                    await self._run(job)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    # A persistent database error while persisting the final job state must
+                    # never kill the worker task itself; keep draining other queued jobs.
+                    logger.exception("job worker failed to finalize job", job_id=job.id, type=job.type)
                 continue
             self._wake.clear()
             with contextlib.suppress(TimeoutError):

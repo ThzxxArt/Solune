@@ -206,7 +206,12 @@ class StorageManager:
             return cached
         for stale in [k for k in self._cache if k[0] == key[0] and k[1] == key[1]]:
             self._drop_key(stale)
-        impl = record.impl
+        try:
+            impl = record.impl
+        except Exception:
+            return None
+        if impl is None or isinstance(impl, dict):
+            return None
         cache_root = self.cache_root / (storage_id or "default")
         if hasattr(impl, "for_config"):
             backend = impl.for_config(config or {}, cache_root=cache_root, storage_id=storage_id)
@@ -271,12 +276,12 @@ class StorageManager:
                 return safe_join(Path(root_path).expanduser(), rel_path)
             except ValueError:
                 return self._unavailable_path(rel_path)
-        backend = self.backend_for(
-            str(storage.plugin_id), dict(getattr(storage, "config", {}) or {}), storage_id=storage_id
-        )
-        if backend is None or not hasattr(backend, "resolve"):
-            return self._unavailable_path(rel_path)
         try:
+            backend = self.backend_for(
+                str(storage.plugin_id), dict(getattr(storage, "config", {}) or {}), storage_id=storage_id
+            )
+            if backend is None or not hasattr(backend, "resolve"):
+                return self._unavailable_path(rel_path)
             return await asyncio.to_thread(backend.resolve, root_path, rel_path)  # type: ignore[attr-defined]
         except Exception:
             return self._unavailable_path(rel_path)

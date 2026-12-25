@@ -156,7 +156,9 @@ def parse_nfo(content: str) -> dict[str, Any]:
         data["original_title"] = original_title
     year = _text(root, "year")
     if year and year[:4].isdigit():
-        data["year"] = int(year[:4])
+        parsed_year = int(year[:4])
+        if 1800 <= parsed_year <= 2200:
+            data["year"] = parsed_year
     overview = _text(root, "plot", "outline")
     if overview:
         data["overview"] = overview

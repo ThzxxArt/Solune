@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/verify_release.py
-    python3 scripts/verify_release.py --version 0.1.9
-    python3 scripts/verify_release.py --tag v0.1.9
+    python3 scripts/verify_release.py --version 0.1.10
+    python3 scripts/verify_release.py --tag v0.1.10
     python3 scripts/verify_release.py --print-version
 """
 
@@ -122,6 +122,82 @@ def collect_versions(repo: Path = REPO) -> dict[str, str]:
     return versions
 
 
+def _auxiliary_release_errors(repo: Path, version: str) -> list[str]:
+    """Check release metadata not counted among the 73 source markers.
+
+    Covers brand logos, npm/Cargo workspace locks and uv.lock workspace members so a
+    release cannot pass with stale lock metadata or a logo badge still showing the old
+    version.
+    """
+
+    errors: list[str] = []
+    for relative in (
+        "assets/branding/logo.svg",
+        "frontend/web/public/branding/logo.svg",
+        "frontend/admin/public/logo.svg",
+    ):
+        path = repo / relative
+        if not path.is_file():
+            errors.append(f"{relative} is missing")
+            continue
+        matches = sorted(
+            set(re.findall(r"VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)", path.read_text(encoding="utf-8")))
+        )
+        if matches != [version]:
+            errors.append(f"{relative} version badge: expected {version}, found {matches}")
+
+    for relative in (
+        "desktop/tauri/package-lock.json",
+        "e2e/package-lock.json",
+        "mobile/capacitor/package-lock.json",
+    ):
+        path = repo / relative
+        if not path.is_file():
+            errors.append(f"{relative} is missing")
+            continue
+        data = _read_json(path)
+        top = data.get("version")
+        if str(top) != version:
+            errors.append(f"{relative}: expected {version}, found {top}")
+        packages = data.get("packages")
+        root = packages.get("") if isinstance(packages, dict) else None
+        if isinstance(root, dict) and str(root.get("version")) != version:
+            errors.append(f"{relative} packages[''].version: expected {version}, found {root.get('version')}")
+
+    cargo_lock = repo / "desktop" / "tauri" / "src-tauri" / "Cargo.lock"
+    if not cargo_lock.is_file():
+        errors.append("desktop/tauri/src-tauri/Cargo.lock is missing")
+    else:
+        packages = tomllib.loads(cargo_lock.read_text(encoding="utf-8")).get("package", [])
+        matches = [pkg for pkg in packages if isinstance(pkg, dict) and pkg.get("name") == "solune-desktop"]
+        if len(matches) != 1:
+            errors.append(f"Cargo.lock solune-desktop package count: expected 1, found {len(matches)}")
+        elif str(matches[0].get("version")) != version:
+            errors.append(
+                f"Cargo.lock solune-desktop version: expected {version}, found {matches[0].get('version')}"
+            )
+
+    uv_lock = repo / "uv.lock"
+    if not uv_lock.is_file():
+        errors.append("uv.lock is missing")
+    else:
+        data = tomllib.loads(uv_lock.read_text(encoding="utf-8"))
+        members = (data.get("manifest") or {}).get("members") or []
+        versions = {
+            str(pkg.get("name")): str(pkg.get("version"))
+            for pkg in data.get("package", [])
+            if isinstance(pkg, dict)
+        }
+        if not members:
+            errors.append("uv.lock manifest.members is empty")
+        for member in members:
+            if versions.get(str(member)) != version:
+                errors.append(
+                    f"uv.lock workspace member {member}: expected {version}, found {versions.get(str(member))}"
+                )
+    return errors
+
+
 def check_release(
     repo: Path = REPO, *, expected: str | None = None, tag: str | None = None
 ) -> tuple[str, list[str]]:
@@ -154,6 +230,8 @@ def check_release(
         text = compose.read_text(encoding="utf-8")
         if f"ghcr.io/thzxxart/solune:{version}" not in text:
             errors.append(f"deploy/compose.yaml does not reference ghcr.io/thzxxart/solune:{version}")
+
+    errors.extend(_auxiliary_release_errors(repo, version))
 
     try:
         android_code = int(
