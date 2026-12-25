@@ -121,7 +121,8 @@ class ImageService:
             # Keep the source format for originals; callers serve the source file.
             return source if source.is_file() else None
         try:
-            stamp = int(source.stat().st_mtime)
+            stat = source.stat()
+            stamp = f"{stat.st_mtime_ns:x}-{stat.st_size:x}"
         except OSError:
             return None
         target = self._photos_dir / f"{file_id}_{stamp}_{size}.jpg"

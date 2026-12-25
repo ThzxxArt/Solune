@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune v0.1.8"
+USER_AGENT = "Solune v0.1.9"
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 _LANGUAGE_ALIASES = {
     "zh": "zh-cn",
@@ -72,9 +72,10 @@ def normalize_search(payload: Any, context: dict[str, Any]) -> list[dict[str, An
         if isinstance(features, dict):
             title = str(features.get("title") or features.get("movie_name") or "")
         language = str(attributes.get("language") or "")
+        release = str(attributes.get("release") or "")
         try:
             downloads = int(attributes.get("download_count") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             downloads = 0
         for file_row in files:
             if not isinstance(file_row, dict):
@@ -88,7 +89,7 @@ def normalize_search(payload: Any, context: dict[str, Any]) -> list[dict[str, An
                     "id": str(file_id),
                     "title": title or context_title,
                     "language": language,
-                    "release": str(attributes.get("release") or file_name),
+                    "release": release or file_name,
                     "format": file_name.rsplit(".", 1)[-1].lower() if "." in file_name else "",
                     "downloads": downloads,
                     "payload": {"file_id": file_id, "file_name": file_name, "language": language},
@@ -179,7 +180,7 @@ class OpenSubtitlesProvider:
         file_id_raw = payload.get("file_id") or result_id
         try:
             file_id = int(file_id_raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise RuntimeError("无效的 OpenSubtitles 文件 ID") from None
         response = await self.ctx.http.post(
             f"{self.base_url}/download",

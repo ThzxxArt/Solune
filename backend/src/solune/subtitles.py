@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import math
 import re
 from pathlib import Path
 
@@ -62,9 +63,13 @@ def _ass_time_to_vtt(value: str) -> str | None:
         seconds = float(parts[2])
     except (TypeError, ValueError, OverflowError):
         return None
-    if hours < 0 or minutes < 0 or seconds < 0:
+    if not (math.isfinite(seconds) and math.isfinite(hours) and math.isfinite(minutes)):
+        return None
+    if hours < 0 or minutes < 0 or seconds < 0 or hours > 100_000 or minutes > 100_000:
         return None
     total_ms = round((hours * 3600 + minutes * 60 + seconds) * 1000)
+    if not math.isfinite(total_ms) or total_ms > 10**12:
+        return None
     ms = total_ms % 1000
     secs = (total_ms // 1000) % 60
     mins = (total_ms // 60000) % 60
@@ -186,9 +191,10 @@ def srt_to_ass(content: str, *, title: str = "Solune") -> str:
         if cue_lines:
             cues.append((start, end, cue_lines))
         index += 1
+    safe_title = " ".join(str(title or "Solune").splitlines()).strip()[:120] or "Solune"
     header = [
         "[Script Info]",
-        f"Title: {title}",
+        f"Title: {safe_title}",
         "ScriptType: v4.00+",
         "WrapStyle: 0",
         "ScaledBorderAndShadow: yes",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import math
 import re
 from collections import Counter
 from typing import Any
@@ -528,6 +529,8 @@ async def similar_items(
                 if inspect.isawaitable(value):
                     value = await value
                 score = float(value)
+                if not math.isfinite(score):
+                    raise ValueError("non-finite similarity score")
             except Exception:
                 score = _default_similarity(base, cand)
         else:

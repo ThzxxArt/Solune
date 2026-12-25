@@ -164,6 +164,12 @@ def _lang_from_name(name: str) -> str:
     return ""
 
 
+def _file_stamp(file: MediaFile) -> str:
+    """Cache stamp sensitive to sub-second mtime and size changes."""
+
+    return f"{int(file.size or 0):x}-{int(float(file.mtime or 0) * 1_000_000):x}"
+
+
 async def _extract_embedded_subtitle(
     ctx: CtxDep,
     source: Path,
@@ -173,7 +179,12 @@ async def _extract_embedded_subtitle(
     target_format: str = "webvtt",
 ) -> str | None:
     if cache_path.is_file():
-        return cache_path.read_text(encoding="utf-8")
+        try:
+            cached = await asyncio.to_thread(cache_path.read_text, encoding="utf-8")
+        except (OSError, UnicodeError):
+            cached = ""
+        if cached.strip():
+            return cached
 
     args = [
         ctx.settings.ffmpeg,
@@ -274,9 +285,7 @@ async def get_subtitle(
     if not source.is_file():
         raise api_error(404, "subtitle_missing", "媒体文件不存在，无法提取内封字幕")
     if want_ass:
-        cache_ass = (
-            ctx.settings.cache_dir / "subtitles" / f"{file.id}_{stream.idx}_{int(file.mtime or 0)}.ass"
-        )
+        cache_ass = ctx.settings.cache_dir / "subtitles" / f"{file.id}_{stream.idx}_{_file_stamp(file)}.ass"
         ass_text = await _extract_embedded_subtitle(ctx, source, stream.idx, cache_ass, target_format="ass")
         if not ass_text:
             raise api_error(500, "subtitle_extract_failed", "内封字幕提取失败（可能是图形字幕）")
@@ -285,7 +294,7 @@ async def get_subtitle(
             media_type="text/x-ssa; charset=utf-8",
             headers={"Cache-Control": "private, max-age=86400"},
         )
-    cache_path = ctx.settings.cache_dir / "subtitles" / f"{file.id}_{stream.idx}_{int(file.mtime or 0)}.vtt"
+    cache_path = ctx.settings.cache_dir / "subtitles" / f"{file.id}_{stream.idx}_{_file_stamp(file)}.vtt"
     text = await _extract_embedded_subtitle(ctx, source, stream.idx, cache_path)
     if not text:
         raise api_error(500, "subtitle_extract_failed", "内封字幕提取失败（可能是图形字幕）")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 import contextlib
+import math
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -139,7 +140,7 @@ def parse_nfo(content: str) -> dict[str, Any]:
     text = (content or "").strip()
     if not text:
         return {}
-    upper = text[:8192].upper()
+    upper = text.upper()
     if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
         return {}
     try:
@@ -163,18 +164,19 @@ def parse_nfo(content: str) -> dict[str, Any]:
     if thumb:
         data["thumb"] = thumb
     rating = _text(root, "rating")
-    if not rating:
-        # Modern Kodi/Jellyfin NFOs nest ratings as
-        # <ratings><rating name="imdb" max="10"><value>8.3</value></rating></ratings>.
-        for nested in root.findall(".//ratings/rating"):
-            candidate = (nested.findtext("value") or "").strip()
-            if candidate:
-                rating = candidate
-                break
-    if rating:
+    rating_candidates = (
+        [rating]
+        if rating
+        else [(nested.findtext("value") or "").strip() for nested in root.findall(".//ratings/rating")]
+    )
+    for candidate in rating_candidates:
+        if not candidate:
+            continue
         with contextlib.suppress(ValueError):
-            value = float(rating.split("/")[0])
-            data["rating"] = max(0.0, min(10.0, value))
+            value = float(candidate.split("/")[0])
+            if math.isfinite(value):
+                data["rating"] = max(0.0, min(10.0, value))
+                break
     collection = root.find("set")
     collection_name = (collection.findtext("name") or "").strip() if collection is not None else ""
     if collection_name:

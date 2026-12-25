@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.8 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.9 (https://github.com/ThzxxArt/Solune)"
 _API_BASE = "/api/v2"
 
 
@@ -123,15 +123,20 @@ def pick_episode(payload: Any, context: dict[str, Any]) -> str | None:
 
 
 def _parse_color(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0xFFFFFF
     if isinstance(value, str):
         try:
-            number = int(value.lstrip("#"), 16) if any(c.isalpha() for c in value) else int(value)
-        except ValueError:
+            text = value.strip().lstrip("#")
+            number = int(text, 16) if any(c.isalpha() for c in text) else int(text)
+        except (ValueError, OverflowError):
             number = 0xFFFFFF
     else:
         try:
+            if isinstance(value, float) and not math.isfinite(value):
+                return 0xFFFFFF
             number = int(value or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             number = 0xFFFFFF
     return max(0, min(0xFFFFFF, number))
 
@@ -162,23 +167,26 @@ def parse_comments(payload: Any) -> list[dict[str, Any]]:
             if len(parts) >= 3:
                 try:
                     when = float(parts[0])
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     when = None
                 try:
-                    mode = int(float(parts[1]))
-                except (TypeError, ValueError):
+                    mode_value = float(parts[1])
+                    mode = int(mode_value) if math.isfinite(mode_value) else 1
+                except (TypeError, ValueError, OverflowError):
                     mode = 1
                 color = _parse_color(parts[2])
                 raw_text = row.get("m") if isinstance(row.get("m"), str) else None
         if when is None:
             try:
                 when = float(row.get("t") if row.get("t") is not None else row.get("time") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             raw_mode = row.get("m") if isinstance(row.get("m"), (int, float)) else row.get("mode")
             try:
+                if isinstance(raw_mode, float) and not math.isfinite(raw_mode):
+                    raise ValueError("non-finite mode")
                 mode = int(raw_mode if raw_mode is not None else 1)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 mode = 1
             color = _parse_color(row.get("c") if row.get("c") is not None else row.get("color", 0xFFFFFF))
             if isinstance(row.get("content"), str):

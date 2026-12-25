@@ -36,17 +36,22 @@ def strip_code_fence(text: str) -> str:
 
 def parse_json_object(text: str) -> dict[str, Any] | None:
     cleaned = strip_code_fence(text)
+    decoder = json.JSONDecoder()
     try:
-        value = json.loads(cleaned)
+        value, _end = decoder.raw_decode(cleaned)
+        if isinstance(value, dict):
+            return value
     except ValueError:
-        match = re.search(r"\{.*\}", cleaned, re.S)
-        if not match:
-            return None
+        pass
+    # Scan candidate object starts so prose / extra JSON fragments around the answer do not break parsing.
+    for match in re.finditer(r"\{", cleaned):
         try:
-            value = json.loads(match.group(0))
+            value, _end = decoder.raw_decode(cleaned[match.start() :])
         except ValueError:
-            return None
-    return value if isinstance(value, dict) else None
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
 
 
 def _string_list(value: Any, limit: int) -> list[str]:
@@ -54,7 +59,16 @@ def _string_list(value: Any, limit: int) -> list[str]:
         value = [value]
     if not isinstance(value, (list, tuple)):
         return []
-    return [str(item).strip() for item in value if str(item).strip()][:limit]
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (str, int, float)):
+            continue
+        text = str(item).strip()
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def normalize_interpretation(data: dict[str, Any]) -> dict[str, Any]:
@@ -64,9 +78,11 @@ def normalize_interpretation(data: dict[str, Any]) -> dict[str, Any]:
     genres = list(dict.fromkeys(_string_list(data.get("genres"), 12)))[:6]
 
     def _year(value: Any) -> int | None:
+        if isinstance(value, bool):
+            return None
         try:
             year = int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         return year if 1900 <= year <= 2100 else None
 

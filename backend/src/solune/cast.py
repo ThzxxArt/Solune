@@ -67,6 +67,9 @@ def _local_name(tag: str) -> str:
 def parse_device_description(xml_text: str, location: str) -> CastDevice | None:
     """Extract friendly name and AVTransport control URL from a UPnP description."""
 
+    upper = (xml_text or "").upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        return None
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError:

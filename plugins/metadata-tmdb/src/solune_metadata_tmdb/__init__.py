@@ -7,6 +7,7 @@ TMDB/IMDb/TVDB external IDs and a mapped age rating (content ratings).
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -173,8 +174,11 @@ class TmdbProvider:
                 continue
             iso = str(logo.get("iso_639_1") or "").lower()
             score = 2 if iso == lang else 1 if iso == "en" else 0
-            vote = float(logo.get("vote_average") or 0)
-            rank = (score, vote)
+            try:
+                vote = float(logo.get("vote_average") or 0)
+            except (TypeError, ValueError, OverflowError):
+                vote = 0.0
+            rank = (score, vote if math.isfinite(vote) else 0.0)
             if best is None or rank > best:
                 best = rank
                 best_path = str(logo["file_path"])

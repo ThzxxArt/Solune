@@ -27,6 +27,8 @@ class PartyMember:
     is_host: bool = False
     joined_at: float = field(default_factory=time.time)
     websocket: Any = None
+    # A user may have multiple tabs/devices connected to the same room.
+    sockets: set[Any] = field(default_factory=set, repr=False)
 
     def public(self) -> dict[str, Any]:
         return {"userId": self.user_id, "name": self.name, "isHost": self.is_host}
@@ -74,6 +76,20 @@ class PartyManager:
     def close(self, room_id: str) -> bool:
         return self._rooms.pop(room_id.upper(), None) is not None
 
+    @staticmethod
+    def _member_sockets(member: PartyMember) -> set[Any]:
+        sockets = set(member.sockets)
+        if member.websocket is not None:
+            sockets.add(member.websocket)
+        return sockets
+
+    def member_socket_count(self, room_id: str, user_id: str) -> int:
+        room = self.get(room_id)
+        if room is None:
+            return 0
+        member = room.members.get(user_id)
+        return len(self._member_sockets(member)) if member is not None else 0
+
     def cleanup(self, max_idle: float = ROOM_IDLE_SECONDS) -> int:
         """Drop empty rooms that have been idle for a while."""
 
@@ -81,7 +97,7 @@ class PartyManager:
         removed = 0
         for room_id in list(self._rooms):
             room = self._rooms[room_id]
-            connected = any(member.websocket is not None for member in room.members.values())
+            connected = any(self._member_sockets(member) for member in room.members.values())
             if not connected and now - room.updated_at > max_idle and now - room.created_at > max_idle:
                 self._rooms.pop(room_id, None)
                 removed += 1
@@ -105,11 +121,14 @@ class PartyManager:
         room = self.join(room_id, user_id=user_id, name=name)
         if room is None:
             return None
-        room.members[user_id].websocket = websocket
+        member = room.members[user_id]
+        if websocket is not None:
+            member.sockets.add(websocket)
+            member.websocket = websocket
         return room
 
-    def detach(self, room_id: str, user_id: str) -> PartyRoom | None:
-        """Mark a member's socket as gone; promote a new host if needed."""
+    def detach(self, room_id: str, user_id: str, *, websocket: Any = None) -> PartyRoom | None:
+        """Mark one socket (or the whole member when omitted) as gone; promote a new host if needed."""
 
         room = self.get(room_id)
         if room is None:
@@ -117,13 +136,29 @@ class PartyManager:
         member = room.members.get(user_id)
         if member is None:
             return room
-        # Only leave the room when the user has no other live socket.
-        member.websocket = None
+        if websocket is not None:
+            tracked = websocket in member.sockets
+            member.sockets.discard(websocket)
+            if member.websocket is websocket:
+                member.websocket = next(iter(member.sockets), None)
+            elif not tracked and member.websocket is not None and not member.sockets:
+                # Untracked legacy socket: only detach when it is the active one.
+                return room
+            if member.sockets or member.websocket is not None:
+                room.updated_at = time.time()
+                return room
+        else:
+            # Legacy call: remove the whole membership regardless of live sockets.
+            member.sockets.clear()
+            member.websocket = None
         if member.is_host:
             others = [m for m in room.members.values() if m.user_id != user_id]
             if others:
                 # Promote the earliest joined connected member (or the earliest member overall).
-                connected = sorted([m for m in others if m.websocket is not None], key=lambda m: m.joined_at)
+                connected = sorted(
+                    [m for m in others if self._member_sockets(m)],
+                    key=lambda m: m.joined_at,
+                )
                 pool = connected or sorted(others, key=lambda m: m.joined_at)
                 new_host = pool[0]
                 room.members.pop(user_id, None)
@@ -241,20 +276,25 @@ class PartyManager:
         self, room: PartyRoom, message: dict[str, Any], *, exclude: str | None = None
     ) -> None:
         targets = [
-            member
+            (member, websocket)
             for member in list(room.members.values())
-            if member.websocket is not None and member.user_id != exclude
+            if member.user_id != exclude
+            for websocket in self._member_sockets(member)
         ]
         if not targets:
             return
         results = await asyncio.gather(
-            *(self.send_to(member.websocket, message) for member in targets),
+            *(self.send_to(websocket, message) for _member, websocket in targets),
             return_exceptions=True,
         )
-        dead = [member.user_id for member, ok in zip(targets, results, strict=False) if ok is not True]
-        for user_id in dead:
+        dead = [
+            (member.user_id, websocket)
+            for (member, websocket), ok in zip(targets, results, strict=False)
+            if ok is not True
+        ]
+        for user_id, websocket in dead:
             with contextlib.suppress(Exception):
-                self.detach(room.id, user_id)
+                self.detach(room.id, user_id, websocket=websocket)
 
     async def broadcast_members(self, room: PartyRoom) -> None:
         await self.broadcast(

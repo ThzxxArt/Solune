@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.8"
+USER_AGENT = "Solune/0.1.9"
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 
 
@@ -33,8 +33,10 @@ def normalize_search(payload: Any, context: dict[str, Any]) -> list[dict[str, An
         file_entries = [item for item in file_list if isinstance(item, dict)] or [{}]
         try:
             downloads = int(row.get("vote_score") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             downloads = 0
+        title = str(row.get("videoname") or row.get("native_name") or context.get("title") or "")[:255]
+        release = str(row.get("videoname") or row.get("native_name") or "")[:255]
         for index, first_file in enumerate(file_entries):
             filename = str(
                 first_file.get("f_name")
@@ -50,14 +52,18 @@ def normalize_search(payload: Any, context: dict[str, Any]) -> list[dict[str, An
             out.append(
                 {
                     "id": result_id,
-                    "title": str(
-                        row.get("videoname") or row.get("native_name") or context.get("title") or ""
-                    ),
+                    "title": title,
                     "language": language,
-                    "release": str(row.get("videoname") or row.get("native_name") or filename),
+                    "release": release or filename,
                     "format": filename.rsplit(".", 1)[-1].lower() if "." in filename else "",
                     "downloads": downloads,
-                    "payload": {"id": row["id"], "file_name": filename, "index": index},
+                    "payload": {
+                        "id": row["id"],
+                        "file_name": filename,
+                        "index": index,
+                        "language": language,
+                        "release": release,
+                    },
                 }
             )
     return out
@@ -182,7 +188,7 @@ class AssrtProvider:
             raw_index = None
         try:
             wanted_index = int(raw_index) if raw_index not in (None, "") else None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             wanted_index = None
         if target is None and wanted_index is not None and 0 <= wanted_index < len(files):
             target = files[wanted_index]
@@ -210,8 +216,8 @@ class AssrtProvider:
         return {
             "content": content,
             "filename": filename,
-            "language": str(payload.get("language") or ""),
-            "title": str(payload.get("release") or ""),
+            "language": str(payload.get("language") or "")[:32],
+            "title": str(payload.get("release") or "")[:255],
         }
 
 

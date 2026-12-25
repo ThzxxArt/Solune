@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import event, text
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 FTS_DDL = (
@@ -62,3 +66,29 @@ async def ensure_fts(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         for statement in ddl:
             await conn.execute(text(statement))
+
+
+async def upsert_row(
+    session: AsyncSession,
+    model: Any,
+    values: dict[str, Any],
+    *,
+    index_elements: list[Any],
+    update_columns: list[str],
+) -> None:
+    """Insert or update a row atomically on SQLite and PostgreSQL.
+
+    Concurrent cache writers (plugin KV caches, metadata caches) race when they use a
+    SELECT-then-INSERT pattern; a single dialect-native ``ON CONFLICT DO UPDATE`` statement
+    avoids integrity errors and lost updates on both supported databases.
+    """
+
+    bind = session.get_bind()
+    dialect = str(getattr(getattr(bind, "dialect", None), "name", "sqlite") or "sqlite").lower()
+    insert_fn = postgresql_insert if dialect in {"postgres", "postgresql"} else sqlite_insert
+    statement = insert_fn(model).values(**values)
+    statement = statement.on_conflict_do_update(
+        index_elements=index_elements,
+        set_={column: getattr(statement.excluded, column) for column in update_columns},
+    )
+    await session.execute(statement)

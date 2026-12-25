@@ -1035,6 +1035,10 @@ async def admin_update_user(
         if body.disabled and user.role == "admin" and await _admin_count(db) <= 1:
             raise api_error(422, "last_admin", "不能禁用最后一个管理员")
         user.disabled = body.disabled
+        if body.disabled:
+            # Disabling an account must also revoke long-lived refresh tokens so
+            # re-enabling it later cannot silently resurrect old sessions.
+            await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
         changes["disabled"] = body.disabled
     if body.password:
         user.password_hash = await asyncio.to_thread(hash_password, body.password)

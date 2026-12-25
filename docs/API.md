@@ -131,7 +131,7 @@
 |---|---|---|
 | GET | `/search?q=&kind=&limit=&offset=` | 统一搜索（标题、别名、简介、类型、标签、演员/导演；支持拼音全拼/首字母与繁体）→ `{ query, items, total, limit, offset, hasMore }`；先按访问权限过滤再填充结果配额，候选窗口按需扩大 |
 | GET | `/search/suggest?q=&limit=` | 搜索联想（仅顶层条目，同样在过滤后补足可见结果） |
-| POST | `/search/assistant` | 自然语言搜索 `{ q, limit? }` → `{ query, interpretation: { provider, keywords, kinds, genres, yearFrom, yearTo, explanation }, items, total }`；已启用 AI 插件（`search.assistant`）时由模型解析，否则使用内置本地关键词/类型/年份启发式；解析出的类型/类型标签/年份与访问权限在检索阶段共同应用 |
+| POST | `/search/assistant` | 自然语言搜索 `{ q, limit? }` → `{ query, interpretation: { provider, keywords, kinds, genres, yearFrom, yearTo, explanation }, items, total }`；已启用 AI 插件（`search.assistant`）时由模型解析，否则使用内置本地关键词/类型/年份启发式；插件返回值统一归一化（关键词 / 类型 / 标签列表、年份区间排序与解释长度上限）；解析出的类型/类型标签/年份与访问权限在检索阶段共同应用 |
 
 检索实现：SQLite 下使用 FTS5（`media_fts` 存 jieba 搜索模式分词，`media_fts_py` 以 trigram 存全拼与首字母）；PostgreSQL 下自动启用适配层（普通表 + `to_tsvector('simple', text)` GIN 索引 + `to_tsquery` 排序，拼音列前缀索引），`ensure_fts` 按方言选择 DDL；统一再以 `LIKE` 子串兜底与 OpenCC `t2s` 繁简归一。受限媒体库与家长分级隐藏的条目不会占用可见结果名额，`hasMore` 表示扫描窗口内是否仍有更多已索引匹配。
 
@@ -188,10 +188,11 @@
 | 条件 | `mode` | 实际行为 |
 |---|---|---|
 | 容器、视频编码、音频编码均被客户端支持且分辨率不超限（同时校验客户端 `maxWidth` 与 `maxHeight`） | `direct` | 直链 `GET /media/files/{id}/stream?token=…`（HTTP Range） |
-| 视频编码兼容但容器或音频不兼容 | `remux` | ffmpeg `-c:v copy`（音频不兼容时 `-c:a aac`）输出 fMP4 HLS |
-| 视频编码不兼容或分辨率超限 | `transcode` | 优先使用探测到的硬件编码器（NVENC / QSV / AMF / VAAPI / VideoToolbox），失败或不可用时自动回退 `libx264` + AAC，输出 fMP4 HLS 并按档位限高限码率 |
+| 视频编码兼容但容器或音频不兼容（且分辨率未超限） | `remux` | ffmpeg `-c:v copy`（音频不兼容时 `-c:a aac`）输出 fMP4 HLS |
+| 视频编码不兼容或分辨率超限（分辨率限制优先于 remux） | `transcode` | 优先使用探测到的硬件编码器（NVENC / QSV / AMF / VAAPI / VideoToolbox），失败或不可用时自动回退 `libx264` + AAC，输出 fMP4 HLS 并按档位限高限码率 |
 
-- 转码档位：内置 `auto` / `1080p` / `720p` / `480p`，插件可通过 `transcode.profile` 覆盖或新增；`preferences.quality` 指定档位（`auto` 会结合带宽估算与源分辨率选择）。
+- 转码档位：内置 `auto` / `1080p` / `720p` / `480p`，插件可通过 `transcode.profile` 覆盖或新增；`preferences.quality` 指定档位（`auto` 会结合带宽估算、源宽高与客户端 `maxWidth` / `maxHeight` 选择）。
+- 缩放：源分辨率超过档位高度或客户端 `maxWidth` / `maxHeight` 上限时按源宽高比计算偶数输出尺寸（`scale=W:H`，同时满足高度与宽度上限）；非正 `maxWidth` / `maxHeight` 会被归一化，避免生成非法缩放参数。
 - 硬件加速：启动时执行 `detect_hardware` 探测可用编码器并逐个实测，VA-API 使用 `SOLUNE_HWACCEL_DEVICE`（默认 `/dev/dri/renderD128`）；`GET /admin/system` 与 `/admin/overview` 的 `hardware` 字段返回 `{ encoder, name, acceleration, hardware, availableEncoders }`。
 - 转码/重封装会话受 `SOLUNE_TRANSCODE_MAX_CONCURRENT` 并发槽位限制（超出会排队等待），在空闲 `transcode_idle_seconds`（默认 60 秒）后自动回收，目录为 `<data_dir>/transcodes/{playbackId}`。`GET /admin/system` 的 `transcode` 返回 `{ maxConcurrent, active, queued, sessions: [{ sessionId, state, mode, encoder, profileId, pid, elapsedSeconds, cpuSeconds, segments, bytes }] }`，按会话统计编码器负载与分片输出。
 - 直链 URL 中的 `token` 是当前登录凭据；HLS 清单内的分片 URI 为相对路径，自动继承路径中的会话 token。
@@ -208,10 +209,10 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/media/files/{fileId}/stream?token=` | 原始文件直链，支持单区间 `Range`（206 / 416） |
+| GET | `/media/files/{fileId}/stream?token=` | 原始文件直链，支持单区间 `Range`（206 / 416；空后缀 `bytes=-` 亦返回 416） |
 | GET | `/media/hls/{sessionId}/{token}/index.m3u8` | HLS 主清单（`application/vnd.apple.mpegurl`） |
 | GET | `/media/hls/{sessionId}/{token}/{init.mp4\|seg_00001.m4s…}` | fMP4 初始化段与媒体分片（只允许白名单文件名） |
-| GET | `/media/subtitles/{streamId}?token=&format=vtt\|ass` | 默认转 WebVTT；`format=ass` 返回原始 ASS/SSA（SRT 会转换为基础 ASS）供 JASSUB 渲染特效字幕；内封字幕通过 ffmpeg 提取并缓存；接口先校验条目访问权限，位图字幕（PGS / VobSub）对有权访问者返回 422 `subtitle_unsupported` |
+| GET | `/media/subtitles/{streamId}?token=&format=vtt\|ass` | 默认转 WebVTT；`format=ass` 返回原始 ASS/SSA（SRT 会转换为基础 ASS）供 JASSUB 渲染特效字幕；内封字幕通过 ffmpeg 提取并按文件大小 + 微秒级 mtime 缓存；接口先校验条目访问权限，位图字幕（PGS / VobSub）对有权访问者返回 422 `subtitle_unsupported` |
 | GET | `/items/{id}/subtitles/search?query=&language=` | 通过 `subtitle.provider` 插件（OpenSubtitles / 伪射手）搜索在线字幕：`{ itemId, items: [{ provider, id, title, language, release, format, downloads, payload }], providers, query }` |
 | POST | `/items/{id}/subtitles/download` | 下载并挂载字幕：`{ provider, resultId, payload? }` → `{ subtitle: { streamId, title, language, format, provider, url } }`；字幕文件写入缓存并创建外挂 `MediaStream` |
 | POST | `/media/subtitles/{streamId}/translate` | 通过 AI 插件翻译字幕：`{ targetLanguage, force? }` → `{ vtt, language, provider, cached }`；无可用模型返回 422 `translate_unavailable` |
@@ -241,8 +242,10 @@ WebSocket 消息（JSON 文本帧）：
 | 方向 | 消息 | 说明 |
 |---|---|---|
 | 客户端 → 服务端 | `{ "type": "control", "action": "play"\|"pause"\|"seek", "positionMs": 12345 }` | 仅房主有效；其他成员发送会收到 `error`（`code: "not_host"`） |
-| 客户端 → 服务端 | `{ "type": "chat", "text": "…" }` | 发送聊天消息（最长 300 字） |
+| 客户端 → 服务端 | `{ "type": "chat", "text": "…" }` | 发送聊天消息（最长 400 字） |
 | 客户端 → 服务端 | `{ "type": "sync_request" }` / `{ "type": "ping" }` | 请求当前同步状态 / 心跳 |
+
+同一账号可同时保持多个标签页 / 设备连接，成员与房主身份仅在该账号全部连接关闭后移除；房主离开后由最早加入的在线成员自动晋升。
 | 服务端 → 客户端 | `{ "type": "state", roomId, itemId, hostId, members, chats, positionMs, paused, at }` | 加入房间后的完整快照 |
 | 服务端 → 客户端 | `{ "type": "sync", roomId, itemId, hostId, positionMs, paused, at, by? }` | 房主播放 / 暂停 / 跳转时广播（`at` 为毫秒时间戳，客户端据此外推进度）；`sync_request` 的响应 |
 | 服务端 → 客户端 | `{ "type": "members", hostId, members }` | 成员加入 / 离开 |
@@ -261,7 +264,7 @@ WebSocket 消息（JSON 文本帧）：
 
 ## 8. 插件与前端扩展
 
-> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.8" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
+> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.9" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
@@ -287,10 +290,10 @@ WebSocket 消息（JSON 文本帧）：
 | PATCH | `/admin/items/{id}` | 手动编辑 `title/originalTitle/year/overview/genres/tags/locked/ageRating` |
 | GET | `/admin/items` | 条目查询（`q`、`status`、分页） |
 | GET / POST | `/admin/users` | 用户列表 / 新建 `{ username, password, displayName?, role }` |
-| PATCH / DELETE | `/admin/users/{id}` | 修改昵称/角色/禁用/重置密码、删除（含最后一名管理员与自身保护） |
+| PATCH / DELETE | `/admin/users/{id}` | 修改昵称/角色/禁用/重置密码、删除（含最后一名管理员与自身保护；禁用时同步撤销该用户刷新令牌，重新启用后旧会话不可恢复） |
 | GET | `/admin/plugins` | 插件清单、状态、权限、能力、配置 Schema、扩展点注册表 |
 | POST | `/admin/plugins/reload` | 重新扫描插件源（新落盘插件默认停用） |
-| POST | `/admin/plugins/{id}/enable\|disable\|restart` | 热启停 / 重启，返回最新插件条目 |
+| POST | `/admin/plugins/{id}/enable\|disable\|restart` | 热启停 / 重启，返回最新插件条目（插件生命周期操作全局串行；启用 / 重启统一校验 `solune_api` 兼容性；禁用会清理陈旧错误） |
 | PUT | `/admin/plugins/{id}/config` | 保存配置并热重启插件：`{ config: {…} }`；若热重启失败仍返回保存后的插件条目并带 `item.status: "error"` 与 `item.error`，管理后台会明确提示重启失败 |
 | GET | `/admin/jobs` | 任务列表：`status`、`type`、分页；响应含 `items,total,page,pageSize,types`（已注册任务类型用于筛选） |
 | GET | `/admin/jobs/{id}` | 单个任务 |

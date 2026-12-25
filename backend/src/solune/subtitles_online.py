@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import secrets
 from pathlib import Path
@@ -34,6 +35,15 @@ def _guess_format(filename: str, content: str) -> str:
     if "[Script Info]" in content[:2000] or "Dialogue:" in content[:4000]:
         return "ass"
     return "srt"
+
+
+def _online_subtitle_stem(provider: str, result_id: str, file_id: str) -> str:
+    """Deterministic, collision-resistant cache filename stem for an online subtitle."""
+
+    identity = f"{provider}_{result_id}_{file_id}"
+    safe_prefix = re.sub(r"[^a-zA-Z0-9._-]", "_", identity)[:64].strip("._") or "subtitle"
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    return f"{safe_prefix}_{digest}"
 
 
 class SubtitleSearchService:
@@ -177,7 +187,7 @@ class SubtitleSearchService:
             raise RuntimeError("字幕内容超过 2 MiB 大小限制")
         target_dir = self.ctx.settings.cache_dir / "subtitles" / "online"
         target_dir.mkdir(parents=True, exist_ok=True)
-        safe_id = re.sub(r"[^a-zA-Z0-9._-]", "_", f"{provider}_{result_id}_{file.id}")[:80]
+        safe_id = _online_subtitle_stem(provider, result_id, file.id)
         target = target_dir / f"{safe_id}.{fmt}"
         tmp = target.with_name(f"{target.name}.{secrets.token_hex(4)}.tmp")
         try:
@@ -266,6 +276,35 @@ class SubtitleSearchService:
         return await _extract_embedded_subtitle(self.ctx, source, stream.idx, cache_path)
 
 
+def _clean_terms(value: Any, limit: int, max_length: int = 100) -> list[str]:
+    if isinstance(value, str):
+        raw_values: list[Any] = [value]
+    elif isinstance(value, (list, tuple, set)):
+        raw_values = list(value)
+    else:
+        raw_values = []
+    out: list[str] = []
+    for entry in raw_values:
+        if isinstance(entry, bool) or not isinstance(entry, (str, int, float)):
+            continue
+        text = str(entry).strip()[:max_length]
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _clean_year(value: Any) -> int | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        year = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return year if 1800 <= year <= 2200 else None
+
+
 class AssistantService:
     """Natural-language search interpretation with a graceful local fallback."""
 
@@ -296,17 +335,18 @@ class AssistantService:
         for kind, words in self.KIND_WORDS.items():
             if any(word in lowered for word in words):
                 kinds.append(kind)
-        years = re.findall(r"(19\d{2}|20\d{2})", text)
-        year_from = int(years[0]) if years else None
-        year_to = int(years[-1]) if len(years) > 1 else None
+        years = sorted({int(value) for value in re.findall(r"(19\d{2}|20\d{2})", text)})
+        year_from = years[0] if years else None
+        year_to = years[-1] if len(years) > 1 else None
         cleaned = re.sub(
             r"(19\d{2}|20\d{2})\s*年?|电影|电视剧|剧集|综艺|短剧|短视频|音乐|专辑|相册|图片|照片|的|想看|推荐|一些|类似|关于",
             " ",
             text,
         )
-        keywords = [part for part in re.split(r"[\s,，。;；!！?？]+", cleaned) if part]
+        keywords = [part[:100] for part in re.split(r"[\s,，。;；!！?？]+", cleaned) if part]
         if not keywords:
-            keywords = [text] if text else []
+            keywords = [text[:100]] if text else []
+        keywords = keywords[:6]
         explanation = f"本地理解：关键词「{' '.join(keywords) or text}」"
         if kinds:
             explanation += f"，类型 {'/'.join(kinds)}"
@@ -332,14 +372,18 @@ class AssistantService:
                 logger.warning("search assistant failed", provider=name, error=str(exc))
                 continue
             if isinstance(result, dict) and result.get("keywords") is not None:
+                year_from = _clean_year(result.get("yearFrom"))
+                year_to = _clean_year(result.get("yearTo"))
+                if year_from is not None and year_to is not None and year_from > year_to:
+                    year_from, year_to = year_to, year_from
                 normalized = {
                     "provider": name,
-                    "keywords": [str(k) for k in (result.get("keywords") or [])][:8],
-                    "kinds": [str(k) for k in (result.get("kinds") or [])][:4],
-                    "genres": [str(g) for g in (result.get("genres") or [])][:6],
-                    "yearFrom": result.get("yearFrom"),
-                    "yearTo": result.get("yearTo"),
-                    "explanation": str(result.get("explanation") or ""),
+                    "keywords": _clean_terms(result.get("keywords"), 8),
+                    "kinds": _clean_terms(result.get("kinds"), 4, 64),
+                    "genres": _clean_terms(result.get("genres"), 6, 64),
+                    "yearFrom": year_from,
+                    "yearTo": year_to,
+                    "explanation": str(result.get("explanation") or "").strip()[:500],
                 }
                 return normalized
         return self.local_interpret(query)

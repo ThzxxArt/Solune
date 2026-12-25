@@ -147,13 +147,28 @@ def collect_profiles(registry: Any) -> dict[str, dict[str, Any]]:
     return profiles
 
 
+def _dimension(value: Any, default: int) -> int:
+    try:
+        number = int(value) if value not in (None, "", 0) else int(default)
+    except (TypeError, ValueError, OverflowError):
+        number = int(default)
+    return max(1, min(100000, number))
+
+
 def _pick_profile(
     file: MediaFile, caps: dict[str, Any], prefs: dict[str, Any], profiles: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
     requested = str(prefs.get("quality") or "auto")
     if requested != "auto" and requested in profiles:
         return profiles[requested]
-    desired = min(1080, int(file.height or 1080), int(caps.get("maxHeight") or 2160))
+    max_height = _dimension(caps.get("maxHeight"), 2160)
+    max_width = _dimension(caps.get("maxWidth"), 3840)
+    source_height = int(file.height or 0)
+    source_width = int(file.width or 0)
+    desired = min(1080, source_height or 1080, max_height)
+    if source_width > 0 and source_height > 0 and max_width < source_width:
+        # Fit the client's width box too so profile selection matches the real output size.
+        desired = min(desired, max(1, int(source_height * max_width / source_width)))
     bandwidth = caps.get("bandwidthKbps")
     if isinstance(bandwidth, (int, float)):
         if bandwidth < 1500:
@@ -205,8 +220,8 @@ def decide_playback(
     container = normalize_container_name(file.container)
     vcodec = normalize_codec(file.video_codec)
     acodec = normalize_codec(file.audio_codec)
-    max_height = int(caps.get("maxHeight") or 2160)
-    max_width = int(caps.get("maxWidth") or 3840)
+    max_height = _dimension(caps.get("maxHeight"), 2160)
+    max_width = _dimension(caps.get("maxWidth"), 3840)
     supports_hls = bool(caps.get("hls", True))
 
     reasons: list[dict[str, str]] = []
@@ -242,6 +257,18 @@ def decide_playback(
                     "detail": f"源视频编码 {file.video_codec} 不在客户端支持列表内",
                 }
             )
+        elif not resolution_ok:
+            # Resolution limits require real video scaling, so they take precedence over
+            # remux choices (video copy cannot satisfy a smaller client viewport).
+            mode = "transcode"
+            reasons.append(
+                {
+                    "code": "resolution_limit",
+                    "detail": (
+                        f"源分辨率 {file.width}×{file.height} 超过客户端上限 {max_width}×{max_height}"
+                    ),
+                }
+            )
         elif not container_ok:
             mode = "remux"
             reasons.append(
@@ -253,16 +280,6 @@ def decide_playback(
                 {
                     "code": "audio_codec_unsupported",
                     "detail": f"音频编码 {file.audio_codec} 不兼容，转码为 AAC",
-                }
-            )
-        elif not resolution_ok:
-            mode = "transcode"
-            reasons.append(
-                {
-                    "code": "resolution_limit",
-                    "detail": (
-                        f"源分辨率 {file.width}×{file.height} 超过客户端上限 {max_width}×{max_height}"
-                    ),
                 }
             )
         else:
@@ -309,6 +326,7 @@ def decide_playback(
             else None
         ),
         "_profileFull": profile,
+        "_maxWidth": max_width,
     }
 
 
@@ -325,6 +343,8 @@ def build_ffmpeg_args(
     has_video: bool = True,
     video_encoder: str = "libx264",
     hwaccel_device: str = "/dev/dri/renderD128",
+    source_width: int = 0,
+    max_width: int = 0,
 ) -> list[str]:
     """Build the ffmpeg argument vector for an HLS (fMP4) transcode or remux session."""
 
@@ -336,7 +356,37 @@ def build_ffmpeg_args(
     if has_video:
         args += ["-map", "0:v:0?"]
     args += ["-map", "0:a:0?", "-sn", "-dn"]
-    max_height = int(profile.get("max_height") or 1080)
+    max_height = _dimension(profile.get("max_height"), 1080)
+    try:
+        raw_max_width = int(max_width or 0)
+    except (TypeError, ValueError, OverflowError):
+        raw_max_width = 0
+    box_width = _dimension(raw_max_width, 0) if raw_max_width > 0 else 0
+    src_height = max(0, int(source_height or 0))
+    src_width = max(0, int(source_width or 0))
+    scale_filter: str | None = None
+    if has_video and not video_copy:
+        needs_height = src_height > max_height
+        needs_width = bool(box_width and src_width > box_width)
+        if needs_height or needs_width:
+            if src_width > 0 and src_height > 0:
+                ratio = min(
+                    1.0,
+                    max_height / src_height,
+                    (box_width / src_width) if box_width else 1.0,
+                )
+                target_w = max(2, (int(src_width * ratio) // 2) * 2)
+                target_h = max(2, (int(src_height * ratio) // 2) * 2)
+                if box_width and target_w > box_width:
+                    target_w = max(2, (box_width // 2) * 2)
+                if target_h > max_height:
+                    target_h = max(2, (max_height // 2) * 2)
+                scale_filter = f"scale={target_w}:{target_h}"
+            elif needs_width and box_width:
+                scale_filter = f"scale={max(2, (box_width // 2) * 2)}:-2"
+            elif needs_height:
+                scale_filter = f"scale=-2:{max_height}"
+    needs_scale = scale_filter is not None
     if has_video:
         if video_copy:
             args += ["-c:v", "copy"]
@@ -345,7 +395,6 @@ def build_ffmpeg_args(
             crf = str(profile.get("crf") or 23)
             maxrate = int(profile.get("maxrate_kbps") or 5000)
             rate = ["-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate * 2}k"]
-            needs_scale = bool(source_height and source_height > max_height)
             if encoder == "h264_nvenc":
                 args += [
                     "-c:v",
@@ -403,8 +452,8 @@ def build_ffmpeg_args(
                     "high",
                 ]
                 filters = ["format=nv12", "hwupload"]
-                if needs_scale:
-                    filters.insert(0, f"scale=-2:{max_height}")
+                if needs_scale and scale_filter:
+                    filters.insert(0, scale_filter)
                 args += ["-vf", ",".join(filters)]
             elif encoder == "h264_videotoolbox":
                 args += [
@@ -432,8 +481,8 @@ def build_ffmpeg_args(
                     "high",
                     *rate,
                 ]
-            if needs_scale and encoder != "h264_vaapi":
-                args += ["-vf", f"scale=-2:{max_height}"]
+            if needs_scale and encoder != "h264_vaapi" and scale_filter:
+                args += ["-vf", scale_filter]
     if audio_copy:
         args += ["-c:a", "copy"]
     else:
@@ -636,6 +685,8 @@ class TranscodeManager:
             has_video=bool(decision.get("hasVideo", True)),
             video_encoder=encoder,
             hwaccel_device=self.settings.hwaccel_device,
+            source_width=int(file.width or 0),
+            max_width=int(decision.get("_maxWidth") or 0),
         )
         log_path = hls_dir / "ffmpeg.log"
         with log_path.open("ab") as log_file:
@@ -901,6 +952,10 @@ def file_stream_response(request: Request, path: Path, media_type: str | None = 
         match = _RANGE_RE.match(range_header.strip())
         if match:
             start_s, end_s = match.groups()
+            if start_s == "" and end_s == "":
+                return Response(
+                    status_code=416, headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"}
+                )
             if start_s == "" and end_s:
                 length = int(end_s)
                 start = max(0, size - length)

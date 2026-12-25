@@ -278,7 +278,7 @@ class ProcessRpc:
                 )
                 continue
             request_id = message.get("id")
-            if not isinstance(request_id, (int, str)):
+            if isinstance(request_id, bool) or not isinstance(request_id, (int, str)):
                 logger.warning("invalid RPC request id from plugin", plugin=self.plugin_id)
                 continue
             future = self._pending.pop(request_id, None)
@@ -324,6 +324,10 @@ class ProcessRpc:
         except TimeoutError:
             self._pending.pop(request_id, None)
             raise RuntimeError(f"插件调用 {method} 超时") from None
+        except BaseException:
+            # Caller cancellation must not leave a stale pending future behind until close().
+            self._pending.pop(request_id, None)
+            raise
 
     async def close(self) -> None:
         process = self.process

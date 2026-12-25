@@ -62,10 +62,16 @@ class LocalStorageBackend:
         """Yield media files under ``root_path`` matching ``extensions``."""
 
         root = Path(root_path).expanduser().resolve()
+        self.last_walk_failures = set()
         if not root.is_dir():
             return
         patterns = compile_excludes(excludes)
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        errors: set[str] = self.last_walk_failures
+
+        def _record_error(exc: OSError) -> None:
+            errors.add(str(getattr(exc, "filename", "") or exc))
+
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_record_error):
             if should_cancel is not None and callable(should_cancel) and should_cancel():
                 return
             current = Path(dirpath)
@@ -91,6 +97,9 @@ class LocalStorageBackend:
                 try:
                     stat = full.stat()
                 except OSError:
+                    # A file we could not stat may still exist; protect the path from
+                    # being marked missing instead of silently treating it as deleted.
+                    errors.add(rel)
                     continue
                 if not stat.st_size:
                     continue
@@ -164,6 +173,12 @@ class StorageManager:
         """Close and forget cached backends for one storage instance (config change / delete)."""
 
         for key in [k for k in self._cache if k[0] == storage_id]:
+            self._drop_key(key)
+
+    def invalidate_plugin(self, plugin_id: str) -> None:
+        """Close and forget cached backends created by a plugin (disable / reload / uninstall)."""
+
+        for key in [k for k in self._cache if k[1] == str(plugin_id)]:
             self._drop_key(key)
 
     def close_all(self) -> None:

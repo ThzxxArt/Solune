@@ -128,8 +128,8 @@ async def party_socket(websocket: WebSocket, room_id: str) -> None:
     finally:
         current = party.get(room.id)
         member = current.members.get(user_id) if current is not None else None
-        if current is not None and member is not None and member.websocket is websocket:
-            remaining = party.detach(room.id, user_id)
-            if remaining is not None:
+        if current is not None and member is not None:
+            remaining = party.detach(room.id, user_id, websocket=websocket)
+            if remaining is not None and party.member_socket_count(remaining.id, user_id) == 0:
                 await party.broadcast_members(remaining)
                 await party.broadcast(remaining, party.sync_payload(remaining))

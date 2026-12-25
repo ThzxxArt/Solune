@@ -62,7 +62,8 @@ def parse_multistatus(
 ) -> list[tuple[str, str, bool, int, float]]:
     """Parse a WebDAV multistatus response into ``(href_url, rel_path, is_collection, size, mtime)``."""
 
-    if "<!DOCTYPE" in xml_text[:8192].upper() or "<!ENTITY" in xml_text[:8192].upper():
+    upper = xml_text.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
         raise ValueError("WebDAV XML 不允许 DOCTYPE/ENTITY 声明")
     try:
         root = ET.fromstring(xml_text)

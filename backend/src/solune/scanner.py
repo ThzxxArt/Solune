@@ -30,6 +30,7 @@ from .models import (
 from .naming import (
     NameParser,
     ParsedName,
+    chinese_to_int,
     fallback_title,
     is_special_dir,
     normalize_title,
@@ -86,6 +87,23 @@ _DISC_DIR_RE = re.compile(
 )
 
 
+def _parse_disc_dir(name: str) -> int | None:
+    """Return the disc number encoded in a ``Disc 2`` / ``第2碟`` directory name."""
+
+    text = (name or "").strip()
+    if not text or not _DISC_DIR_RE.match(text):
+        return None
+    digits = re.search(r"\d{1,2}", text)
+    if digits:
+        number = int(digits.group())
+        return number if number >= 1 else None
+    match = re.search(r"第\s*([0-9零〇一二三四五六七八九十两]+)\s*(?:碟|盘|张)", text)
+    if match:
+        number = chinese_to_int(match.group(1))
+        return number if number and number >= 1 else None
+    return None
+
+
 def media_class_for(ext: str, spec: KindSpec) -> str:
     if spec.structure == "photo_album" or ext in IMAGE_EXTS:
         return "image"
@@ -95,14 +113,25 @@ def media_class_for(ext: str, spec: KindSpec) -> str:
 
 
 def guess_language(label: str) -> str:
-    low = label.lower()
-    if any(k in low for k in ("zh-hant", "cht", ".tc", "繁", "zh-tw", "zh_hk")):
+    """Best-effort language tag from a subtitle suffix/filename.
+
+    Matching uses token boundaries so ordinary words such as ``machine`` or ``scene`` can
+    never be mistaken for ``chi`` / ``sc`` language markers.
+    """
+
+    raw = str(label or "")
+    low = raw.lower().replace("_", "-")
+
+    def has_token(pattern: str) -> bool:
+        return re.search(rf"(?:^|[^a-z0-9])(?:{pattern})(?=$|[^a-z0-9])", low) is not None
+
+    if "繁" in raw or has_token(r"zh-hant|zh-tw|zh-hk|cht|tc"):
         return "zh-Hant"
-    if any(k in low for k in ("zh-hans", "chs", ".sc", "简", "zh-cn", "chi", "中文")):
+    if "简" in raw or "中文" in raw or has_token(r"zh-hans|zh-cn|zh|chs|sc|chi|chinese"):
         return "zh-Hans"
-    if any(k in low for k in ("eng", "english", ".en", "英文")):
+    if "英文" in raw or has_token(r"eng|english|en"):
         return "en"
-    if any(k in low for k in ("jpn", "japanese", ".ja", "日文")):
+    if "日文" in raw or has_token(r"jpn|japanese|ja"):
         return "ja"
     return ""
 
@@ -959,13 +988,48 @@ class Scanner:
         disc_number = tags.get("disc")
         if not isinstance(disc_number, int) or disc_number < 1:
             disc_number = None
+        if disc_number is None:
+            disc_number = next(
+                (found for part in reversed(dir_parts) if (found := _parse_disc_dir(part)) is not None),
+                None,
+            )
         tr_kind = track_kind(spec.kind)
-        track = await self._find_child(
-            session,
-            tr_kind,
-            parent_id=album.id,
-            conditions=[func.lower(MediaItem.title) == track_title.lower()],
-        )
+        existing_tracks = [
+            row
+            for row in (
+                (
+                    await session.execute(
+                        select(MediaItem).where(
+                            MediaItem.parent_id == album.id,
+                            MediaItem.kind == tr_kind,
+                            MediaItem.deleted_at.is_(None),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        ]
+
+        def same_track(candidate: MediaItem) -> bool:
+            if (candidate.title or "").lower() != track_title.lower():
+                return False
+            candidate_disc: int | None = None
+            raw_disc = (candidate.extra or {}).get("disc")
+            if isinstance(raw_disc, int) and raw_disc >= 1:
+                candidate_disc = raw_disc
+            elif isinstance(raw_disc, str) and raw_disc.strip().isdigit():
+                parsed_disc = int(raw_disc.strip())
+                candidate_disc = parsed_disc if parsed_disc >= 1 else None
+            if candidate_disc != disc_number:
+                return False
+            return not (
+                track_number is not None
+                and candidate.episode_number is not None
+                and int(candidate.episode_number) != int(track_number)
+            )
+
+        track = next((candidate for candidate in existing_tracks if same_track(candidate)), None)
         if track is None:
             if track_number is None:
                 max_no = (

@@ -6,8 +6,13 @@ Credentials come from the per-storage config in the admin console and never leav
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import hashlib
 import json
+import os
+import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -18,7 +23,7 @@ import httpx
 from solune_plugin_sdk import Plugin, PluginContext
 from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
 
-USER_AGENT = "Solune/0.1.8"
+USER_AGENT = "Solune/0.1.9"
 
 
 def _timeout_seconds(config: dict[str, Any]) -> float:
@@ -119,8 +124,49 @@ class AliyunAdapter(CloudAdapter):
         )
         self.drive_id = str(self.config.get("drive_id") or "")
         self._access_token = str(self.config.get("access_token") or "")
-        self._refresh_token = str(self.config.get("refresh_token") or "")
+        self._seed_refresh_token = str(self.config.get("refresh_token") or "").strip()
+        self._refresh_token = self._seed_refresh_token
         self._token_time = time.monotonic() if self._access_token else 0.0
+        self._token_lock = threading.Lock()
+        self._token_store_path: Path | None = None
+        cache_root = str(self.config.get("_cache_root") or "").strip()
+        if cache_root:
+            storage_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(self.config.get("_storage_id") or "default"))
+            self._token_store_path = Path(cache_root) / f".aliyun-token-{storage_id[:48]}.json"
+            self._load_persisted_refresh_token()
+
+    def _seed_digest(self) -> str:
+        return hashlib.sha256(self._seed_refresh_token.encode("utf-8")).hexdigest()
+
+    def _load_persisted_refresh_token(self) -> None:
+        path = self._token_store_path
+        if path is None or not self._seed_refresh_token or not path.is_file():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        saved = data.get("refresh_token")
+        if isinstance(saved, str) and saved.strip() and data.get("seed_hash") == self._seed_digest():
+            self._refresh_token = saved.strip()
+
+    def _save_persisted_refresh_token(self) -> None:
+        path = self._token_store_path
+        if path is None or not self._seed_refresh_token:
+            return
+        payload = {"seed_hash": self._seed_digest(), "refresh_token": self._refresh_token}
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            with contextlib.suppress(OSError):
+                tmp.chmod(0o600)
+            tmp.replace(path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -130,36 +176,40 @@ class AliyunAdapter(CloudAdapter):
         }
 
     def _ensure_token(self, *, force: bool = False) -> None:
-        if not force and self._access_token and time.monotonic() - self._token_time < 1800:
-            return
-        refresh = self._refresh_token.strip()
-        if not refresh:
-            raise RuntimeError("阿里云盘存储缺少 refresh_token")
-        response = self.client.post(
-            self.auth_url,
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh,
-                "client_id": str(self.config.get("client_id") or "solune"),
-            },
-        )
-        if response.status_code >= 400:
-            raise RuntimeError(f"阿里云盘刷新令牌失败（HTTP {response.status_code}）")
-        data = response.json()
-        token = data.get("access_token")
-        if not token:
-            raise RuntimeError("阿里云盘未返回 access_token")
-        self._access_token = str(token)
-        rotated = data.get("refresh_token")
-        if rotated:
-            self._refresh_token = str(rotated)
-        self._token_time = time.monotonic()
+        with self._token_lock:
+            if not force and self._access_token and time.monotonic() - self._token_time < 1800:
+                return
+            refresh = self._refresh_token.strip()
+            if not refresh:
+                raise RuntimeError("阿里云盘存储缺少 refresh_token")
+            response = self.client.post(
+                self.auth_url,
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh,
+                    "client_id": str(self.config.get("client_id") or "solune"),
+                },
+            )
+            if response.status_code >= 400:
+                raise RuntimeError(f"阿里云盘刷新令牌失败（HTTP {response.status_code}）")
+            data = response.json()
+            token = data.get("access_token")
+            if not token:
+                raise RuntimeError("阿里云盘未返回 access_token")
+            self._access_token = str(token)
+            rotated = data.get("refresh_token")
+            if rotated and str(rotated).strip() != self._refresh_token:
+                self._refresh_token = str(rotated).strip()
+                self._save_persisted_refresh_token()
+            self._token_time = time.monotonic()
 
     def _post_api(self, url: str, body: dict[str, Any]) -> Any:
         self._ensure_token()
+        token_snapshot = self._access_token
         response = self.client.post(url, json=body, headers=self._headers())
         if response.status_code in (401, 403) and self._refresh_token.strip():
-            self._ensure_token(force=True)
+            # Only force a refresh when another thread has not already rotated the access token.
+            self._ensure_token(force=self._access_token == token_snapshot)
             response = self.client.post(url, json=body, headers=self._headers())
         return response
 
@@ -615,7 +665,12 @@ class CloudBackend(RemoteCacheBackend):
         if adapter is None:
             if provider not in ADAPTERS:
                 raise ValueError("云盘存储 provider 必须是 aliyun / 115 / quark")
-            adapter = ADAPTERS[provider](self.config)
+            adapter_config = {
+                **self.config,
+                "_cache_root": str(cache_root),
+                "_storage_id": storage_id,
+            }
+            adapter = ADAPTERS[provider](adapter_config)
         self.adapter = adapter
         self.provider = provider or getattr(adapter, "provider", "")
 

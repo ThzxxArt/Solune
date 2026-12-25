@@ -11,6 +11,7 @@ from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 import httpx
 import structlog
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from solune_plugin_sdk import EpisodeInfo, MetadataCandidate, MetadataQuery, MetadataResult
 
+from .db import upsert_row
 from .kinds import episode_kind
 from .models import (
     ExternalId,
@@ -63,19 +65,22 @@ def normalize_external_provider(provider: str) -> str:
 
 
 def _safe_int(value: Any) -> int | None:
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
     try:
-        return float(value) if value not in (None, "") else default
-    except (TypeError, ValueError):
+        number = float(value) if value not in (None, "") else default
+    except (TypeError, ValueError, OverflowError):
         return default
+    return number if math.isfinite(number) else default
 
 
 def title_similarity(a: str, b: str) -> float:
@@ -126,7 +131,12 @@ class MetadataService:
             if not hasattr(impl, "search") or not hasattr(impl, "fetch"):
                 continue
             kinds = record.meta.get("kinds") or []
-            if kinds and kind not in kinds:
+            if isinstance(kinds, str):
+                kinds = [kinds]
+            if not isinstance(kinds, (list, tuple, set)):
+                kinds = []
+            allowed = {str(entry) for entry in kinds if str(entry)}
+            if allowed and kind not in allowed:
                 continue
             out.append((record.name, impl))
         return out
@@ -412,8 +422,9 @@ class MetadataService:
             item.sort_title = to_sort_title(result.title)
         if result.original_title and editable("original_title"):
             item.original_title = result.original_title
-        if result.year and editable("year"):
-            item.year = int(result.year)
+        year = _safe_int(result.year)
+        if year is not None and editable("year"):
+            item.year = year
         if result.overview and editable("overview"):
             item.overview = result.overview
         if result.ratings and editable("ratings"):
@@ -442,15 +453,17 @@ class MetadataService:
             item.countries = list(dict.fromkeys(result.countries))
         if result.premiere_date and editable("premiere_date"):
             item.premiere_date = result.premiere_date
-            if not item.year and result.premiere_date[:4].isdigit():
+            if not item.year and editable("year") and result.premiere_date[:4].isdigit():
                 item.year = int(result.premiere_date[:4])
+        runtime_ms = _safe_int(result.runtime_ms)
         if (
-            result.runtime_ms
+            runtime_ms
+            and runtime_ms > 0
             and editable("duration_ms")
             and (item.duration_ms == 0 or force)
             and not is_episode
         ):
-            item.duration_ms = int(result.runtime_ms)
+            item.duration_ms = runtime_ms
         if result.extra:
             extra = dict(item.extra or {})
             for key, value in result.extra.items():
@@ -458,8 +471,9 @@ class MetadataService:
                     continue
                 extra[key] = value
             item.extra = extra
-        if result.age_rating is not None and editable("age_rating") and not item.age_rating:
-            item.age_rating = max(0, min(21, int(result.age_rating)))
+        age_rating = _safe_int(result.age_rating)
+        if age_rating is not None and editable("age_rating") and not item.age_rating:
+            item.age_rating = max(0, min(21, age_rating))
 
         await self._apply_artwork(session, item, result, force=force)
         if result.cast:
@@ -494,21 +508,31 @@ class MetadataService:
     async def _download_image(self, url: str) -> bytes | None:
         if not url:
             return None
+        parsed = urlparse(str(url))
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
         try:
             async with (
                 httpx.AsyncClient(
                     timeout=httpx.Timeout(20.0, connect=8.0),
                     follow_redirects=True,
+                    max_redirects=5,
                     headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.8; +https://github.com/ThzxxArt/Solune)"
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.9; +https://github.com/ThzxxArt/Solune)"
                     },
                 ) as client,
-                client.stream("GET", url) as response,
+                client.stream("GET", str(url)) as response,
             ):
                 if response.status_code != 200:
                     return None
                 content_type = response.headers.get("content-type", "")
                 if content_type and not content_type.startswith("image/"):
+                    return None
+                try:
+                    declared = int(response.headers.get("content-length") or 0)
+                except (TypeError, ValueError):
+                    declared = 0
+                if declared > MAX_IMAGE_BYTES:
                     return None
                 chunks: list[bytes] = []
                 size = 0
@@ -539,10 +563,12 @@ class MetadataService:
                 url = getattr(result, url_attr)
                 if not url:
                     continue
+                # Existing posters are kept unless the caller explicitly forces a refresh;
+                # scanner-generated video-frame backdrops may still be replaced by metadata.
                 if field == "poster" and getattr(item, field) and not force:
                     continue
                 data = await self._download_image(url)
-            if not data:
+            if not data or len(data) > MAX_IMAGE_BYTES:
                 continue
             try:
                 key = await asyncio.to_thread(self.ctx.images.import_bytes, data)
@@ -781,11 +807,15 @@ class MetadataService:
     ) -> None:
         expires = utcnow() + timedelta(days=ttl_days)
         storage_key = self._cache_storage_key(key)
-        row = await session.get(MetadataCache, storage_key)
-        if row is None:
-            session.add(
-                MetadataCache(key=storage_key, provider=provider, payload=payload, expires_at=expires)
-            )
-        else:
-            row.payload = payload
-            row.expires_at = expires
+        await upsert_row(
+            session,
+            MetadataCache,
+            {
+                "key": storage_key,
+                "provider": provider,
+                "payload": payload,
+                "expires_at": expires,
+            },
+            index_elements=[MetadataCache.key],
+            update_columns=["provider", "payload", "expires_at"],
+        )

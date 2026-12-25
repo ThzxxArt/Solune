@@ -14,7 +14,7 @@ from solune_plugin_sdk import (
     PluginContext,
 )
 
-USER_AGENT = "Solune/0.1.8 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.9 (https://github.com/ThzxxArt/Solune)"
 SUBJECT_TYPE_ANIME = 2
 SUBJECT_TYPE_LIVE_ACTION = 6
 SUBJECT_TYPES_BY_KIND = {
@@ -26,6 +26,7 @@ SUBJECT_TYPES_BY_KIND = {
 EPISODE_PAGE_SIZE = 100
 MAX_EPISODE_PAGES = 20
 SEARCH_CACHE_TTL = 7 * 86400
+SUBJECT_CACHE_TTL = 7 * 86400
 
 
 def _year(value: Any) -> int | None:
@@ -216,21 +217,25 @@ class BangumiProvider:
         episodes: list[EpisodeInfo] = []
         seen: set[tuple[int, int]] = set()
         for page in range(MAX_EPISODE_PAGES):
-            response = await self.ctx.http.get(
-                f"{self.base_url}/v0/episodes",
-                params={
-                    "subject_id": external_id,
-                    "type": 0,
-                    "limit": EPISODE_PAGE_SIZE,
-                    "offset": page * EPISODE_PAGE_SIZE,
-                },
-                headers=self._headers(),
-            )
-            if response.status_code >= 400:
-                break
             try:
+                response = await self.ctx.http.get(
+                    f"{self.base_url}/v0/episodes",
+                    params={
+                        "subject_id": external_id,
+                        "type": 0,
+                        "limit": EPISODE_PAGE_SIZE,
+                        "offset": page * EPISODE_PAGE_SIZE,
+                    },
+                    headers=self._headers(),
+                )
+                if response.status_code >= 400:
+                    break
                 payload = response.json()
-            except ValueError:
+            except Exception as exc:
+                # Keep episodes fetched from earlier pages when a later page fails/times out.
+                self.ctx.logger.warning(
+                    "bangumi episodes page failed", id=external_id, page=page, error=str(exc)
+                )
                 break
             rows = payload.get("data") if isinstance(payload, dict) else None
             batch = [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
@@ -247,18 +252,25 @@ class BangumiProvider:
     async def fetch(self, candidate: MetadataCandidate) -> MetadataResult | None:
         if not self._enabled() or not candidate.external_id:
             return None
-        try:
-            response = await self.ctx.http.get(
-                f"{self.base_url}/v0/subjects/{candidate.external_id}", headers=self._headers()
-            )
-            if response.status_code >= 400:
-                return None
-            result = parse_subject(response.json(), external_id=candidate.external_id)
-        except Exception as exc:
-            self.ctx.logger.warning("bangumi fetch failed", error=str(exc))
-            return None
+        cache_key = f"bangumi:subject:{self.base_url}:{candidate.external_id}"
+        cached = await self.ctx.kv.get(cache_key)
+        payload: Any = cached if isinstance(cached, dict) else None
+        result = parse_subject(payload, external_id=candidate.external_id) if payload is not None else None
         if result is None:
-            return None
+            try:
+                response = await self.ctx.http.get(
+                    f"{self.base_url}/v0/subjects/{candidate.external_id}", headers=self._headers()
+                )
+                if response.status_code >= 400:
+                    return None
+                payload = response.json()
+                result = parse_subject(payload, external_id=candidate.external_id)
+            except Exception as exc:
+                self.ctx.logger.warning("bangumi fetch failed", error=str(exc))
+                return None
+            if result is None:
+                return None
+            await self.ctx.kv.set(cache_key, payload, ttl_seconds=SUBJECT_CACHE_TTL)
         try:
             result.episodes = await self._fetch_episodes(candidate.external_id)
         except Exception as exc:

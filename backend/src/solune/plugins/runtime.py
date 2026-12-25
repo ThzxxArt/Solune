@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import inspect
 import re
 from dataclasses import dataclass, field
+from datetime import timedelta
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -28,6 +30,7 @@ from solune_plugin_sdk import (
     manifest_permissions,
 )
 
+from ..db import upsert_row
 from ..events import EventBus
 from ..jobs import TaskRegistry
 from ..models import KvCache, PluginConfig, PluginRecord, as_utc, utcnow
@@ -449,7 +452,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.8 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.9 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:
@@ -498,6 +501,9 @@ class GuardedHttp:
             if not location:
                 return last_response
             next_url = str(httpx.URL(current_url).join(location))
+            # Query parameters belong to the original request. Re-applying ``params`` on every
+            # hop would leak API keys / tokens to the redirect target (even cross-host).
+            request_kwargs.pop("params", None)
             if last_response.status_code == 303 or (
                 last_response.status_code in {301, 302} and current_method not in {"GET", "HEAD"}
             ):
@@ -565,23 +571,21 @@ class PluginKV:
             return value.get("v", default) if isinstance(value, dict) and "v" in value else default
 
     async def set(self, key: str, value: Any, ttl_seconds: int | None = None) -> None:
-        from datetime import timedelta
-
+        storage_key = self._key(key)
         expires = utcnow() + timedelta(seconds=ttl_seconds) if ttl_seconds else None
         async with self._sessionmaker() as session:
-            existing = await session.get(KvCache, self._key(key))
-            if existing is None:
-                session.add(
-                    KvCache(
-                        key=self._key(key),
-                        plugin_id=self.plugin_id,
-                        value={"v": value},
-                        expires_at=expires,
-                    )
-                )
-            else:
-                existing.value = {"v": value}
-                existing.expires_at = expires
+            await upsert_row(
+                session,
+                KvCache,
+                {
+                    "key": storage_key,
+                    "plugin_id": self.plugin_id,
+                    "value": {"v": value},
+                    "expires_at": expires,
+                },
+                index_elements=[KvCache.key],
+                update_columns=["value", "expires_at"],
+            )
             await session.commit()
 
 
@@ -631,6 +635,7 @@ class PluginRuntime:
         self._discovered: dict[str, DiscoveredPlugin] = {}
         self._states: dict[str, PluginState] = {}
         self._app: Any = None
+        self._lifecycle_lock = asyncio.Lock()
 
     # -- discovery -------------------------------------------------------------
 
@@ -748,155 +753,163 @@ class PluginRuntime:
     # -- startup / shutdown ------------------------------------------------------
 
     async def start_all(self, app: Any) -> None:
-        self._app = app
-        found = self.discover()
-        async with self.ctx.sessionmaker() as session:
-            existing = {rec.id: rec for rec in (await session.execute(select(PluginRecord))).scalars().all()}
-            for pid, discovered in found.items():
-                meta = discovered.manifest["plugin"]
-                perms = manifest_permissions(discovered.manifest)
-                record = existing.get(pid)
-                if record is None:
-                    record = PluginRecord(
-                        id=pid,
-                        version=str(meta.get("version", "0.0.0")),
-                        enabled=(discovered.source == "builtin" and discovered.error is None),
+        async with self._lifecycle_lock:
+            self._app = app
+            found = self.discover()
+            async with self.ctx.sessionmaker() as session:
+                existing = {
+                    rec.id: rec for rec in (await session.execute(select(PluginRecord))).scalars().all()
+                }
+                for pid, discovered in found.items():
+                    meta = discovered.manifest["plugin"]
+                    perms = manifest_permissions(discovered.manifest)
+                    record = existing.get(pid)
+                    if record is None:
+                        record = PluginRecord(
+                            id=pid,
+                            version=str(meta.get("version", "0.0.0")),
+                            enabled=(discovered.source == "builtin" and discovered.error is None),
+                            manifest=discovered.manifest,
+                            permissions=perms,
+                            source=discovered.source,
+                            path=discovered.path,
+                            status="discovered",
+                        )
+                        session.add(record)
+                    else:
+                        record.version = str(meta.get("version", "0.0.0"))
+                        record.manifest = discovered.manifest
+                        record.permissions = perms
+                        record.source = discovered.source
+                        record.path = discovered.path
+                    self._states[pid] = PluginState(
+                        record=record,
                         manifest=discovered.manifest,
-                        permissions=perms,
+                        plugin=discovered.obj,
                         source=discovered.source,
-                        path=discovered.path,
-                        status="discovered",
+                        ui_dir=Path(discovered.path) if discovered.path else None,
                     )
-                    session.add(record)
-                else:
-                    record.version = str(meta.get("version", "0.0.0"))
-                    record.manifest = discovered.manifest
-                    record.permissions = perms
-                    record.source = discovered.source
-                    record.path = discovered.path
-                self._states[pid] = PluginState(
-                    record=record,
-                    manifest=discovered.manifest,
-                    plugin=discovered.obj,
-                    source=discovered.source,
-                    ui_dir=Path(discovered.path) if discovered.path else None,
-                )
-            await session.commit()
+                await session.commit()
 
-        for state in self._topo_order():
-            pid = state.record.id
-            discovered = found[pid]
-            if discovered.error:
-                # Surface broken imports/manifests immediately instead of showing a silent disabled entry.
-                msg = discovered.error
-                state.status = "error"
-                state.error = msg
-                await self._set_status(pid, "error", msg)
-                continue
-            if not state.record.enabled:
-                state.status = "disabled"
-                continue
-            if not is_api_compatible(state.manifest):
-                msg = (
-                    f"plugin requires solune_api {state.manifest['plugin'].get('solune_api')!r}, "
-                    "which is incompatible with this kernel"
-                )
-                state.status = "error"
-                state.error = msg
-                await self._set_status(pid, "error", msg)
-                continue
-            await self._start_plugin(state)
+            for state in self._topo_order():
+                pid = state.record.id
+                discovered = found[pid]
+                if discovered.error:
+                    # Surface broken imports/manifests immediately instead of showing a silent disabled entry.
+                    msg = discovered.error
+                    state.status = "error"
+                    state.error = msg
+                    await self._set_status(pid, "error", msg)
+                    continue
+                if not state.record.enabled:
+                    state.status = "disabled"
+                    continue
+                # ``_start_plugin`` also verifies solune_api compatibility, dependencies and
+                # cleans up partially registered capabilities on failure.
+                await self._start_plugin(state)
 
-        # Drop DB records for entry-point plugins that disappeared.
-        async with self.ctx.sessionmaker() as session:
-            for pid, record in existing.items():
-                if pid not in found:
-                    await session.delete(record)
-            await session.commit()
+            # Drop DB records for entry-point plugins that disappeared.
+            async with self.ctx.sessionmaker() as session:
+                for pid, record in existing.items():
+                    if pid not in found:
+                        await session.delete(record)
+                await session.commit()
 
     async def stop_all(self) -> None:
-        for state in self._states.values():
-            if state.status == "running" and state.plugin is not None:
-                try:
-                    await state.plugin.on_disable()
-                except Exception:
-                    logger.exception("plugin on_disable failed", plugin=state.record.id)
-            self._teardown(state)
+        async with self._lifecycle_lock:
+            for state in list(self._states.values()):
+                if state.status == "running" and state.plugin is not None:
+                    try:
+                        await state.plugin.on_disable()
+                    except Exception:
+                        logger.exception("plugin on_disable failed", plugin=state.record.id)
+                self._teardown(state)
 
     # -- enable / disable / config ----------------------------------------------
 
     async def enable(self, plugin_id: str) -> PluginState:
-        state = self._states.get(plugin_id)
-        if state is None:
-            raise KeyError(plugin_id)
-        if state.status == "running":
-            return state
-        async with self.ctx.sessionmaker() as session:
-            record = await session.get(PluginRecord, plugin_id)
-            if record is None:
+        async with self._lifecycle_lock:
+            state = self._states.get(plugin_id)
+            if state is None:
                 raise KeyError(plugin_id)
-            record.enabled = True
-            await session.commit()
-        state.record.enabled = True
-        if plugin_id in self._discovered:
-            state.plugin = self._discovered[plugin_id].obj
-            if self._discovered[plugin_id].error:
-                state.status = "error"
-                state.error = self._discovered[plugin_id].error
-                await self._set_status(plugin_id, "error", state.error)
+            if state.status == "running":
                 return state
-        await self._start_plugin(state)
-        return state
+            async with self.ctx.sessionmaker() as session:
+                record = await session.get(PluginRecord, plugin_id)
+                if record is None:
+                    raise KeyError(plugin_id)
+                record.enabled = True
+                await session.commit()
+            state.record.enabled = True
+            if plugin_id in self._discovered:
+                discovered = self._discovered[plugin_id]
+                state.plugin = discovered.obj
+                if discovered.error:
+                    state.status = "error"
+                    state.error = discovered.error
+                    await self._set_status(plugin_id, "error", state.error)
+                    return state
+            await self._start_plugin(state)
+            return state
 
     async def disable(self, plugin_id: str) -> PluginState:
-        state = self._states.get(plugin_id)
-        if state is None:
-            raise KeyError(plugin_id)
-        if state.status == "running" and state.plugin is not None:
-            try:
-                await state.plugin.on_disable()
-            except Exception:
-                logger.exception("plugin on_disable failed", plugin=plugin_id)
-        self._teardown(state)
-        async with self.ctx.sessionmaker() as session:
-            record = await session.get(PluginRecord, plugin_id)
-            if record is not None:
-                record.enabled = False
-                record.status = "disabled"
-                await session.commit()
-        state.record.enabled = False
-        state.status = "disabled"
-        state.error = None
-        return state
+        async with self._lifecycle_lock:
+            state = self._states.get(plugin_id)
+            if state is None:
+                raise KeyError(plugin_id)
+            if state.status == "running" and state.plugin is not None:
+                try:
+                    await state.plugin.on_disable()
+                except Exception:
+                    logger.exception("plugin on_disable failed", plugin=plugin_id)
+            self._teardown(state)
+            async with self.ctx.sessionmaker() as session:
+                record = await session.get(PluginRecord, plugin_id)
+                if record is not None:
+                    record.enabled = False
+                    record.status = "disabled"
+                    record.error = None
+                    await session.commit()
+            state.record.enabled = False
+            state.record.status = "disabled"
+            state.record.error = None
+            state.status = "disabled"
+            state.error = None
+            return state
 
     async def uninstall(self, plugin_id: str, *, keep_config: bool = False) -> bool:
         """Remove a data-dir plugin from the runtime and database (built-ins are protected)."""
 
-        state = self._states.get(plugin_id)
-        if state is None:
-            raise KeyError(plugin_id)
-        if state.source != "data-dir":
-            raise ValueError("内置插件不可卸载")
-        if state.status == "running" and state.plugin is not None:
-            try:
-                await state.plugin.on_disable()
-            except Exception:
-                logger.exception("plugin on_disable failed", plugin=plugin_id)
-        self._teardown(state)
-        self._states.pop(plugin_id, None)
-        self._discovered.pop(plugin_id, None)
-        async with self.ctx.sessionmaker() as session:
-            record = await session.get(PluginRecord, plugin_id)
-            if record is not None:
-                await session.delete(record)
-            if not keep_config:
-                config = await session.get(PluginConfig, plugin_id)
-                if config is not None:
-                    await session.delete(config)
-            await session.commit()
-        return True
+        async with self._lifecycle_lock:
+            state = self._states.get(plugin_id)
+            if state is None:
+                raise KeyError(plugin_id)
+            if state.source != "data-dir":
+                raise ValueError("内置插件不可卸载")
+            if state.status == "running" and state.plugin is not None:
+                try:
+                    await state.plugin.on_disable()
+                except Exception:
+                    logger.exception("plugin on_disable failed", plugin=plugin_id)
+            self._teardown(state)
+            self._states.pop(plugin_id, None)
+            self._discovered.pop(plugin_id, None)
+            async with self.ctx.sessionmaker() as session:
+                record = await session.get(PluginRecord, plugin_id)
+                if record is not None:
+                    await session.delete(record)
+                if not keep_config:
+                    config = await session.get(PluginConfig, plugin_id)
+                    if config is not None:
+                        await session.delete(config)
+                await session.commit()
+            return True
 
     async def restart(self, plugin_id: str) -> PluginState:
+        async with self._lifecycle_lock:
+            return await self._restart_locked(plugin_id)
+
+    async def _restart_locked(self, plugin_id: str) -> PluginState:
         state = self._states.get(plugin_id)
         if state is None:
             raise KeyError(plugin_id)
@@ -907,27 +920,30 @@ class PluginRuntime:
                 except Exception:
                     logger.exception("plugin on_disable failed", plugin=plugin_id)
             self._teardown(state)
-            if state.record.enabled and plugin_id in self._discovered:
+            if plugin_id in self._discovered:
                 state.plugin = self._discovered[plugin_id].obj
+                if self._discovered[plugin_id].error:
+                    state.error = self._discovered[plugin_id].error
             if state.record.enabled:
                 await self._start_plugin(state)
         return state
 
     async def update_config(self, plugin_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        state = self._states.get(plugin_id)
-        if state is None:
-            raise KeyError(plugin_id)
-        async with self.ctx.sessionmaker() as session:
-            row = await session.get(PluginConfig, plugin_id)
-            if row is None:
-                session.add(PluginConfig(plugin_id=plugin_id, config=config))
-            else:
-                row.config = config
-                row.updated_at = utcnow()
-            await session.commit()
-        if state.status == "running":
-            await self.restart(plugin_id)
-        return await self.get_config(plugin_id)
+        async with self._lifecycle_lock:
+            state = self._states.get(plugin_id)
+            if state is None:
+                raise KeyError(plugin_id)
+            async with self.ctx.sessionmaker() as session:
+                row = await session.get(PluginConfig, plugin_id)
+                if row is None:
+                    session.add(PluginConfig(plugin_id=plugin_id, config=config))
+                else:
+                    row.config = config
+                    row.updated_at = utcnow()
+                await session.commit()
+            if state.record.enabled and state.status in {"running", "error"}:
+                await self._restart_locked(plugin_id)
+            return await self.get_config(plugin_id)
 
     async def get_config(self, plugin_id: str) -> dict[str, Any]:
         state = self._states.get(plugin_id)
@@ -940,103 +956,144 @@ class PluginRuntime:
     async def reload(self) -> list[PluginState]:
         """Re-scan plugin sources: add new plugins, refresh changed manifests and remove deleted drop-ins."""
 
-        found = self.discover()
-        removed_ids = [pid for pid in list(self._states) if pid not in found]
-        for pid in removed_ids:
-            state = self._states.pop(pid)
-            if state.status == "running" and state.plugin is not None:
-                try:
-                    await state.plugin.on_disable()
-                except Exception:
-                    logger.exception("plugin on_disable failed", plugin=pid)
-            self._teardown(state)
-            self._discovered.pop(pid, None)
-        restarts: dict[str, Plugin | None] = {}
-        async with self.ctx.sessionmaker() as session:
-            existing = {rec.id: rec for rec in (await session.execute(select(PluginRecord))).scalars().all()}
+        async with self._lifecycle_lock:
+            found = self.discover()
+            removed_ids = [pid for pid in list(self._states) if pid not in found]
             for pid in removed_ids:
-                record = existing.get(pid)
-                if record is not None:
-                    await session.delete(record)
-                config = await session.get(PluginConfig, pid)
-                if config is not None:
-                    await session.delete(config)
-            for pid, discovered in found.items():
-                meta = discovered.manifest["plugin"]
-                version = str(meta.get("version", "0.0.0"))
-                perms = manifest_permissions(discovered.manifest)
-                record = existing.get(pid)
-                state = self._states.get(pid)
-                if record is None:
-                    record = PluginRecord(
-                        id=pid,
-                        version=version,
-                        enabled=False,
-                        manifest=discovered.manifest,
-                        permissions=perms,
-                        source=discovered.source,
-                        path=discovered.path,
-                        status="disabled",
+                state = self._states.pop(pid)
+                if state.status == "running" and state.plugin is not None:
+                    try:
+                        await state.plugin.on_disable()
+                    except Exception:
+                        logger.exception("plugin on_disable failed", plugin=pid)
+                self._teardown(state)
+                self._discovered.pop(pid, None)
+            # pid -> (previous plugin object, whether it was running and needs on_disable)
+            restarts: dict[str, tuple[Plugin | None, bool]] = {}
+            async with self.ctx.sessionmaker() as session:
+                existing = {
+                    rec.id: rec for rec in (await session.execute(select(PluginRecord))).scalars().all()
+                }
+                for pid in removed_ids:
+                    record = existing.get(pid)
+                    if record is not None:
+                        await session.delete(record)
+                    config = await session.get(PluginConfig, pid)
+                    if config is not None:
+                        await session.delete(config)
+                for pid, discovered in found.items():
+                    meta = discovered.manifest["plugin"]
+                    version = str(meta.get("version", "0.0.0"))
+                    perms = manifest_permissions(discovered.manifest)
+                    record = existing.get(pid)
+                    state = self._states.get(pid)
+                    if record is None:
+                        record = PluginRecord(
+                            id=pid,
+                            version=version,
+                            enabled=False,
+                            manifest=discovered.manifest,
+                            permissions=perms,
+                            source=discovered.source,
+                            path=discovered.path,
+                            status="disabled",
+                            error=None,
+                        )
+                        session.add(record)
+                        if state is None:
+                            self._states[pid] = PluginState(
+                                record=record,
+                                manifest=discovered.manifest,
+                                plugin=discovered.obj,
+                                source=discovered.source,
+                                ui_dir=Path(discovered.path) if discovered.path else None,
+                                status="disabled",
+                            )
+                            continue
+                        state.record = record
+                        state.manifest = discovered.manifest
+                        state.source = discovered.source
+                        state.ui_dir = Path(discovered.path) if discovered.path else None
+                        state.plugin = discovered.obj
+                        state.status = "disabled"
+                        state.error = None
+                        continue
+                    changed = (
+                        record.version != version
+                        or record.manifest != discovered.manifest
+                        or record.permissions != perms
+                        or record.source != discovered.source
+                        or record.path != discovered.path
                     )
-                    session.add(record)
-                    self._states[pid] = PluginState(
-                        record=record,
-                        manifest=discovered.manifest,
-                        plugin=discovered.obj,
-                        source=discovered.source,
-                        ui_dir=Path(discovered.path) if discovered.path else None,
-                        status="disabled",
-                    )
-                    continue
-                changed = (
-                    record.version != version
-                    or record.manifest != discovered.manifest
-                    or record.permissions != perms
-                    or record.source != discovered.source
-                    or record.path != discovered.path
-                )
-                record.version = version
-                record.manifest = discovered.manifest
-                record.permissions = perms
-                record.source = discovered.source
-                record.path = discovered.path
-                if state is None:
-                    self._states[pid] = PluginState(
-                        record=record,
-                        manifest=discovered.manifest,
-                        plugin=discovered.obj,
-                        source=discovered.source,
-                        ui_dir=Path(discovered.path) if discovered.path else None,
-                        status="disabled",
-                    )
-                    continue
-                was_running = state.status == "running"
-                previous_plugin = state.plugin
-                # Keep state pointing at the freshly loaded record so permissions/version stay in sync.
-                state.record = record
-                state.manifest = discovered.manifest
-                state.source = discovered.source
-                state.ui_dir = Path(discovered.path) if discovered.path else None
-                if discovered.error:
-                    state.error = discovered.error
-                if was_running and (changed or discovered.source == "data-dir"):
-                    restarts[pid] = previous_plugin
+                    record.version = version
+                    record.manifest = discovered.manifest
+                    record.permissions = perms
+                    record.source = discovered.source
+                    record.path = discovered.path
+                    if state is None:
+                        state = PluginState(
+                            record=record,
+                            manifest=discovered.manifest,
+                            plugin=discovered.obj,
+                            source=discovered.source,
+                            ui_dir=Path(discovered.path) if discovered.path else None,
+                            status="disabled",
+                        )
+                        self._states[pid] = state
+                        if record.enabled:
+                            restarts[pid] = (None, False)
+                        continue
+                    was_running = state.status == "running"
+                    previous_plugin = state.plugin
+                    # Keep state pointing at the freshly loaded record so permissions/version stay in sync.
+                    state.record = record
+                    state.manifest = discovered.manifest
+                    state.source = discovered.source
+                    state.ui_dir = Path(discovered.path) if discovered.path else None
                     state.plugin = discovered.obj
-                elif not was_running:
-                    state.plugin = discovered.obj
-            await session.commit()
-        for pid, previous_plugin in restarts.items():
-            state = self._states.get(pid)
-            if state is None:
-                continue
-            if previous_plugin is not None:
-                try:
-                    await previous_plugin.on_disable()
-                except Exception:
-                    logger.exception("plugin on_disable failed", plugin=pid)
-            self._teardown(state)
-            await self._start_plugin(state)
-        return list(self._states.values())
+                    if not record.enabled:
+                        state.status = "disabled"
+                        state.error = None
+                        record.status = "disabled"
+                        record.error = None
+                        if was_running:
+                            restarts[pid] = (previous_plugin, True)
+                        continue
+                    if discovered.error:
+                        state.error = discovered.error
+                        if was_running:
+                            restarts[pid] = (previous_plugin, True)
+                        else:
+                            state.status = "error"
+                            record.status = "error"
+                            record.error = discovered.error
+                        continue
+                    state.error = None
+                    if was_running:
+                        if changed or discovered.source == "data-dir":
+                            restarts[pid] = (previous_plugin, True)
+                        else:
+                            # Unchanged built-in stays on its existing plugin instance.
+                            state.plugin = previous_plugin
+                    else:
+                        # Enabled but errored/stopped plugins get another start attempt on reload.
+                        restarts[pid] = (previous_plugin if state.status == "running" else None, False)
+                await session.commit()
+            for state in self._topo_order():
+                pid = state.record.id
+                info = restarts.get(pid)
+                if info is None:
+                    continue
+                previous_plugin, was_running = info
+                if was_running and previous_plugin is not None:
+                    try:
+                        await previous_plugin.on_disable()
+                    except Exception:
+                        logger.exception("plugin on_disable failed", plugin=pid)
+                self._teardown(state)
+                if state.record.enabled:
+                    await self._start_plugin(state)
+            return list(self._states.values())
 
     # -- introspection ------------------------------------------------------------
 
@@ -1160,6 +1217,21 @@ class PluginRuntime:
             visit(pid)
         return ordered
 
+    def _invalidate_storage(self, plugin_id: str) -> None:
+        storages = getattr(self.ctx, "storages", None)
+        invalidate = getattr(storages, "invalidate_plugin", None)
+        if callable(invalidate):
+            invalidate(plugin_id)
+
+    @staticmethod
+    def _compat_error(manifest: dict[str, Any]) -> str | None:
+        if not is_api_compatible(manifest):
+            return (
+                f"plugin requires solune_api {manifest.get('plugin', {}).get('solune_api')!r}, "
+                "which is incompatible with this kernel"
+            )
+        return None
+
     async def _start_plugin(self, state: PluginState) -> None:
         pid = state.record.id
         manifest = state.manifest
@@ -1168,6 +1240,12 @@ class PluginRuntime:
             state.status = "error"
             state.error = msg
             await self._set_status(pid, "error", msg)
+            return
+        compat_error = self._compat_error(manifest)
+        if compat_error:
+            state.status = "error"
+            state.error = compat_error
+            await self._set_status(pid, "error", compat_error)
             return
         if self._states_dependency_error(state):
             msg = self._states_dependency_error(state) or ""
@@ -1243,8 +1321,11 @@ class PluginRuntime:
             self.events.unsubscribe_plugin(pid)
             self.tasks.unregister_plugin(pid)
             self._unmount_routers(state)
-            await http.aclose()
+            with contextlib.suppress(Exception):
+                await http.aclose()
             state.http = None
+            state.ctx = None
+            self._invalidate_storage(pid)
             state.status = "error"
             state.error = f"{type(exc).__name__}: {exc}"
             await self._set_status(pid, "error", state.error)
@@ -1265,13 +1346,11 @@ class PluginRuntime:
         self.tasks.unregister_plugin(pid)
         self._unmount_routers(state)
         if state.http is not None:
-            try:
-                import asyncio
-
+            with contextlib.suppress(RuntimeError):  # pragma: no cover
                 asyncio.get_running_loop().create_task(state.http.aclose())
-            except RuntimeError:  # pragma: no cover
-                pass
             state.http = None
+        state.ctx = None
+        self._invalidate_storage(pid)
 
     def _mount_routers(self, state: PluginState) -> None:
         if self._app is None or state.ctx is None:

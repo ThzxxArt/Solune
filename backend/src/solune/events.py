@@ -83,10 +83,11 @@ class EventBus:
         try:
             self._queue.put_nowait(item)
         except asyncio.QueueFull:
+            dropped_name = event_type
             with contextlib.suppress(asyncio.QueueEmpty):
-                self._queue.get_nowait()
+                dropped_name = self._queue.get_nowait()[0]
                 self._queue.task_done()
-            logger.warning("event queue full, dropping oldest event", dropped=event_type)
+            logger.warning("event queue full, dropping oldest event", dropped=dropped_name)
             with contextlib.suppress(asyncio.QueueFull):
                 self._queue.put_nowait(item)
 

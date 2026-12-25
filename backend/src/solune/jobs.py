@@ -49,6 +49,9 @@ class TaskRegistry:
         queue: str = "default",
         max_concurrent: int = 1,
     ) -> None:
+        existing = self._tasks.get(type_name)
+        if existing is not None and existing.plugin_id != plugin_id:
+            raise PermissionError(f"job type {type_name!r} is already owned by {existing.plugin_id!r}")
         self._tasks[type_name] = TaskSpec(
             type=type_name,
             handler=handler,
@@ -230,14 +233,18 @@ class JobQueue:
             return list(rows), total
 
     async def cancel(self, job_id: str) -> bool:
-        async with self._sessionmaker() as session:
+        # Serialize with ``_claim``: otherwise a worker could move a pending job to running
+        # between our status check and update, producing a cancelled DB row that still runs.
+        async with self._claim_lock, self._sessionmaker() as session:
             job = await session.get(Job, job_id)
             if job is None:
                 return False
             if job.status == "pending":
                 job.status = "cancelled"
+                job.message = "已取消"
                 job.finished_at = utcnow()
                 await session.commit()
+                self._cancelled.discard(job_id)
                 self._emit(job)
                 return True
             if job.status == "running":
