@@ -2459,6 +2459,138 @@ describe('PlayerView', () => {
     createUrl.mockRestore()
   })
 
+  it('reports pause once, skips progress while paused, and cancels auto-next when replaying', async () => {
+    const progressCalls: any[] = []
+    const { wrapper, replace } = await mountPlayer({
+      api: { onProgress: (options) => progressCalls.push(options) },
+    })
+    const art = lastArt()
+    const vstate = controlVideo(art)
+    art.emit('ready')
+    await flushPromises()
+    expect(wrapper.exists()).toBe(true)
+
+    art.currentTime = 15
+    vstate.setPaused(false)
+    vi.advanceTimersByTime(5000)
+    await flushPromises()
+    const before = progressCalls.length
+    expect(before).toBeGreaterThanOrEqual(1)
+
+    // Paused playback must not keep refreshing last_played_at every 5s.
+    vstate.setPaused(true)
+    vi.advanceTimersByTime(15000)
+    await flushPromises()
+    expect(progressCalls.length).toBe(before)
+
+    // An explicit pause reports the current position once.
+    art.currentTime = 16
+    art.video.dispatchEvent(new Event('pause'))
+    await flushPromises()
+    expect(progressCalls.length).toBe(before + 1)
+    expect(progressCalls.at(-1).body).toMatchObject({ positionMs: 16000, finished: false })
+
+    // Ended schedules auto-next; seeking back cancels the timer and resets the finished flag.
+    art.currentTime = 599
+    art.emit('video:ended')
+    await flushPromises()
+    expect(progressCalls.at(-1).body.finished).toBe(true)
+    vi.advanceTimersByTime(300)
+    art.currentTime = 100
+    art.video.dispatchEvent(new Event('seeked'))
+    await flushPromises()
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    expect(replace).not.toHaveBeenCalled()
+
+    vstate.setPaused(false)
+    art.currentTime = 110
+    art.video.dispatchEvent(new Event('play'))
+    art.currentTime = 120
+    vi.advanceTimersByTime(5000)
+    await flushPromises()
+    expect(progressCalls.at(-1).body.finished).toBe(false)
+  })
+
+  it('keeps controls visible while danmaku or cast menus are open', async () => {
+    const { wrapper } = await mountPlayer()
+    const art = lastArt()
+    const vstate = controlVideo(art)
+    art.emit('ready')
+    await flushPromises()
+    vstate.setPaused(false)
+    await wrapper.find('[aria-label="弹幕"]').trigger('click')
+    vi.advanceTimersByTime(3500)
+    await nextTick()
+    expect(wrapper.find('.player-view').classes()).not.toContain('controls-hidden')
+
+    await wrapper.find('[aria-label="弹幕"]').trigger('click')
+    await wrapper.find('[aria-label="投屏"]').trigger('click')
+    await flushPromises()
+    vi.advanceTimersByTime(3500)
+    await nextTick()
+    expect(wrapper.find('.player-view').classes()).not.toContain('controls-hidden')
+  })
+
+  it('ignores stale danmaku responses after switching items and clears comments on error', async () => {
+    const setComments = vi.spyOn(DanmakuRenderer.prototype, 'setComments')
+    let resolveOld!: (value: any) => void
+    const { router } = await mountPlayer({
+      path: '/play/it1',
+      mockNavigation: false,
+      api: {
+        decision: (itemId) => makeDecision({ itemId, next: null }),
+        danmaku: (itemId) =>
+          itemId === 'it1'
+            ? new Promise((resolve) => (resolveOld = resolve))
+            : { comments: [{ time: 1, mode: 1, color: 0xffffff, text: '新弹幕' }], count: 1 },
+      },
+    })
+    await router.push('/play/it2')
+    await flushPromises()
+    resolveOld({ comments: [{ time: 1, mode: 1, color: 0xffffff, text: '旧弹幕' }], count: 1 })
+    await flushPromises()
+    const appliedTexts = setComments.mock.calls.flatMap(([comments]) =>
+      (comments || []).map((comment: any) => comment.text),
+    )
+    expect(appliedTexts).toContain('新弹幕')
+    expect(appliedTexts).not.toContain('旧弹幕')
+
+    setComments.mockClear()
+    const clear = vi.spyOn(DanmakuRenderer.prototype, 'clear')
+    await mountPlayer({
+      api: { danmakuError: new Error('弹幕加载失败') },
+    })
+    await flushPromises()
+    expect(setComments).toHaveBeenCalledWith([])
+    expect(clear).toHaveBeenCalled()
+  })
+
+  it('keeps the collection position when navigating from an item to its episode', async () => {
+    const { wrapper, router, replace } = await mountPlayer({
+      path: '/play/it1?collection=c1',
+      mockNavigation: false,
+      api: {
+        decision: (itemId) => makeDecision({ itemId, next: null }),
+        collection: {
+          collection: {
+            items: [
+              { id: 'it1', kind: 'series', title: '第一季' },
+              { id: 'it2', kind: 'series', title: '第二季' },
+            ],
+          },
+        },
+      },
+    })
+    expect(replace).not.toHaveBeenCalled()
+    await router.push('/play/ep1?collection=c1')
+    await flushPromises()
+    const nextBtn = wrapper.find('.player-pill--next')
+    expect(nextBtn.exists()).toBe(true)
+    await nextBtn.trigger('click')
+    expect(replace).toHaveBeenCalledWith('/play/it2?collection=c1')
+  })
+
   it('clears stale skip marks immediately when switching items', async () => {
     let resolveNewMarks!: (v: any) => void
     const { wrapper, router } = await mountPlayer({

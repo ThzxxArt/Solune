@@ -319,5 +319,49 @@ describe('lib/api', () => {
       expect(listener).toHaveBeenCalledTimes(1)
       window.removeEventListener('solune:admin-unauthorized', listener)
     })
+
+    it('preserves the session on transient refresh failures (network/5xx/429)', async () => {
+      tokenStore.set('keep')
+      const listener = vi.fn()
+      window.addEventListener('solune:admin-unauthorized', listener)
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(401, { error: { code: 'expired', message: 'expired' } }, false))
+        .mockRejectedValueOnce(new Error('offline'))
+      await expect(api('/admin/overview')).rejects.toMatchObject({ status: 401, code: 'expired' })
+      expect(tokenStore.get()).toBe('keep')
+      expect(listener).not.toHaveBeenCalled()
+
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(401, {}, false))
+        .mockResolvedValueOnce(jsonResponse(503, {}, false))
+      await expect(api('/admin/overview')).rejects.toMatchObject({ status: 401 })
+      expect(tokenStore.get()).toBe('keep')
+      expect(listener).not.toHaveBeenCalled()
+      window.removeEventListener('solune:admin-unauthorized', listener)
+    })
+
+    it('clears the session when a forbidden response indicates a lost admin role', async () => {
+      tokenStore.set('old')
+      const listener = vi.fn()
+      window.addEventListener('solune:admin-unauthorized', listener)
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(403, { error: { code: 'forbidden', message: '需要管理员权限' } }, false),
+      )
+      await expect(api('/admin/overview')).rejects.toMatchObject({ status: 403, code: 'forbidden' })
+      expect(tokenStore.get()).toBe('')
+      expect(listener).toHaveBeenCalledTimes(1)
+      window.removeEventListener('solune:admin-unauthorized', listener)
+    })
+
+    it('treats non-JSON success bodies as an invalid response without clearing the session', async () => {
+      tokenStore.set('keep')
+      fetchMock.mockResolvedValueOnce(textResponse(200, '<html>proxy</html>'))
+      await expect(api('/admin/overview')).rejects.toMatchObject({
+        status: 200,
+        code: 'invalid_response',
+        message: '服务响应格式异常',
+      })
+      expect(tokenStore.get()).toBe('keep')
+    })
   })
 })

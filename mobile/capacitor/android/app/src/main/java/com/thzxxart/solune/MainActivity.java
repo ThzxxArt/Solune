@@ -38,7 +38,7 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_ACTIVE_SERVER = "active_server_url";
     private static final String KEY_LAST_SERVER = "last_server_url";
     private static final String LOCAL_HOST = "localhost";
-    private static final String USER_AGENT_SUFFIX = "SoluneMobile/0.1.10 Android";
+    private static final String USER_AGENT_SUFFIX = "SoluneMobile/0.1.11 Android";
     private static final int SHELL_BACKGROUND = Color.parseColor("#070810");
 
     private SharedPreferences prefs;

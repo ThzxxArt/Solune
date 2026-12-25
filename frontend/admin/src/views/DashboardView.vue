@@ -20,6 +20,7 @@ import {
 } from 'lucide-vue-next'
 import { api } from '@/lib/api'
 import { t } from '@/lib/i18n'
+import { kindLabel } from '@/lib/media'
 import { ADMIN_PATH } from '@/lib/runtime'
 import { message } from '@/ui'
 
@@ -33,6 +34,7 @@ let timer: number | undefined
 let loadSeq = 0
 
 async function load(silent = false) {
+  if (silent && typeof document !== 'undefined' && document.hidden) return
   const seq = ++loadSeq
   if (!silent) loading.value = true
   try {
@@ -174,7 +176,7 @@ function modeLabel(mode: string): string {
           <div>
             <small>{{ t('注册用户') }}</small>
             <strong>{{ stats.users }}</strong>
-            <p>{{ t('{count} 个活跃播放会话', { count: data.activeSessions.length }) }}</p>
+            <p>{{ t('{count} 个活跃播放会话', { count: data.activeSessionsTotal ?? data.activeSessions.length }) }}</p>
           </div>
         </article>
         <article class="stat-card" role="button" tabindex="0" @click="router.push('/review')" @keydown.enter="router.push('/review')" @keydown.space.prevent="router.push('/review')">
@@ -257,7 +259,7 @@ function modeLabel(mode: string): string {
                 <span class="recent-list__thumb" :class="`k-${item.kind}`">{{ item.title.slice(0, 1) }}</span>
                 <span class="recent-list__meta">
                   <strong>{{ item.title }}</strong>
-                  <small>{{ item.year || t('年份未知') }} · {{ item.kind }} · {{ timeAgo(item.createdAt) }}</small>
+                  <small>{{ item.year || t('年份未知') }} · {{ kindLabel(item.kind) }} · {{ timeAgo(item.createdAt) }}</small>
                 </span>
                 <n-tag size="small" :bordered="false" :type="item.status === 'needs_review' ? 'warning' : 'success'">
                   {{ item.status === 'needs_review' ? t('待确认') : t('已就绪') }}
@@ -291,7 +293,7 @@ function modeLabel(mode: string): string {
         <section class="panel dash-span-2">
           <div class="panel__title">
             <span>{{ t('正在播放') }}</span>
-            <small>{{ t('{count} 个活跃会话', { count: data.activeSessions.length }) }}</small>
+            <small>{{ t('{count} 个活跃会话', { count: data.activeSessionsTotal ?? data.activeSessions.length }) }}</small>
           </div>
           <div v-if="data.activeSessions.length" class="sessions">
             <div v-for="session in data.activeSessions" :key="session.id" class="session">

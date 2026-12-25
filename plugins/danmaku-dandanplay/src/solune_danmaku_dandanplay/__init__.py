@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.10 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.11 (https://github.com/ThzxxArt/Solune)"
 _API_BASE = "/api/v2"
 
 
@@ -115,7 +115,12 @@ def pick_episode(payload: Any, context: dict[str, Any]) -> str | None:
             if explicit == number:
                 return str(episode["episodeId"])
         if 1 <= number <= len(candidates):
-            return str(candidates[number - 1]["episodeId"])
+            # Prefer the best-priority anime group so an ambiguous cross-title result can never
+            # silently return an episode from another work by positional index.
+            best_rows = groups[0][1]
+            if 1 <= number <= len(best_rows) and best_rows[number - 1].get("episodeId"):
+                return str(best_rows[number - 1]["episodeId"])
+            return None
         return None
     if len(candidates) == 1:
         return str(candidates[0]["episodeId"])
@@ -132,11 +137,8 @@ def _parse_color(value: Any) -> int:
             text = raw.lstrip("#")
             if prefixed and len(text) == 3 and all(c in "0123456789abcdefABCDEF" for c in text):
                 text = "".join(c * 2 for c in text)
-            number = (
-                int(text, 16)
-                if text.lower().startswith("0x") or any(c.isalpha() for c in text)
-                else int(text)
-            )
+            hex_mode = prefixed or text.lower().startswith("0x") or any(c.isalpha() for c in text)
+            number = int(text, 16) if hex_mode else int(text)
         except (ValueError, OverflowError):
             number = 0xFFFFFF
     else:
@@ -170,7 +172,8 @@ def parse_comments(payload: Any) -> list[dict[str, Any]]:
         color = 0xFFFFFF
         raw_text: Any = None
         packed = row.get("p")
-        if isinstance(packed, str) and packed.strip():
+        had_packed = isinstance(packed, str) and bool(packed.strip())
+        if had_packed:
             parts = packed.split(",")
             if len(parts) >= 3:
                 try:
@@ -185,6 +188,9 @@ def parse_comments(payload: Any) -> list[dict[str, Any]]:
                 color = _parse_color(parts[2])
                 raw_text = row.get("m") if isinstance(row.get("m"), str) else None
         if when is None:
+            if had_packed:
+                # A malformed current-format ``p`` row must be dropped, never treated as time 0.
+                continue
             try:
                 when = float(row.get("t") if row.get("t") is not None else row.get("time") or 0)
             except (TypeError, ValueError, OverflowError):
@@ -253,8 +259,14 @@ class DandanplayProvider:
         response = await self.ctx.http.get(url, params=params, headers=self._headers(url))
         if response.status_code >= 400:
             self.ctx.logger.warning("dandanplay search rejected", status=response.status_code, anime=title)
+            if response.status_code in {401, 403, 429} or response.status_code >= 500:
+                raise RuntimeError(f"dandanplay 搜索失败（HTTP {response.status_code}）")
             return None
-        return pick_episode(response.json(), context)
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise RuntimeError("dandanplay 搜索返回了无效 JSON") from exc
+        return pick_episode(payload, context)
 
     async def fetch_comments(self, context: dict[str, Any]) -> list[dict[str, Any]]:
         if not self._enabled():
@@ -288,11 +300,22 @@ class DandanplayProvider:
                     status=response.status_code,
                     episode_id=episode_id,
                 )
+                if response.status_code in {401, 403, 429} or response.status_code >= 500:
+                    raise RuntimeError(f"dandanplay 弹幕获取失败（HTTP {response.status_code}）")
                 return []
-            return parse_comments(response.json())
-        except Exception as exc:
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise RuntimeError("dandanplay 弹幕返回了无效 JSON") from exc
+            return parse_comments(payload)
+        except RuntimeError as exc:
             self.ctx.logger.warning("dandanplay fetch failed", error=str(exc))
-            return []
+            raise
+        except Exception as exc:
+            # Propagate transient failures so the kernel preserves its last-known-good snapshot
+            # instead of caching an empty comment list as a successful response.
+            self.ctx.logger.warning("dandanplay fetch failed", error=str(exc))
+            raise RuntimeError(f"dandanplay 请求失败：{exc}") from exc
 
 
 class DandanplayPlugin(Plugin):

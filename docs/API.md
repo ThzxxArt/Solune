@@ -45,8 +45,8 @@
 | POST | `/auth/refresh` | 刷新令牌 | 轮换刷新令牌并返回新令牌对 |
 | POST | `/auth/logout` | 任意 | 撤销刷新令牌并清除 Cookie |
 | GET | `/auth/me` | 登录 | `{ user, permissions: { isAdmin }, server }` |
-| PATCH | `/auth/me` | 登录 | 修改 `displayName`、合并 `preferences`（如 `theme: "dark" \| "light"`、`autoplayNext`、`tvMode`、`language: "zh-CN" \| "en"`、`parentalMaxAge: 0 \| 6 \| 12 \| 16 \| 18`） |
-| POST | `/auth/me/password` | 登录 | `{ currentPassword, newPassword }` → 撤销该用户全部旧刷新令牌并返回新令牌对（无状态 JWT access token 在有效期届满前仍可用） |
+| PATCH | `/auth/me` | 登录 | 修改 `displayName`、合并 `preferences`（仅接受 `theme: "dark" \| "light"`、`autoplayNext`、`tvMode`、`onboardingDone` 布尔值、`language: "zh-CN" \| "en"`、`parentalMaxAge: 0–21` 整数；未知键/类型错误/越界返回 422 `invalid_preferences`） |
+| POST | `/auth/me/password` | 登录 | `{ currentPassword, newPassword }` → 撤销该用户全部旧刷新令牌、断开该用户全部 WebSocket 与一起看连接并返回新令牌对（无状态 JWT access token 在有效期届满前仍可用） |
 | GET / POST | `/auth/me/api-keys` | 登录 | 列出 / 创建个人 API Key（密钥仅创建时返回一次；名称去除首尾空白后不能为空，否则 422 `invalid_name`） |
 | DELETE | `/auth/me/api-keys/{id}` | 登录 | 删除 API Key |
 
@@ -133,7 +133,7 @@
 |---|---|---|
 | GET | `/search?q=&kind=&limit=&offset=` | 统一搜索（标题、别名、简介、类型、标签、演员/导演；支持拼音全拼/首字母与繁体）→ `{ query, items, total, limit, offset, hasMore }`；先按访问权限过滤再填充结果配额，候选窗口按需扩大 |
 | GET | `/search/suggest?q=&limit=` | 搜索联想（仅顶层条目，同样在过滤后补足可见结果） |
-| POST | `/search/assistant` | 自然语言搜索 `{ q, limit? }` → `{ query, interpretation: { provider, keywords, kinds, genres, yearFrom, yearTo, explanation }, items, total }`；已启用 AI 插件（`search.assistant`）时由模型解析，否则使用内置本地关键词/类型/年份启发式；插件返回值统一归一化（关键词 / 类型 / 标签列表、年份区间排序与解释长度上限）；解析出的类型/类型标签/年份与访问权限在检索阶段共同应用 |
+| POST | `/search/assistant` | 自然语言搜索 `{ q, limit? }` → `{ query, interpretation: { provider, keywords, kinds, genres, yearFrom, yearTo, explanation }, items, total, hasMore }`；`total` 为合并去重后的真实候选总数、`hasMore` 表示是否超过 `limit`；已启用 AI 插件（`search.assistant`）时由模型解析，否则使用内置本地关键词/类型/年份启发式；插件返回值只要包含 `keywords` / `kinds` / `genres` / `yearFrom` / `yearTo` 任一字段即被接受并统一归一化（关键词 / 类型 / 标签列表、年份区间排序与解释长度上限）；解析出的类型/类型标签/年份与访问权限在检索阶段共同应用 |
 
 检索实现：SQLite 下使用 FTS5（`media_fts` 存 jieba 搜索模式分词，`media_fts_py` 以 trigram 存全拼与首字母）；PostgreSQL 下自动启用适配层（普通表 + `to_tsvector('simple', text)` GIN 索引 + `to_tsquery` 排序，拼音列前缀索引），`ensure_fts` 按方言选择 DDL；统一再以 `LIKE` 子串兜底与 OpenCC `t2s` 繁简归一。受限媒体库与家长分级隐藏的条目不会占用可见结果名额，`hasMore` 表示扫描窗口内是否仍有更多已索引匹配。
 
@@ -212,7 +212,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/media/files/{fileId}/stream?token=` | 原始文件直链，支持单区间 `Range`（206 / 416；空后缀 `bytes=-` 亦返回 416） |
-| GET | `/media/hls/{sessionId}/{token}/index.m3u8` | HLS 主清单（`application/vnd.apple.mpegurl`） |
+| GET | `/media/hls/{sessionId}/{token}/index.m3u8` | HLS 主清单（`application/vnd.apple.mpegurl`）；校验会话活跃、token 匹配且会话所属用户仍存在且未禁用，否则 404 `session_not_found` |
 | GET | `/media/hls/{sessionId}/{token}/{init.mp4\|seg_00001.m4s…}` | fMP4 初始化段与媒体分片（只允许白名单文件名） |
 | GET | `/media/subtitles/{streamId}?token=&format=vtt\|ass` | 默认转 WebVTT；`format=ass` 返回原始 ASS/SSA（SRT 会转换为基础 ASS）供 JASSUB 渲染特效字幕；内封字幕通过 ffmpeg 提取并按文件大小 + 微秒级 mtime 缓存；接口先校验条目访问权限，位图字幕（PGS / VobSub）对有权访问者返回 422 `subtitle_unsupported` |
 | GET | `/items/{id}/subtitles/search?query=&language=` | 通过 `subtitle.provider` 插件（OpenSubtitles / 伪射手）搜索在线字幕：`{ itemId, items: [{ provider, id, title, language, release, format, downloads, payload }], providers, query }` |
@@ -229,7 +229,7 @@
 2. 连接 `/api/v1/ws?ticket=<ticket>`（支持 `ws://` / `wss://`，同源；连接时重新校验账号仍启用并读取当前角色，账号被禁用或角色变化后以新角色重建连接）；
 3. 服务端推送：`{ "type": "event", "event": "job.updated", "payload": {…} }`。
 
-转发的事件：`job.updated`、`library.scanned`、`item.imported`、`item.metadata.updated`、`playback.started`、`playback.stopped`、`playback.sync`（其中 `job.updated` 仅向管理员连接转发；含 `userId` 的播放事件仅发给对应用户连接）。客户端可发送 `ping` 收到 `{"type":"pong"}`。管理侧禁用 / 删除用户、修改角色或重置密码会立即关闭该用户全部实时连接并使其未使用票据失效。
+转发的事件：`job.updated`、`library.scanned`、`item.imported`、`item.metadata.updated`、`playback.started`、`playback.stopped`、`playback.sync`（其中 `job.updated` 仅向管理员连接转发；含 `userId` 的播放事件仅发给对应用户连接，匿名连接不会收到管理事件或定向事件）。客户端可发送 `ping` 收到 `{"type":"pong"}`。管理侧禁用 / 删除用户、修改角色、重置密码或用户自行修改密码会立即关闭该用户全部实时连接及一起看连接，并使其未使用票据失效。
 
 ### 7.1 一起看 Watch Party
 
@@ -264,7 +264,7 @@ WebSocket 消息（JSON 文本帧）：
 
 ## 8. 插件与前端扩展
 
-> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.10" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
+> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.11" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
@@ -276,21 +276,21 @@ WebSocket 消息（JSON 文本帧）：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/admin/overview` | 仪表盘聚合数据：统计、媒体库分布、最近入库、活跃会话、任务、插件概况、系统健康 |
-| GET / POST | `/admin/libraries` | 列表（含 `paths`、`scanJob`、`storages`） / 新建 `{ name, kind, paths: [{ rootPath, exclude?, storageId? }], options? }` |
-| PATCH / DELETE | `/admin/libraries/{id}` | 更新名称/路径（路径不可为空、不可重复或相互包含；移除的路径下文件会被标记缺失） / 删除媒体库（不删磁盘文件） |
+| GET | `/admin/overview` | 仪表盘聚合数据：`stats`（含 `activeJobs` 待处理/运行中任务数）、`activeSessionsTotal`（活跃播放会话总数）、媒体库分布、最近入库、活跃会话列表、任务、插件概况、系统健康 |
+| GET / POST | `/admin/libraries` | 列表（含 `paths`、`scanJob`、`storages`） / 新建 `{ name, kind, paths: [{ rootPath, exclude?, storageId? }], options?, visibility?, allowedUserIds? }`（`allowedUserIds` 必须引用现有用户，否则 422 `invalid_user`；名称空白 422 `invalid_name`） |
+| PATCH / DELETE | `/admin/libraries/{id}` | 更新名称/路径（路径不可为空、不可重复或相互包含；名称空白 422 `invalid_name`；已有路径在存储停用后仍可保留/移除，新增或替换路径继续校验存储启用与远程存在性；移除的路径下文件会被标记缺失；`fileCount` 不统计软删除条目） / 删除媒体库（不删磁盘文件） |
 | POST | `/admin/libraries/{id}/scan` | `{ full?: false }` → `{ jobId, job }`（按 libraryId 去重；`full=true` 强制重新探测全部文件） |
-| GET / POST | `/admin/storages` | 存储后端实例与可用插件（内置 `local`、`storage.webdav`、`storage.smb`、`storage.cloud`） / 新建 `{ pluginId, name, config, enabled? }`（`enabled=false` 的存储不可用于新增媒体库路径、扫描或文件解析；仅内置 `id="local"` 的本地存储受删除保护） |
-| PATCH / DELETE | `/admin/storages/{id}` | 修改名称/配置/启停 / 删除（内置 local 与仍被媒体库路径引用的存储受保护） |
+| GET / POST | `/admin/storages` | 存储后端实例与可用插件（内置 `local`、`storage.webdav`、`storage.smb`、`storage.cloud`） / 新建 `{ pluginId, name, config, enabled? }`（名称空白 422 `invalid_name`；`enabled=false` 的存储不可用于新增媒体库路径、扫描或文件解析；仅内置 `id="local"` 的本地存储受删除保护） |
+| PATCH / DELETE | `/admin/storages/{id}` | 修改名称/配置/启停 / 删除（内置 `local` 不可停用，422 `local_storage_protected`，且仍受路径引用保护） |
 | GET | `/posters/templates` | 分享海报模板列表（`classic` / `cinema` / `minimal` / `aurora`） |
 | GET | `/admin/review` | 待确认队列：条目 + 文件 + 候选（含外部海报 URL）；查询参数 `limit` / `offset` |
 | POST | `/admin/items/{id}/match` | `{ candidateId }` → 手动应用候选（`force=True`） |
 | POST | `/admin/items/{id}/ignore` | 忽略待确认（条目按文件名信息就绪） |
 | POST | `/admin/items/{id}/enrich` | 强制重新搜索并应用最佳候选 |
-| PATCH | `/admin/items/{id}` | 手动编辑 `title/originalTitle/year/overview/genres/tags/locked/ageRating` |
-| GET | `/admin/items` | 条目查询（`q`、`status`、分页） |
-| GET / POST | `/admin/users` | 用户列表 / 新建 `{ username, password, displayName?, role }` |
-| PATCH / DELETE | `/admin/users/{id}` | 修改昵称/角色/禁用/重置密码、删除（含最后一名管理员与自身保护；禁用时同步撤销该用户刷新令牌，重新启用后旧会话不可恢复） |
+| PATCH | `/admin/items/{id}` | 手动编辑 `title/originalTitle/year/overview/genres/tags/locked/ageRating`（`locked` 仅允许受支持的字段名，否则 422 `invalid_locked`；`overview` ≤ 50000、列表 ≤ 64 项） |
+| GET | `/admin/items` | 条目查询（`q`、`status`、`kind`、分页） |
+| GET / POST | `/admin/users` | 用户列表 / 新建 `{ username, password, displayName?, role }`（与初始化/注册串行防用户名竞态） |
+| PATCH / DELETE | `/admin/users/{id}` | 修改昵称/角色/禁用/重置密码/偏好（偏好校验同 `/auth/me`）、删除（含最后一名管理员与自身保护；禁用/重置密码/角色变更/删除会关闭该用户实时连接与一起看连接并停止活跃播放会话；禁用时同步撤销该用户刷新令牌，重新启用后旧会话不可恢复） |
 | GET | `/admin/plugins` | 插件清单、状态、权限、能力、配置 Schema、扩展点注册表 |
 | POST | `/admin/plugins/reload` | 重新扫描插件源（新落盘插件默认停用） |
 | POST | `/admin/plugins/{id}/enable\|disable\|restart` | 热启停 / 重启，返回最新插件条目（插件生命周期操作全局串行；启用 / 重启统一校验 `solune_api` 兼容性；禁用会清理陈旧错误） |
@@ -303,7 +303,7 @@ WebSocket 消息（JSON 文本帧）：
 | POST | `/admin/market/install` | 校验 Ed25519 签名与 sha256 后安装并启用落盘插件：`{ pluginId, version? }` → `{ ok, pluginId, version, status, error }` |
 | POST | `/admin/market/update` | 更新已安装的数据目录插件到最新版本 `{ pluginId }`（内置插件不可更新/覆盖） |
 | POST | `/admin/market/uninstall` | 停用并卸载数据目录插件（内置插件受保护）`{ pluginId }` |
-| GET | `/admin/audit-logs` | 审计日志（分页） |
+| GET | `/admin/audit-logs` | 审计日志（分页；支持 `action` 与 `actor_id` 过滤，批量加载操作者名称） |
 
 管理写操作会记录到 `audit_logs`（`auth.login`、`library.create/update/delete/scan`、`item.match/ignore/enrich/update`、`user.*`、`plugin.*`、`job.cancel/retry`）。
 

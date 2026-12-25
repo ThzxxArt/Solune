@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -36,15 +37,29 @@ class MarketError(ValueError):
     """Raised for marketplace validation, signature or install failures."""
 
 
-def _decode_b64_or_hex(value: str) -> bytes:
+def _decode_b64_or_hex(value: str, expected_len: int | None = None) -> bytes:
     raw = value.strip()
-    try:
-        return base64.b64decode(raw, validate=True)
-    except Exception:
+    if not raw:
+        raise MarketError("公钥或签名为空")
+    candidates: list[bytes] = []
+    # Hex strings (64 chars for a public key / 128 for a signature) are also valid base64
+    # alphabet text, so decode both representations and pick the one with the right byte length.
+    if len(raw) % 2 == 0 and all(ch in "0123456789abcdefABCDEF" for ch in raw):
+        with contextlib.suppress(ValueError):
+            candidates.append(bytes.fromhex(raw))
+    with contextlib.suppress(Exception):
+        candidates.append(base64.b64decode(raw, validate=True))
+    if not candidates:
         try:
-            return bytes.fromhex(raw)
+            candidates.append(bytes.fromhex(raw))
         except ValueError as exc:
             raise MarketError("无法解析公钥或签名格式") from exc
+    if expected_len is not None:
+        for candidate in candidates:
+            if len(candidate) == expected_len:
+                return candidate
+        raise MarketError(f"公钥或签名长度无效（需要 {expected_len} 字节）")
+    return candidates[0]
 
 
 def verify_signature(entry: dict[str, Any], public_key: str) -> None:
@@ -59,13 +74,14 @@ def verify_signature(entry: dict[str, Any], public_key: str) -> None:
     if not signature:
         raise MarketError("市场条目缺少签名")
     try:
-        key_bytes = _decode_b64_or_hex(public_key)
+        key_bytes = _decode_b64_or_hex(public_key, 32)
         key = Ed25519PublicKey.from_public_bytes(key_bytes)
     except (MarketError, ValueError) as exc:
         raise MarketError("市场公钥无效（需要 32 字节 Ed25519 公钥）") from exc
     message = f"{plugin_id}:{version}:{sha}".encode()
     try:
-        key.verify(_decode_b64_or_hex(signature), message)
+        sig_bytes = _decode_b64_or_hex(signature, 64)
+        key.verify(sig_bytes, message)
     except InvalidSignature as exc:
         raise MarketError("插件签名校验失败") from exc
     except MarketError:
@@ -210,10 +226,17 @@ class MarketplaceService:
             grouped.setdefault(str(entry["id"]), []).append(entry)
         plugins: list[dict[str, Any]] = []
         for plugin_id, entries in grouped.items():
-            try:
-                entries.sort(key=lambda entry: parse_semver(str(entry["version"])), reverse=True)
-            except ValueError:
+            valid_entries: list[dict[str, Any]] = []
+            for entry in entries:
+                try:
+                    parse_semver(str(entry["version"]))
+                except ValueError:
+                    continue
+                valid_entries.append(entry)
+            if not valid_entries:
                 continue
+            valid_entries.sort(key=lambda entry: parse_semver(str(entry["version"])), reverse=True)
+            entries = valid_entries
             entry = entries[0]
             state = states.get(plugin_id)
             installed_version = state.record.version if state is not None else None
@@ -255,13 +278,17 @@ class MarketplaceService:
 
     @staticmethod
     def _pick_entry(entries: list[dict[str, Any]], plugin_id: str, version: str | None) -> dict[str, Any]:
-        candidates = [
-            entry
-            for entry in entries
-            if str(entry.get("id")) == plugin_id
-            and (version is None or str(entry.get("version")) == str(version))
-            and entry.get("version")
-        ]
+        candidates: list[dict[str, Any]] = []
+        for entry in entries:
+            if str(entry.get("id")) != plugin_id or not entry.get("version"):
+                continue
+            if version is not None and str(entry.get("version")) != str(version):
+                continue
+            try:
+                parse_semver(str(entry["version"]))
+            except ValueError:
+                continue
+            candidates.append(entry)
         if not candidates:
             raise MarketError("市场中找不到该插件或指定版本")
         candidates.sort(key=lambda entry: parse_semver(str(entry["version"])), reverse=True)
@@ -276,8 +303,13 @@ class MarketplaceService:
         for mirror in self.ctx.settings.market_mirrors:
             if path:
                 urls.append(mirror.rstrip("/") + "/" + path)
-        for extra in entry.get("mirrors") or []:
-            urls.append(str(extra))
+        extra_mirrors = entry.get("mirrors") or []
+        if isinstance(extra_mirrors, str):
+            extra_mirrors = [extra_mirrors]
+        if isinstance(extra_mirrors, (list, tuple)):
+            for extra in extra_mirrors:
+                if isinstance(extra, str) and extra.strip():
+                    urls.append(extra.strip())
         if not urls:
             raise MarketError("市场条目缺少下载地址")
         errors: list[str] = []
@@ -375,7 +407,12 @@ class MarketplaceService:
                 raise MarketError("内置插件通过 Solune 版本更新，不支持市场更新")
             index = await self.fetch_index()
             entry = self._pick_entry(index.get("plugins", []), plugin_id, None)
-            if parse_semver(str(entry.get("version"))) <= parse_semver(state.record.version):
+            try:
+                installed_version = parse_semver(str(entry.get("version")))
+                current_version = parse_semver(str(state.record.version))
+            except ValueError as exc:
+                raise MarketError("插件版本号格式无效，无法比较版本") from exc
+            if installed_version <= current_version:
                 raise MarketError("已是最新版本")
             self._check_signature(entry)
             return await self._install_entry(entry)

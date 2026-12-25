@@ -268,6 +268,32 @@ describe('JobsView.vue', () => {
     expect(message.error).toHaveBeenCalledWith('重试失败')
   })
 
+  it('shows generic result JSON for non-scan jobs', async () => {
+    mockApi.mockResolvedValue({
+      items: [{ id: 'p1', type: 'plugin.sync', status: 'succeeded', progress: 1, result: { synced: 9 } }],
+      total: 1,
+      types: ['plugin.sync'],
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('{"synced":9}')
+    expect(wrapper.text()).not.toContain('发现 0')
+  })
+
+  it('does not start or continue polling after unmount while a load is pending', async () => {
+    vi.useFakeTimers()
+    let resolveLoad!: (value: any) => void
+    mockApi.mockImplementationOnce(() => new Promise((resolve) => (resolveLoad = resolve)))
+    const wrapper = mount(JobsView)
+    expect(mockApi).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+    resolveLoad({ items: jobs, total: 6 })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(mockApi).toHaveBeenCalledTimes(1)
+    vi.useRealTimers()
+  })
+
   it('renders inactive actions for finished and unknown job states', async () => {
     mockApi.mockResolvedValue({ items: jobs, total: 6 })
     const wrapper = mountView()

@@ -446,6 +446,8 @@ class MetadataService:
         if result.original_title and editable("original_title"):
             item.original_title = str(result.original_title).strip()[:512] or None
         year = _safe_int(result.year)
+        if year is not None and not 1800 <= year <= 2200:
+            year = None
         if year is not None and editable("year"):
             item.year = year
         if result.overview and editable("overview"):
@@ -453,7 +455,7 @@ class MetadataService:
         if isinstance(result.ratings, dict) and result.ratings and editable("ratings"):
             clean_ratings: dict[str, float] = {}
             for key, value in result.ratings.items():
-                if value is None:
+                if isinstance(value, bool) or value is None:
                     continue
                 try:
                     number = float(value)
@@ -485,11 +487,13 @@ class MetadataService:
             if premiere:
                 item.premiere_date = premiere
                 if not item.year and editable("year") and premiere[:4].isdigit():
-                    item.year = int(premiere[:4])
+                    parsed_year = int(premiere[:4])
+                    if 1800 <= parsed_year <= 2200:
+                        item.year = parsed_year
         runtime_ms = _safe_int(result.runtime_ms)
         if (
             runtime_ms
-            and runtime_ms > 0
+            and 0 < runtime_ms <= 7 * 24 * 3600 * 1000
             and editable("duration_ms")
             and (item.duration_ms == 0 or force)
             and not is_episode
@@ -549,7 +553,7 @@ class MetadataService:
                     follow_redirects=True,
                     max_redirects=5,
                     headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.10; +https://github.com/ThzxxArt/Solune)"
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.11; +https://github.com/ThzxxArt/Solune)"
                     },
                 ) as client,
                 client.stream("GET", str(url)) as response,

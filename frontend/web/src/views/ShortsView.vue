@@ -109,7 +109,13 @@ async function activate(target: number) {
     decision.value = d
     await nextTick()
     const el = videoEl.value
-    if (!el) return
+    if (!el) {
+      decision.value = null
+      if (d.playbackId) {
+        api(`/playback/sessions/${d.playbackId}/stop`, { method: 'POST' }).catch(() => undefined)
+      }
+      return
+    }
     if (d.mode === 'direct') {
       el.src = d.url
     } else if (Hls.isSupported()) {
@@ -156,7 +162,6 @@ async function load() {
     items.value = res.items || []
     total.value = res.total ?? items.value.length
     page.value = 1
-    loading.value = false
     try {
       const fav = await api<{ items?: Item[] }>('/me/favorites', { query: { page_size: 100 } })
       const favIds = new Set((fav.items || []).map((entry) => entry.id))
@@ -164,6 +169,7 @@ async function load() {
     } catch {
       /* favorites are optional for the first paint */
     }
+    loading.value = false
     await nextTick()
     await activate(0)
   } catch (e) {
@@ -251,7 +257,7 @@ function togglePlay() {
   else el.pause()
 }
 function onVideoError() {
-  if (!current.value) return
+  if (!current.value || playError.value) return
   playError.value = t('视频加载失败，请检查媒体文件后重试')
   ui.toast(playError.value, 'error')
 }
@@ -327,7 +333,7 @@ function onDoubleClick() {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+  if (event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
   const target = event.target as HTMLElement | null
   if (
     target &&

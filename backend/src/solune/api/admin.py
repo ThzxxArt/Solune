@@ -39,6 +39,7 @@ from ..plugins.sandbox import sandbox_status
 from ..probe import ffmpeg_available
 from ..security import hash_password
 from ..serializers import iso, item_brief, job_public, library_public, user_public
+from .auth import sanitize_preferences
 from .deps import AdminUser, CtxDep, DbDep, api_error, client_ip
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -102,10 +103,10 @@ class ItemUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=512)
     originalTitle: str | None = Field(default=None, max_length=512)
     year: int | None = Field(default=None, ge=1800, le=2200)
-    overview: str | None = None
-    genres: list[str] | None = None
-    tags: list[str] | None = None
-    locked: list[str] | None = None
+    overview: str | None = Field(default=None, max_length=50000)
+    genres: list[str] | None = Field(default=None, max_length=64)
+    tags: list[str] | None = Field(default=None, max_length=64)
+    locked: list[str] | None = Field(default=None, max_length=64)
     ageRating: int | None = Field(default=None, ge=0, le=21)
 
 
@@ -147,16 +148,53 @@ def _audit(
     )
 
 
+_LOCKABLE_FIELDS = {
+    "title",
+    "original_title",
+    "year",
+    "overview",
+    "genres",
+    "tags",
+    "countries",
+    "ratings",
+    "poster",
+    "backdrop",
+    "logo",
+    "premiere_date",
+    "duration_ms",
+    "age_rating",
+}
+
+
+def _clean_terms(values: list[str]) -> list[str]:
+    return list(dict.fromkeys(value.strip()[:128] for value in values if value.strip()))
+
+
+async def _validate_allowed_users(db: AsyncSession, ids: list[str]) -> list[str]:
+    ordered = list(dict.fromkeys(str(uid).strip() for uid in ids if str(uid).strip()))
+    if not ordered:
+        return []
+    existing = set((await db.execute(select(User.id).where(User.id.in_(ordered)))).scalars().all())
+    missing = [uid for uid in ordered if uid not in existing]
+    if missing:
+        raise api_error(422, "invalid_user", f"允许访问的用户不存在：{missing[0]}")
+    return ordered
+
+
 async def _validate_paths(
     db: AsyncSession,
     ctx: CtxDep,
     paths: list[LibraryPathInput],
     existing_excludes: dict[tuple[str, str], list[str]] | None = None,
+    existing_pairs: set[tuple[str, str]] | None = None,
 ) -> list[tuple[str, str, list[str]]]:
     """Validate library paths against their storage backend (local directory or remote plugin)."""
 
     storages = {row.id: row for row in (await db.execute(select(Storage))).scalars().all()}
-    local_row = next((row for row in storages.values() if row.plugin_id == "local"), None)
+    local_rows = [row for row in storages.values() if row.plugin_id == "local"]
+    local_row = storages.get("local") or (local_rows[0] if local_rows else None)
+    existing_excludes = existing_excludes or {}
+    existing_pairs = existing_pairs or set()
     out: list[tuple[str, str, list[str]]] = []
     seen: set[tuple[str, str]] = set()
     for entry in paths:
@@ -167,36 +205,44 @@ async def _validate_paths(
         storage = storages.get(storage_id)
         if storage is None:
             raise api_error(422, "invalid_storage", f"存储不存在：{storage_id}")
-        if not getattr(storage, "enabled", True):
-            raise api_error(422, "invalid_path", f"存储已停用：{storage.name}")
         if storage.plugin_id in ("", "local"):
             expanded = Path(raw).expanduser()
-            if not expanded.is_dir():
-                raise api_error(422, "invalid_path", f"路径不存在或不是目录：{raw}")
             resolved = str(expanded.resolve())
+            pair = (storage_id, resolved)
+            # An existing unchanged path stays editable/removable even while its storage is disabled;
+            # only new paths require an enabled storage and an existing directory.
+            if pair not in existing_pairs:
+                if not getattr(storage, "enabled", True):
+                    raise api_error(422, "invalid_path", f"存储已停用：{storage.name}")
+                if not expanded.is_dir():
+                    raise api_error(422, "invalid_path", f"路径不存在或不是目录：{raw}")
         else:
             remote_path = raw if raw.startswith("/") else f"/{raw}"
-            try:
-                backend = ctx.storages.backend_for(
-                    storage.plugin_id, dict(storage.config or {}), storage_id=storage.id
-                )
-            except Exception as exc:
-                raise api_error(422, "storage_unavailable", f"存储配置无效：{exc}") from None
-            if backend is None:
-                raise api_error(422, "storage_unavailable", f"存储插件不可用：{storage.plugin_id}")
-            try:
-                exists = await asyncio.to_thread(backend.exists, remote_path)  # type: ignore[attr-defined]
-            except Exception:
-                exists = False
-            if not exists:
-                raise api_error(422, "invalid_path", f"远程路径不存在或不可访问：{raw}")
             resolved = remote_path.rstrip("/") or "/"
-        key = (storage_id, resolved)
+            pair = (storage_id, resolved)
+            if pair not in existing_pairs:
+                if not getattr(storage, "enabled", True):
+                    raise api_error(422, "invalid_path", f"存储已停用：{storage.name}")
+                try:
+                    backend = ctx.storages.backend_for(
+                        storage.plugin_id, dict(storage.config or {}), storage_id=storage.id
+                    )
+                except Exception as exc:
+                    raise api_error(422, "storage_unavailable", f"存储配置无效：{exc}") from None
+                if backend is None:
+                    raise api_error(422, "storage_unavailable", f"存储插件不可用：{storage.plugin_id}")
+                try:
+                    exists = await asyncio.to_thread(backend.exists, resolved)  # type: ignore[attr-defined]
+                except Exception:
+                    exists = False
+                if not exists:
+                    raise api_error(422, "invalid_path", f"远程路径不存在或不可访问：{raw}")
+        key = pair
         if key in seen:
             raise api_error(422, "duplicate_path", f"路径重复：{raw}")
         seen.add(key)
         if entry.exclude is None:
-            exclude = list((existing_excludes or {}).get(key, []))
+            exclude = list(existing_excludes.get(key, []))
         else:
             exclude = [item.strip() for item in entry.exclude if item.strip()]
         out.append((storage_id, resolved, exclude))
@@ -337,6 +383,20 @@ async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
         if candidate.exists():
             db_bytes += candidate.stat().st_size
 
+    sessions_total = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(PlaybackSession).where(PlaybackSession.status == "active")
+            )
+        ).scalar_one()
+    )
+    active_jobs_total = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(Job).where(Job.status.in_(("pending", "running")))
+            )
+        ).scalar_one()
+    )
     states = ctx.runtime.states
     plugin_summary = {
         "total": len(states),
@@ -355,10 +415,12 @@ async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
             "missingFiles": missing_files,
             "reviewPending": review_count,
             "jobsTotal": jobs_total,
+            "activeJobs": active_jobs_total,
         },
         "itemsByLibrary": items_by_library,
         "recentItems": [item_brief(row) for row in recent_rows],
         "activeSessions": active_sessions,
+        "activeSessionsTotal": sessions_total,
         "jobs": [job_public(job) for job in jobs],
         "plugins": plugin_summary,
         "system": {
@@ -388,8 +450,8 @@ async def _admin_library_payload(ctx: CtxDep, db: AsyncSession, library: Library
                 .select_from(MediaItem)
                 .where(
                     MediaItem.library_id == library.id,
-                    MediaItem.kind == library.kind,
                     MediaItem.deleted_at.is_(None),
+                    MediaItem.kind == library.kind,
                 )
             )
         ).scalar_one()
@@ -400,7 +462,7 @@ async def _admin_library_payload(ctx: CtxDep, db: AsyncSession, library: Library
                 select(func.count())
                 .select_from(MediaFile)
                 .join(MediaItem, MediaItem.id == MediaFile.item_id)
-                .where(MediaItem.library_id == library.id)
+                .where(MediaItem.library_id == library.id, MediaItem.deleted_at.is_(None))
             )
         ).scalar_one()
     )
@@ -484,6 +546,7 @@ async def admin_create_library(
     name = body.name.strip()
     if not name:
         raise api_error(422, "invalid_name", "媒体库名称不能为空")
+    allowed_user_ids = await _validate_allowed_users(db, body.allowedUserIds)
     validated = await _validate_paths(db, ctx, body.paths)
     max_order = (await db.execute(select(func.coalesce(func.max(Library.sort_order), 0)))).scalar_one()
     library = Library(
@@ -493,7 +556,7 @@ async def admin_create_library(
         sort_order=int(max_order or 0) + 1,
         options=body.options or {},
         visibility=body.visibility,
-        allowed_user_ids=[str(uid) for uid in body.allowedUserIds],
+        allowed_user_ids=allowed_user_ids,
     )
     db.add(library)
     await db.flush()
@@ -520,8 +583,11 @@ async def admin_update_library(
 ) -> dict[str, Any]:
     library = await _get_library_or_404(db, library_id)
     changed: dict[str, Any] = {}
-    if body.name is not None and body.name.strip():
-        library.name = body.name.strip()
+    if body.name is not None:
+        name = body.name.strip()
+        if not name:
+            raise api_error(422, "invalid_name", "媒体库名称不能为空")
+        library.name = name
         changed["name"] = library.name
     if body.icon is not None:
         library.icon = body.icon
@@ -535,7 +601,7 @@ async def admin_update_library(
         library.visibility = body.visibility
         changed["visibility"] = body.visibility
     if body.allowedUserIds is not None:
-        library.allowed_user_ids = [str(uid) for uid in body.allowedUserIds]
+        library.allowed_user_ids = await _validate_allowed_users(db, body.allowedUserIds)
         changed["allowedUserIds"] = library.allowed_user_ids
     if body.paths is not None:
         old_rows = (
@@ -544,7 +610,8 @@ async def admin_update_library(
             .all()
         )
         existing_excludes = {(row.storage_id, row.root_path): list(row.exclude or []) for row in old_rows}
-        validated = await _validate_paths(db, ctx, body.paths, existing_excludes)
+        existing_pairs = {(row.storage_id, row.root_path) for row in old_rows}
+        validated = await _validate_paths(db, ctx, body.paths, existing_excludes, existing_pairs)
         old_pairs = {(row.storage_id, row.root_path) for row in old_rows}
         new_pairs = {(storage_id, root) for storage_id, root, _exclude in validated}
         removed_pairs = old_pairs - new_pairs
@@ -695,11 +762,16 @@ async def admin_update_storage(
     row = await db.get(Storage, storage_id)
     if row is None:
         raise api_error(404, "storage_not_found", "存储不存在")
-    if body.name is not None and body.name.strip():
-        row.name = body.name.strip()[:120]
+    if body.name is not None:
+        name = body.name.strip()
+        if not name:
+            raise api_error(422, "invalid_name", "存储名称不能为空")
+        row.name = name[:120]
     if body.config is not None:
         row.config = body.config
     if body.enabled is not None:
+        if row.id == "local" and not body.enabled:
+            raise api_error(422, "local_storage_protected", "内置本地存储不可停用")
         row.enabled = bool(body.enabled)
     _audit(db, admin, "storage.update", row.name, {"enabled": bool(row.enabled)}, request)
     await db.commit()
@@ -900,13 +972,17 @@ async def admin_update_item(
         item.overview = body.overview
         changes["overview"] = True
     if body.genres is not None:
-        item.genres = [g.strip() for g in body.genres if g.strip()]
+        item.genres = _clean_terms(body.genres)
         changes["genres"] = item.genres
     if body.tags is not None:
-        item.tags = [t.strip() for t in body.tags if t.strip()]
+        item.tags = _clean_terms(body.tags)
         changes["tags"] = item.tags
     if body.locked is not None:
-        item.locked = [field.strip() for field in body.locked if field.strip()]
+        locked = _clean_terms(body.locked)
+        unknown = [field for field in locked if field not in _LOCKABLE_FIELDS]
+        if unknown:
+            raise api_error(422, "invalid_locked", f"不支持的锁定字段：{unknown[0]}")
+        item.locked = locked
         changes["locked"] = item.locked
     if body.ageRating is not None:
         item.age_rating = body.ageRating
@@ -926,12 +1002,15 @@ async def admin_list_items(
     admin: AdminUser,
     q: str | None = Query(default=None, max_length=100),
     status: str | None = Query(default=None),
+    kind: str | None = Query(default=None, max_length=64),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=30, ge=1, le=100),
 ) -> dict[str, Any]:
     conditions = [MediaItem.deleted_at.is_(None)]
     if status:
         conditions.append(MediaItem.status == status)
+    if kind:
+        conditions.append(MediaItem.kind == kind)
     if q and q.strip():
         like = like_contains(q.strip())
         conditions.append(
@@ -985,28 +1064,49 @@ async def admin_create_user(
     username = body.username.strip()
     if not _USERNAME_RE.match(username):
         raise api_error(422, "invalid_username", "用户名需为 3–32 位字母、数字、下划线、点或短横线")
-    existing = (
-        (await db.execute(select(User).where(func.lower(User.username) == username.lower())))
-        .scalars()
-        .first()
-    )
-    if existing is not None:
-        raise api_error(409, "username_taken", "用户名已存在")
-    if body.role not in {"admin", "user"}:
-        raise api_error(422, "invalid_role", "角色只能是 admin 或 user")
-    user = User(
-        username=username,
-        display_name=(body.displayName or username).strip()[:64] or username,
-        password_hash=await asyncio.to_thread(hash_password, body.password),
-        role=body.role,
-        preferences={},
-    )
-    db.add(user)
-    await db.flush()
-    _audit(db, admin, "user.create", user.username, {"role": user.role}, request)
-    await db.commit()
-    await db.refresh(user)
+    # Serialize with setup/register so concurrent case-variant usernames cannot race the check.
+    async with ctx.setup_lock:
+        existing = (
+            (await db.execute(select(User).where(func.lower(User.username) == username.lower())))
+            .scalars()
+            .first()
+        )
+        if existing is not None:
+            raise api_error(409, "username_taken", "用户名已存在")
+        if body.role not in {"admin", "user"}:
+            raise api_error(422, "invalid_role", "角色只能是 admin 或 user")
+        user = User(
+            username=username,
+            display_name=(body.displayName or username).strip()[:64] or username,
+            password_hash=await asyncio.to_thread(hash_password, body.password),
+            role=body.role,
+            preferences={},
+        )
+        db.add(user)
+        await db.flush()
+        _audit(db, admin, "user.create", user.username, {"role": user.role}, request)
+        await db.commit()
+        await db.refresh(user)
     return {"user": user_public(user)}
+
+
+async def _stop_user_sessions(ctx: CtxDep, user_id: str) -> None:
+    """Stop every active transcode/remux session owned by a disabled/reset account."""
+
+    async with ctx.sessionmaker() as session:
+        ids = (
+            (
+                await session.execute(
+                    select(PlaybackSession.id).where(
+                        PlaybackSession.user_id == user_id, PlaybackSession.status == "active"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    for session_id in ids:
+        await ctx.transcode.stop_session(str(session_id))
 
 
 @router.patch("/users/{user_id}")
@@ -1046,15 +1146,18 @@ async def admin_update_user(
         changes["password"] = "reset"
     if body.preferences is not None:
         merged = dict(user.preferences or {})
-        merged.update(body.preferences)
+        merged.update(sanitize_preferences(body.preferences))
         user.preferences = merged
         changes["preferences"] = True
     _audit(db, admin, "user.update", user.username, changes, request)
     await db.commit()
+    if body.disabled is True or changes.get("password"):
+        await _stop_user_sessions(ctx, user.id)
     if "role" in changes or changes.get("password") or body.disabled is True:
         # Access tokens remain stateless, but live realtime sockets must not retain old
         # admin/visibility privileges or stay connected to a disabled/reset account.
         await ctx.ws.disconnect_user(user.id)
+        await ctx.party.disconnect_user(user.id)
     await db.refresh(user)
     return {"user": user_public(user)}
 
@@ -1097,6 +1200,7 @@ async def admin_delete_user(
     _audit(db, admin, "user.delete", username, {}, request)
     await db.commit()
     await ctx.ws.disconnect_user(user_id)
+    await ctx.party.disconnect_user(user_id)
     return {"ok": True}
 
 
@@ -1135,7 +1239,10 @@ async def admin_enable_plugin(
 ) -> dict[str, Any]:
     if plugin_id not in ctx.runtime.states:
         raise api_error(404, "plugin_not_found", "插件不存在")
-    state = await ctx.runtime.enable(plugin_id)
+    try:
+        state = await ctx.runtime.enable(plugin_id)
+    except KeyError:
+        raise api_error(404, "plugin_not_found", "插件不存在") from None
     _audit(db, admin, "plugin.enable", plugin_id, {"status": state.status, "error": state.error}, request)
     await db.commit()
     return {"item": await _plugin_entry(ctx, plugin_id)}
@@ -1147,7 +1254,10 @@ async def admin_disable_plugin(
 ) -> dict[str, Any]:
     if plugin_id not in ctx.runtime.states:
         raise api_error(404, "plugin_not_found", "插件不存在")
-    await ctx.runtime.disable(plugin_id)
+    try:
+        await ctx.runtime.disable(plugin_id)
+    except KeyError:
+        raise api_error(404, "plugin_not_found", "插件不存在") from None
     _audit(db, admin, "plugin.disable", plugin_id, {}, request)
     await db.commit()
     return {"item": await _plugin_entry(ctx, plugin_id)}
@@ -1159,7 +1269,10 @@ async def admin_restart_plugin(
 ) -> dict[str, Any]:
     if plugin_id not in ctx.runtime.states:
         raise api_error(404, "plugin_not_found", "插件不存在")
-    state = await ctx.runtime.restart(plugin_id)
+    try:
+        state = await ctx.runtime.restart(plugin_id)
+    except KeyError:
+        raise api_error(404, "plugin_not_found", "插件不存在") from None
     _audit(db, admin, "plugin.restart", plugin_id, {"status": state.status}, request)
     await db.commit()
     return {"item": await _plugin_entry(ctx, plugin_id)}
@@ -1171,7 +1284,10 @@ async def admin_update_plugin_config(
 ) -> dict[str, Any]:
     if plugin_id not in ctx.runtime.states:
         raise api_error(404, "plugin_not_found", "插件不存在")
-    config = await ctx.runtime.update_config(plugin_id, body.config)
+    try:
+        config = await ctx.runtime.update_config(plugin_id, body.config)
+    except KeyError:
+        raise api_error(404, "plugin_not_found", "插件不存在") from None
     _audit(db, admin, "plugin.config", plugin_id, {"keys": sorted(body.config)}, request)
     await db.commit()
     return {"config": config, "item": await _plugin_entry(ctx, plugin_id)}
@@ -1266,15 +1382,24 @@ async def admin_audit_logs(
     admin: AdminUser,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=30, ge=1, le=100),
+    action: str | None = Query(default=None, max_length=64),
+    actor_id: str | None = Query(default=None, max_length=36),
 ) -> dict[str, Any]:
-    total = int((await db.execute(select(func.count()).select_from(AuditLog))).scalar_one())
+    conditions: list[Any] = []
+    if action:
+        conditions.append(AuditLog.action == action.strip())
+    if actor_id:
+        conditions.append(AuditLog.actor_id == actor_id.strip())
+    count_stmt = select(func.count()).select_from(AuditLog)
+    rows_stmt = select(AuditLog)
+    if conditions:
+        count_stmt = count_stmt.where(*conditions)
+        rows_stmt = rows_stmt.where(*conditions)
+    total = int((await db.execute(count_stmt)).scalar_one())
     rows = (
         (
             await db.execute(
-                select(AuditLog)
-                .order_by(AuditLog.created_at.desc())
-                .limit(page_size)
-                .offset((page - 1) * page_size)
+                rows_stmt.order_by(AuditLog.created_at.desc()).limit(page_size).offset((page - 1) * page_size)
             )
         )
         .scalars()
@@ -1282,10 +1407,9 @@ async def admin_audit_logs(
     )
     actor_ids = {row.actor_id for row in rows if row.actor_id}
     actors: dict[str, User] = {}
-    for actor_id in actor_ids:
-        user = await db.get(User, actor_id)
-        if user is not None:
-            actors[actor_id] = user
+    if actor_ids:
+        for user in (await db.execute(select(User).where(User.id.in_(actor_ids)))).scalars().all():
+            actors[user.id] = user
     return {
         "items": [
             {

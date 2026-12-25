@@ -160,6 +160,53 @@ describe('StoragesView.vue', () => {
     expect(wrapper.find('.n-modal').exists()).toBe(false)
   })
 
+  it('preserves unknown storage config fields on edit and hides toggling for builtin storage', async () => {
+    const rich = {
+      ...webdav,
+      config: {
+        url: 'https://dav.example.com/media',
+        username: 'u',
+        password: 'secret',
+        verify_tls: true,
+        timeout_seconds: 75,
+        custom_flag: 'keep-me',
+      },
+    }
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path === '/admin/storages' && (!options.method || options.method === 'GET')) {
+        return { items: [local, rich], availablePlugins: plugins }
+      }
+      if (path === '/admin/storages/s1' && options.method === 'PATCH') return { storage: rich }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    // builtin local storage cannot be disabled from the card
+    expect(wrapper.findAll('.storage-card')[0].text()).not.toContain('停用')
+    await buttonWithText(wrapper.findAll('.storage-card')[1], '编辑').trigger('click')
+    const fields = wrapper.findAll('.n-modal .n-form-item')
+    expect(fields.some((field) => field.text().includes('超时时间'))).toBe(true)
+    const timeoutInput = wrapper.find('.n-modal input[type="number"]')
+    expect((timeoutInput.element as HTMLInputElement).value).toBe('75')
+    await wrapper.find('.n-modal input[type="text"]').setValue('更新后的 NAS')
+    await buttonWithText(wrapper, '保存修改').trigger('click')
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledWith('/admin/storages/s1', {
+      method: 'PATCH',
+      body: {
+        name: '更新后的 NAS',
+        config: {
+          url: 'https://dav.example.com/media',
+          username: 'u',
+          password: 'secret',
+          verify_tls: true,
+          timeout_seconds: 75,
+          custom_flag: 'keep-me',
+        },
+      },
+    })
+  })
+
   it('supports cloud provider selection, SMB fields and generic JSON config', async () => {
     mockApi.mockImplementation(async (path: string, options: any = {}) => {
       if (path === '/admin/storages' && (!options.method || options.method === 'GET')) {

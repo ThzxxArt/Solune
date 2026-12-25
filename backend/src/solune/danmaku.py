@@ -43,14 +43,15 @@ def normalize_comment(raw: Any) -> dict[str, Any] | None:
         mode = 1
     color_raw = raw.get("color", raw.get("c", 0xFFFFFF))
     if isinstance(color_raw, str):
+        digits = color_raw.strip().lstrip("#")
         try:
-            color = int(color_raw.lstrip("#"), 16)
-        except ValueError:
+            color = int(digits * 2, 16) if len(digits) == 3 else int(digits, 16)
+        except (TypeError, ValueError):
             color = 0xFFFFFF
     else:
         try:
             color = int(color_raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             color = 0xFFFFFF
     color = max(0, min(0xFFFFFF, color))
     return {"time": round(when, 3), "mode": mode, "color": color, "text": text}

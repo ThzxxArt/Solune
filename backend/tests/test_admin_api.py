@@ -152,10 +152,9 @@ def test_admin_libraries_crud_validation_scan_and_delete(admin_client):
     updated = patched.json()["library"]
     assert updated["name"] == "电影新库" and updated["icon"] == "star" and updated["sortOrder"] == 7
     assert updated["options"] == {"a": 2}
-    assert (
-        tc.patch(f"/api/v1/admin/libraries/{lib_id}", json={"name": "   "}).json()["library"]["name"]
-        == "电影新库"
-    )
+    blank_name = tc.patch(f"/api/v1/admin/libraries/{lib_id}", json={"name": "   "})
+    assert blank_name.status_code == 422 and blank_name.json()["error"]["code"] == "invalid_name"
+    assert tc.get("/api/v1/admin/libraries").json()["items"][0]["name"] == "电影新库"
 
     # ---- paths: add a scanned root, then replace it and verify files are marked missing ----
     if tc.app is not None:
@@ -497,7 +496,7 @@ def test_admin_overview_system_audit_and_jobs(admin_client, movie_library):
         and overview["plugins"]["error"] == 0
     )
     system = overview["system"]
-    assert system["version"] == "0.1.10" and system["apiVersion"] == "1.0"
+    assert system["version"] == "0.1.11" and system["apiVersion"] == "1.0"
     assert system["dbBytes"] > 0 and system["disk"]["total"] > 0
     assert system["hardware"]["encoder"] in {
         "libx264",

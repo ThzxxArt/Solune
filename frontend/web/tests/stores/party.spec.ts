@@ -256,6 +256,41 @@ describe('usePartyStore', () => {
     expect(party.active).toBe(false)
   })
 
+  it('cleans up room state when the ticket request fails while creating or joining', async () => {
+    const party = usePartyStore(pinia)
+    mockedApi.mockImplementation(async (path: string, options?: any) => {
+      if (path === '/party') {
+        return {
+          room: {
+            roomId: 'ABC123',
+            itemId: options?.body?.itemId || 'item-1',
+            hostId: 'u1',
+            positionMs: 0,
+            paused: true,
+            at: Date.now(),
+            members: [],
+            chats: [],
+          },
+        }
+      }
+      if (path === '/ws/ticket') throw new Error('ticket boom')
+      return {}
+    })
+    await expect(party.create('item-1', 'u1')).rejects.toThrow('ticket boom')
+    expect(party.active).toBe(false)
+    expect(party.roomId).toBe('')
+    expect(party.itemId).toBe('')
+    expect(party.connected).toBe(false)
+    expect(party.lastError).toBe('ticket boom')
+    expect(FakeWebSocket.instances).toHaveLength(0)
+
+    await expect(party.join('abc', 'u1')).resolves.toBe(false)
+    expect(party.active).toBe(false)
+    expect(party.roomId).toBe('')
+    expect(party.connected).toBe(false)
+    expect(party.lastError).toBe('ticket boom')
+  })
+
   it('times out after 5 seconds when the socket never opens', async () => {
     vi.useFakeTimers()
     FakeWebSocket.autoOpen = false
@@ -267,6 +302,11 @@ describe('usePartyStore', () => {
     await expect(p).resolves.toBe(false)
     expect(party.lastError).toBe('无法连接放映厅')
     expect(party.connected).toBe(false)
+    // The timed-out socket is closed and the half-joined room is cleared.
+    expect(FakeWebSocket.instances[0].close).toHaveBeenCalled()
+    expect(FakeWebSocket.instances[0].onmessage).toBeNull()
+    expect(party.roomId).toBe('')
+    expect(party.active).toBe(false)
   })
 
   it('joins a room with uppercase code, sends sync request and handles failure', async () => {

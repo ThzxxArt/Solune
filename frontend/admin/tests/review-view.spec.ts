@@ -239,10 +239,12 @@ describe('ReviewView.vue', () => {
     expect(message.success).toHaveBeenCalledWith('应用完成（partial）')
 
     rejectMatch = true
-    await candidateButtons()[1].trigger('click')
+    await candidateButtons()[2].trigger('click')
     await flushPromises()
     expect(message.error).toHaveBeenCalledWith('应用失败')
     expect(pendingResolve).toBeNull()
+    // Already-applied candidates are disabled instead of re-submitting duplicate requests.
+    expect(candidateButtons()[1].attributes('disabled')).toBeDefined()
   })
 
   it('ignores entries with success and error handling', async () => {

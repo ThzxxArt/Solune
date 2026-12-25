@@ -301,3 +301,28 @@ class PartyManager:
         await self.broadcast(
             room, {"type": "members", "members": self.members_public(room), "hostId": room.host_id}
         )
+
+    async def disconnect_user(self, user_id: str) -> int:
+        """Close every live watch-party socket owned by ``user_id`` (disable / delete / password change)."""
+
+        target = str(user_id)
+        closed = 0
+        updated: list[tuple[PartyRoom, list[Any]]] = []
+        for room in list(self._rooms.values()):
+            member = room.members.get(target)
+            if member is None:
+                continue
+            sockets = list(self._member_sockets(member))
+            closed += len(sockets)
+            member.sockets.clear()
+            member.websocket = None
+            remaining = self.detach(room.id, target)
+            if remaining is not None:
+                updated.append((remaining, sockets))
+        for room, sockets in updated:
+            for websocket in sockets:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(websocket.close(code=4401), timeout=1.0)
+            await self.broadcast_members(room)
+            await self.broadcast(room, self.sync_payload(room))
+        return closed

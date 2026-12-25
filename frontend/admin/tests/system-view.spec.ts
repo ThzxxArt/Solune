@@ -23,7 +23,7 @@ function buttonWithText(root: { findAll: (selector: string) => any[] }, text: st
 }
 
 const system = {
-  version: '0.1.10',
+  version: '0.1.11',
   kernelApi: '2.0',
   python: '3.12.1',
   platform: 'linux',
@@ -104,7 +104,7 @@ describe('SystemView.vue', () => {
 
     expect(mockApi).toHaveBeenCalledWith('/admin/system')
     expect(mockApi).toHaveBeenCalledWith('/admin/audit-logs', { query: { page: 1, page_size: 15 } })
-    expect(wrapper.text()).toContain('v0.1.10')
+    expect(wrapper.text()).toContain('v0.1.11')
     expect(wrapper.text()).toContain('2.0')
     expect(wrapper.text()).toContain('3.12.1 · linux')
     expect(wrapper.text()).toContain('sqlite:///data/solune.db')

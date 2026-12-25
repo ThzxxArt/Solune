@@ -13,6 +13,7 @@ const router = useRouter()
 
 const checking = ref(true)
 const setupRequired = ref(false)
+const statusFailed = ref(false)
 const version = ref(APP_VERSION)
 const submitting = ref(false)
 const error = ref('')
@@ -22,17 +23,24 @@ function onSessionRestored() {
   if (auth.user?.role === 'admin') void router.push('/')
 }
 
-onMounted(async () => {
-  window.addEventListener('solune:admin-session-restored', onSessionRestored)
+async function checkStatus() {
+  statusFailed.value = false
   try {
     const status = await api('/auth/status', { auth: false })
     setupRequired.value = !!status.setupRequired
     if (status.version) version.value = String(status.version)
+    error.value = ''
   } catch (e) {
+    statusFailed.value = true
     error.value = errorText(e)
   } finally {
     checking.value = false
   }
+}
+
+onMounted(() => {
+  window.addEventListener('solune:admin-session-restored', onSessionRestored)
+  void checkStatus()
 })
 onBeforeUnmount(() => window.removeEventListener('solune:admin-session-restored', onSessionRestored))
 
@@ -95,7 +103,12 @@ async function submit() {
         <p class="login-sub">
           {{ setupRequired ? t('首次使用，先创建管理员账号。') : t('使用管理员账号登录。普通用户请前往用户侧。') }}
         </p>
-        <n-alert v-if="error" type="error" :show-icon="false" style="margin-bottom: 14px">{{ error }}</n-alert>
+        <n-alert v-if="error" type="error" :show-icon="false" style="margin-bottom: 14px">
+          <div class="login-alert">
+            <span>{{ error }}</span>
+            <n-button v-if="statusFailed" size="tiny" secondary @click="checkStatus">{{ t('重试') }}</n-button>
+          </div>
+        </n-alert>
         <n-form label-placement="top" @submit.prevent="submit">
           <n-form-item v-if="setupRequired" :label="t('昵称')">
             <n-input v-model:value="form.displayName" :placeholder="t('可选')" />
@@ -195,6 +208,12 @@ async function submit() {
   gap: 10px;
   padding: 20px 0;
   color: var(--sol-text-2);
+}
+.login-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 h1 {
   font-size: 22px;

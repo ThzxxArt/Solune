@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/verify_release.py
-    python3 scripts/verify_release.py --version 0.1.10
-    python3 scripts/verify_release.py --tag v0.1.10
+    python3 scripts/verify_release.py --version 0.1.11
+    python3 scripts/verify_release.py --tag v0.1.11
     python3 scripts/verify_release.py --print-version
 """
 
@@ -114,10 +114,16 @@ def collect_versions(repo: Path = REPO) -> dict[str, str]:
         (repo / "plugins").glob("*/src/*/*.py")
     ):
         text = source.read_text(encoding="utf-8")
-        for match in sorted(set(re.findall(r"Solune/([0-9]+\.[0-9]+\.[0-9]+)", text))):
-            versions[f"{source.relative_to(repo)} (UA)"] = match
-        for match in sorted(set(re.findall(r"Solune v([0-9]+\.[0-9]+\.[0-9]+)", text))):
-            versions[f"{source.relative_to(repo)} (UA v)"] = match
+        for label, pattern in (
+            ("UA", r"Solune/([0-9]+\.[0-9]+\.[0-9]+)"),
+            ("UA v", r"Solune v([0-9]+\.[0-9]+\.[0-9]+)"),
+        ):
+            matches = sorted(set(re.findall(pattern, text)))
+            if matches:
+                # Multiple distinct versions in one file must fail (never silently keep only the last).
+                versions[f"{source.relative_to(repo)} ({label})"] = (
+                    matches[0] if len(matches) == 1 else ",".join(matches)
+                )
 
     return versions
 
@@ -226,10 +232,24 @@ def check_release(
         errors.append(f"CHANGELOG.md has no '## [{version}]' section")
 
     compose = repo / "deploy" / "compose.yaml"
-    if compose.is_file():
+    if not compose.is_file():
+        errors.append("deploy/compose.yaml is missing")
+    else:
         text = compose.read_text(encoding="utf-8")
         if f"ghcr.io/thzxxart/solune:{version}" not in text:
             errors.append(f"deploy/compose.yaml does not reference ghcr.io/thzxxart/solune:{version}")
+
+    capacitor_config = repo / "mobile" / "capacitor" / "capacitor.config.ts"
+    if capacitor_config.is_file():
+        capacitor_text = capacitor_config.read_text(encoding="utf-8")
+        for platform in ("Android", "iOS"):
+            found = sorted(
+                set(re.findall(rf"SoluneMobile/([0-9]+\.[0-9]+\.[0-9]+) {platform}", capacitor_text))
+            )
+            if found != [version]:
+                errors.append(
+                    f"mobile/capacitor/capacitor.config.ts {platform} UA: expected {version}, found {found}"
+                )
 
     errors.extend(_auxiliary_release_errors(repo, version))
 

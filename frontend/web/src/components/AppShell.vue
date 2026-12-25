@@ -24,7 +24,7 @@ import MusicBar from './MusicBar.vue'
 import OnboardingTour from './OnboardingTour.vue'
 import SearchPalette from './SearchPalette.vue'
 import { gradientFor } from '@/lib/media'
-import { t } from '@/lib/i18n'
+import { isEnglish, t } from '@/lib/i18n'
 import { ADMIN_PATH, withBase } from '@/lib/runtime'
 import type { KindInfo } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
@@ -146,7 +146,7 @@ async function logout() {
         <template v-if="mediaNav.length">
           <router-link v-for="item in mediaNav" :key="item.kind.kind" :to="item.to" class="side-link" :class="{ active: isActive(item.to) }">
             <component :is="item.icon" :size="18" />
-            <span>{{ item.kind.label }}</span>
+            <span>{{ isEnglish ? item.kind.labelEn || item.kind.label : item.kind.label }}</span>
             <small v-if="item.library.itemCount" class="side-count">{{ item.library.itemCount }}</small>
           </router-link>
         </template>

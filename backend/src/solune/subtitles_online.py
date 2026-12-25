@@ -265,13 +265,13 @@ class SubtitleSearchService:
                 return None
             raw = await asyncio.to_thread(path.read_bytes)
             return subtitle_to_vtt(decode_subtitle_bytes(raw), stream.format or path.suffix.lstrip("."))
-        from .api.media import _extract_embedded_subtitle
+        from .api.media import _extract_embedded_subtitle, _file_stamp
 
         source = await self.ctx.storages.path_for(db, file)
         if not source.is_file():
             return None
         cache_path = (
-            self.ctx.settings.cache_dir / "subtitles" / f"{file.id}_{stream.idx}_{int(file.mtime or 0)}.vtt"
+            self.ctx.settings.cache_dir / "subtitles" / f"{file.id}_{stream.idx}_{_file_stamp(file)}.vtt"
         )
         return await _extract_embedded_subtitle(self.ctx, source, stream.idx, cache_path)
 
@@ -396,7 +396,9 @@ class AssistantService:
             except Exception as exc:
                 logger.warning("search assistant failed", provider=name, error=str(exc))
                 continue
-            if isinstance(result, dict) and result.get("keywords") is not None:
+            if isinstance(result, dict) and any(
+                key in result for key in ("keywords", "kinds", "genres", "yearFrom", "yearTo")
+            ):
                 year_from = _clean_year(result.get("yearFrom"))
                 year_to = _clean_year(result.get("yearTo"))
                 if year_from is not None and year_to is not None and year_from > year_to:

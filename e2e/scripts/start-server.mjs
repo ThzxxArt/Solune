@@ -48,10 +48,18 @@ const args = [
   adminDist,
 ]
 console.log(`[e2e] starting solune on http://127.0.0.1:${port} (data: ${dataDir})`)
+const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SOLUNE_')))
+// Callers pass explicit server overrides as E2E_SOLUNE_* so inherited SOLUNE_* vars can be ignored
+// without dropping intentional per-server settings such as SOLUNE_BASE_PATH.
+for (const [key, value] of Object.entries(process.env)) {
+  if (key.startsWith('E2E_SOLUNE_') && value !== undefined) {
+    cleanEnv[`SOLUNE_${key.slice('E2E_SOLUNE_'.length)}`] = value
+  }
+}
 const child = spawn(binary, args, {
   cwd: repoRoot,
   stdio: 'inherit',
-  env: { ...process.env, SOLUNE_LOG_LEVEL: 'warning' },
+  env: { ...cleanEnv, SOLUNE_LOG_LEVEL: 'warning' },
 })
 
 let stopping = false

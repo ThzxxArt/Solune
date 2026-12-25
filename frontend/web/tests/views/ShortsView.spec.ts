@@ -709,6 +709,25 @@ describe('ShortsView', () => {
     expect(mockedApi).not.toHaveBeenCalledWith('/playback/sessions/pb-s2/stop', { method: 'POST' })
   })
 
+  it('ignores held arrow-key repeats and duplicate video error events', async () => {
+    const { wrapper } = await mountView()
+    await flushPromises()
+    await flushPromises()
+    const decideCalls = () => mockedApi.mock.calls.filter(([p]) => p === '/playback/decide').length
+    const before = decideCalls()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', repeat: true }))
+    await flushPromises()
+    expect(decideCalls()).toBe(before)
+
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const video = wrapper.find('video')
+    await video.trigger('error')
+    await video.trigger('error')
+    expect(wrapper.find('.shorts-play-error').exists()).toBe(true)
+    expect(toastSpy.mock.calls.filter(([message]) => message === '视频加载失败，请检查媒体文件后重试')).toHaveLength(1)
+  })
+
   it('stops the playback session on unmount even for short positions', async () => {
     const { wrapper } = await mountView(
       defaultApi({

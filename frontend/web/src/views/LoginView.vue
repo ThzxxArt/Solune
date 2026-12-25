@@ -18,11 +18,14 @@ const router = useRouter()
 
 const checking = ref(true)
 const setupRequired = ref(false)
+const allowRegistration = ref(false)
+const registerMode = ref(false)
 const version = ref(APP_VERSION)
 const siteName = ref('拾光')
 const submitting = ref(false)
 const error = ref('')
 const showPassword = ref(false)
+const USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/
 
 const form = reactive({ username: '', displayName: '', password: '', confirm: '' })
 
@@ -53,6 +56,7 @@ onMounted(async () => {
   try {
     const status = await api('/auth/status', { auth: false })
     setupRequired.value = !!status.setupRequired
+    allowRegistration.value = !setupRequired.value && !!status.allowRegistration
     version.value = status.version || APP_VERSION
     siteName.value = status.siteName || '拾光'
   } catch (e) {
@@ -66,16 +70,33 @@ function switchLanguage() {
   setLocale(locale.value === 'en' ? 'zh-CN' : 'en')
 }
 
-const heading = computed(() => (setupRequired.value ? t('欢迎回家，先创建一个管理员') : t('欢迎回来')))
+function toggleRegistration() {
+  if (setupRequired.value || !allowRegistration.value) return
+  registerMode.value = !registerMode.value
+  error.value = ''
+  form.password = ''
+  form.confirm = ''
+}
+
+const heading = computed(() => {
+  if (setupRequired.value) return t('欢迎回家，先创建一个管理员')
+  if (registerMode.value) return t('创建一个新账号')
+  return t('欢迎回来')
+})
 
 async function submit() {
   error.value = ''
   const username = form.username.trim()
+  const creating = setupRequired.value || registerMode.value
   if (!username || !form.password) {
     error.value = t('请填写用户名和密码')
     return
   }
-  if (setupRequired.value) {
+  if (creating) {
+    if (!USERNAME_RE.test(username)) {
+      error.value = t('用户名需为 3–32 位字母、数字、下划线、点或短横线')
+      return
+    }
     if (form.password.length < 8) {
       error.value = t('密码至少需要 8 位')
       return
@@ -90,6 +111,9 @@ async function submit() {
     if (setupRequired.value) {
       await auth.setup(username, form.password, form.displayName.trim() || username)
       ui.toast(t('初始化完成，欢迎来到拾光'), 'success')
+    } else if (registerMode.value) {
+      await auth.register(username, form.password, form.displayName.trim() || undefined)
+      ui.toast(t('注册成功，欢迎来到拾光'), 'success')
     } else {
       await auth.login(username, form.password)
       ui.toast(t('登录成功'), 'success')
@@ -149,9 +173,10 @@ async function submit() {
 
       <section class="panel glass">
         <div class="panel__head">
-          <span class="panel__badge"><Sparkles :size="13" /> {{ setupRequired ? t('初次设置') : t('登录') }}</span>
+          <span class="panel__badge"><Sparkles :size="13" /> {{ setupRequired ? t('初次设置') : registerMode ? t('注册') : t('登录') }}</span>
           <h2>{{ heading }}</h2>
           <p v-if="setupRequired">{{ t('创建第一个管理员账号，之后可以在管理后台添加媒体库、用户与插件。') }}</p>
+          <p v-else-if="registerMode">{{ t('注册一个普通成员账号，稍后可在设置中调整偏好。') }}</p>
           <p v-else>{{ t('登录你的 {site}，继续上次的故事。', { site: siteName }) }}</p>
         </div>
 
@@ -161,7 +186,7 @@ async function submit() {
         </div>
 
         <form v-else class="form" @submit.prevent="submit">
-          <label v-if="setupRequired" class="field">
+          <label v-if="setupRequired || registerMode" class="field">
             <span>{{ t('昵称') }}</span>
             <input v-model="form.displayName" type="text" :placeholder="t('怎么称呼你（可选）')" maxlength="64" autocomplete="nickname" />
           </label>
@@ -185,9 +210,9 @@ async function submit() {
               <input
                 v-model="form.password"
                 :type="showPassword ? 'text' : 'password'"
-                :placeholder="setupRequired ? t('至少 8 位，请妥善保管') : t('输入密码')"
+                :placeholder="setupRequired || registerMode ? t('至少 8 位，请妥善保管') : t('输入密码')"
                 maxlength="128"
-                :autocomplete="setupRequired ? 'new-password' : 'current-password'"
+                :autocomplete="setupRequired || registerMode ? 'new-password' : 'current-password'"
               />
               <button type="button" class="field__eye" :aria-label="showPassword ? t('隐藏密码') : t('显示密码')" @click="showPassword = !showPassword">
                 <EyeOff v-if="showPassword" :size="17" />
@@ -196,7 +221,7 @@ async function submit() {
             </div>
           </label>
 
-          <label v-if="setupRequired" class="field">
+          <label v-if="setupRequired || registerMode" class="field">
             <span>{{ t('确认密码') }}</span>
             <input v-model="form.confirm" :type="showPassword ? 'text' : 'password'" :placeholder="t('再输入一次密码')" maxlength="128" autocomplete="new-password" />
           </label>
@@ -207,12 +232,19 @@ async function submit() {
 
           <button class="btn btn-primary form__submit" type="submit" :disabled="submitting || checking">
             <Loader2 v-if="submitting" :size="18" class="spin" />
-            <span>{{ setupRequired ? t('创建管理员并进入拾光') : t('进入拾光') }}</span>
+            <span>{{ setupRequired ? t('创建管理员并进入拾光') : registerMode ? t('注册并进入拾光') : t('进入拾光') }}</span>
             <ArrowRight v-if="!submitting" :size="18" />
           </button>
 
+          <p v-if="!setupRequired && allowRegistration" class="auth-switch">
+            <button type="button" class="auth-switch__btn" @click="toggleRegistration">
+              {{ registerMode ? t('已有账号？去登录') : t('没有账号？立即注册') }}
+            </button>
+          </p>
+
           <p class="form__hint">
             <template v-if="setupRequired">{{ t('所有数据都保存在你自己的服务器上，不会上传到任何第三方。') }}</template>
+            <template v-else-if="registerMode">{{ t('注册后可在设置页修改密码、语言与播放偏好。') }}</template>
             <template v-else>{{ t('忘记了密码？可在服务器上运行') }} <code>{{ t('solune create-admin --username 你的用户名') }}</code> {{ t('重置。') }}</template>
           </p>
         </form>
@@ -475,6 +507,21 @@ async function submit() {
 .field__eye:hover {
   color: var(--sol-text);
   background: var(--sol-surface-2);
+}
+.auth-switch {
+  text-align: center;
+  font-size: 12.5px;
+}
+.auth-switch__btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--sol-gold-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.auth-switch__btn:hover {
+  text-decoration: underline;
 }
 .form__error {
   padding: 10px 14px;

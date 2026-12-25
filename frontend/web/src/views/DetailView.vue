@@ -30,7 +30,7 @@ import PhotoLightbox, { type LightboxImage } from '@/components/PhotoLightbox.vu
 import PosterCard from '@/components/PosterCard.vue'
 import Row from '@/components/Row.vue'
 import { API_BASE, api, errorMessage, tokenRevision, tokenStore } from '@/lib/api'
-import { t, te } from '@/lib/i18n'
+import { isEnglish, t, te } from '@/lib/i18n'
 import { saveBlob } from '@/lib/native'
 import {
   KIND_LABEL_FALLBACK,
@@ -111,7 +111,11 @@ const KIND_ICONS: Record<string, Component> = {
 
 const kind = computed(() => topKind(item.value?.kind, item.value?.library?.kind))
 const kindInfo = computed(() => item.value?.library?.kindInfo || libraryStore.kindInfoFor(kind.value))
-const kindLabel = computed(() => kindInfo.value?.label || KIND_LABEL_FALLBACK[kind.value] || '')
+const kindLabel = computed(() => {
+  const info = kindInfo.value
+  if (isEnglish.value && info?.labelEn) return info.labelEn
+  return info?.label || KIND_LABEL_FALLBACK[kind.value] || ''
+})
 const kindIcon = computed<Component>(() => KIND_ICONS[kindInfo.value?.icon || ''] || Film)
 const isTrack = computed(() => !!item.value?.kind.endsWith('.track'))
 const isPhotoImage = computed(() => !!item.value?.kind.endsWith('.image'))

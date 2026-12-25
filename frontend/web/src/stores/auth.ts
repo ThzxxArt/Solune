@@ -105,6 +105,16 @@ export const useAuthStore = defineStore('auth', () => {
     return data.user as User
   }
 
+  async function register(username: string, password: string, displayName?: string) {
+    const data = await api('/auth/register', {
+      method: 'POST',
+      body: { username, password, displayName },
+      auth: false,
+    })
+    apply(data)
+    return data.user as User
+  }
+
   async function updateProfile(payload: { displayName?: string; preferences?: Record<string, any> }) {
     const data = await api('/auth/me', { method: 'PATCH', body: payload })
     user.value = data.user
@@ -127,5 +137,16 @@ export const useAuthStore = defineStore('auth', () => {
     clearSession()
   }
 
-  return { user, ready, isAdmin, bootstrap, login, setup, updateProfile, logout, clearSession }
+  return {
+    user,
+    ready,
+    isAdmin,
+    bootstrap,
+    login,
+    setup,
+    register,
+    updateProfile,
+    logout,
+    clearSession,
+  }
 })

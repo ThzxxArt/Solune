@@ -110,8 +110,20 @@ export const usePartyStore = defineStore('party', () => {
 
   async function connect(): Promise<boolean> {
     closeSocket()
-    const ticket = await api('/ws/ticket', { method: 'POST' })
-    const socket = new WebSocket(wsUrl(`/party/${roomId.value}/ws?ticket=${encodeURIComponent(ticket.ticket)}`))
+    let ticket: { ticket: string }
+    try {
+      ticket = await api('/ws/ticket', { method: 'POST' })
+    } catch (e) {
+      lastError.value = String((e as any)?.message || '') || t('无法连接放映厅')
+      return false
+    }
+    let socket: WebSocket
+    try {
+      socket = new WebSocket(wsUrl(`/party/${roomId.value}/ws?ticket=${encodeURIComponent(ticket.ticket)}`))
+    } catch (e) {
+      lastError.value = String((e as any)?.message || '') || t('无法连接放映厅')
+      return false
+    }
     ws = socket
     socket.onmessage = (event) => {
       try {
@@ -137,16 +149,27 @@ export const usePartyStore = defineStore('party', () => {
         settlePending(true)
       }
     })
-    if (!opened) lastError.value = t('无法连接放映厅')
-    return opened
+    if (!opened) {
+      // A timed-out/errored handshake must not leave a live socket that later starts applying sync.
+      closeSocket()
+      lastError.value = t('无法连接放映厅')
+      return false
+    }
+    return true
   }
 
   /** Create a new room for an item; the caller becomes host. */
   async function create(targetItemId: string, userId: string): Promise<string> {
     lastError.value = ''
     selfId.value = userId
-    const res = await api('/party', { method: 'POST', body: { itemId: targetItemId } })
-    const room = res.room as PartyRoomSnapshot
+    let room: PartyRoomSnapshot
+    try {
+      const res = await api('/party', { method: 'POST', body: { itemId: targetItemId } })
+      room = res.room as PartyRoomSnapshot
+    } catch (e) {
+      leave()
+      throw e
+    }
     roomId.value = room.roomId
     itemId.value = room.itemId
     hostId.value = room.hostId
@@ -154,7 +177,12 @@ export const usePartyStore = defineStore('party', () => {
     chats.value = room.chats || []
     active.value = true
     isHost.value = hostId.value === selfId.value
-    const ok = await connect()
+    let ok = false
+    try {
+      ok = await connect()
+    } catch {
+      ok = false
+    }
     if (!ok) {
       const reason = lastError.value || t('无法连接放映厅')
       leave()
@@ -170,11 +198,15 @@ export const usePartyStore = defineStore('party', () => {
     selfId.value = userId
     roomId.value = code.trim().toUpperCase()
     const ok = await connect()
-    if (ok) {
-      active.value = true
-      socketSend({ type: 'sync_request' })
+    if (!ok) {
+      const reason = lastError.value || t('无法加入放映厅')
+      leave()
+      lastError.value = reason
+      return false
     }
-    return ok
+    active.value = true
+    socketSend({ type: 'sync_request' })
+    return true
   }
 
   function socketSend(message: Record<string, any>): boolean {

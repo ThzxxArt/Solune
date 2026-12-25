@@ -1,7 +1,7 @@
 [plugin]
 id = "storage.webdav"
 name = "存储后端 · WebDAV"
-version = "0.1.10"
+version = "0.1.11"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 description = "把 WebDAV / Nextcloud / OwnCloud / 坚果云等远程目录挂载为 Solune 媒体库存储：只读遍历、按需下载到本地缓存后探测、刮削与播放。在管理侧「存储」中新增实例并填写地址与账号。"

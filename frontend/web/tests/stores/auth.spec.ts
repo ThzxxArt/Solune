@@ -82,7 +82,7 @@ describe('useAuthStore', () => {
     const original = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
-      value: 'Mozilla/5.0 SoluneMobile/0.1.10 Android',
+      value: 'Mozilla/5.0 SoluneMobile/0.1.11 Android',
     })
     try {
       mockedApi.mockResolvedValueOnce({ accessToken: 'phone-token', user: admin })
@@ -173,6 +173,19 @@ describe('useAuthStore', () => {
     })
     expect(user).toEqual(admin)
     expect(tokenStore.get()).toBe('setup-token')
+  })
+
+  it('registers a new member account', async () => {
+    mockedApi.mockResolvedValueOnce({ accessToken: 'reg-token', user: member })
+    const auth = useAuthStore(pinia)
+    const user = await auth.register('newbie', 'password1', 'Newbie')
+    expect(mockedApi).toHaveBeenCalledWith('/auth/register', {
+      method: 'POST',
+      body: { username: 'newbie', password: 'password1', displayName: 'Newbie' },
+      auth: false,
+    })
+    expect(user).toEqual(member)
+    expect(tokenStore.get()).toBe('reg-token')
   })
 
   it('updates the profile', async () => {

@@ -50,9 +50,18 @@ function buildQuery(query?: Query): string {
   return parts.length ? `?${parts.join('&')}` : ''
 }
 
-let refreshPromise: Promise<any | null> | null = null
+let refreshPromise: Promise<RefreshOutcome> | null = null
 
-async function requestRefresh(): Promise<any | null> {
+interface RefreshOutcome {
+  data: any | null
+  transient: boolean
+}
+
+function isTransientStatus(status: number): boolean {
+  return status === 0 || status === 429 || status >= 500
+}
+
+async function requestRefresh(): Promise<RefreshOutcome> {
   try {
     const res = await fetch(`${API_BASE}/auth/refresh`, {
       method: 'POST',
@@ -60,26 +69,28 @@ async function requestRefresh(): Promise<any | null> {
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: '{}',
     })
-    if (!res.ok) return null
+    if (!res.ok) return { data: null, transient: isTransientStatus(res.status) }
     const data = await res.json()
     if (data?.accessToken) tokenStore.set(data.accessToken)
-    return data
+    return { data, transient: false }
   } catch {
-    return null
+    return { data: null, transient: true }
   }
 }
 
-export async function refreshSession(): Promise<any | null> {
+async function refreshSessionWithStatus(): Promise<RefreshOutcome> {
   if (!refreshPromise) {
     const beforeToken = tokenStore.get()
-    refreshPromise = (async () => {
+    refreshPromise = (async (): Promise<RefreshOutcome> => {
       const locks = typeof navigator !== 'undefined' ? (navigator as any).locks : null
       if (locks?.request) {
         try {
-          return await locks.request('solune-admin-auth-refresh', async () => {
+          return await locks.request('solune-admin-auth-refresh', async (): Promise<RefreshOutcome> => {
             // Another admin tab may already have rotated the cookie/token while this tab waited.
             const current = tokenStore.get()
-            if (current && current !== beforeToken) return { accessToken: current }
+            if (current && current !== beforeToken) {
+              return { data: { accessToken: current }, transient: false }
+            }
             return requestRefresh()
           })
         } catch {
@@ -92,6 +103,11 @@ export async function refreshSession(): Promise<any | null> {
     })
   }
   return refreshPromise
+}
+
+export async function refreshSession(): Promise<any | null> {
+  const outcome = await refreshSessionWithStatus()
+  return outcome.data
 }
 
 export interface ApiOptions {
@@ -120,12 +136,16 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
     throw new ApiError(0, 'network_error', t('无法连接到 Solune 服务'))
   }
   if (res.status === 401 && auth && !path.startsWith('/auth/')) {
+    let transientRefresh = false
     if (retry) {
-      const refreshed = await refreshSession()
-      if (refreshed) return api<T>(path, { ...options, retry: false })
+      const refreshed = await refreshSessionWithStatus()
+      if (refreshed.data) return api<T>(path, { ...options, retry: false })
+      transientRefresh = refreshed.transient
     }
-    tokenStore.clear()
-    if (typeof window !== 'undefined') window.dispatchEvent(new Event('solune:admin-unauthorized'))
+    if (!transientRefresh) {
+      tokenStore.clear()
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('solune:admin-unauthorized'))
+    }
   }
   if (!res.ok) {
     let code = 'error'
@@ -139,11 +159,26 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
     } catch {
       /* ignore */
     }
+    if (
+      res.status === 403 &&
+      code === 'forbidden' &&
+      auth &&
+      !path.startsWith('/auth/')
+    ) {
+      // An administrator demoted in another session must be returned to the login screen.
+      tokenStore.clear()
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('solune:admin-unauthorized'))
+    }
     throw new ApiError(res.status, code, message)
   }
   if (res.status === 204) return undefined as T
   const text = await res.text()
-  return (text ? JSON.parse(text) : undefined) as T
+  if (!text) return undefined as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    throw new ApiError(res.status, 'invalid_response', t('服务响应格式异常'))
+  }
 }
 
 export function errorText(error: unknown): string {

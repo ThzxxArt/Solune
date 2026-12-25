@@ -11,6 +11,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..access import item_accessible
+from ..db import upsert_row
 from ..models import Collection, CollectionCollaborator, CollectionItem, MediaItem, User, utcnow
 from ..serializers import iso, item_brief
 from .deps import CurrentUser, DbDep, api_error
@@ -307,13 +308,18 @@ async def add_collection_item(
                 )
             )
         ).scalar_one()
-        db.add(
-            CollectionItem(
-                collection_id=collection.id,
-                item_id=item.id,
-                position=int(max_position or -1) + 1,
-                added_at=utcnow(),
-            )
+        # Atomic DO NOTHING avoids primary-key errors when two tabs add the same item concurrently.
+        await upsert_row(
+            db,
+            CollectionItem,
+            {
+                "collection_id": collection.id,
+                "item_id": item.id,
+                "position": int(max_position or -1) + 1,
+                "added_at": utcnow(),
+            },
+            index_elements=[CollectionItem.collection_id, CollectionItem.item_id],
+            update_columns=[],
         )
         await db.commit()
     payload = await _payload(db, collection, viewer=user, include_secret=role == "owner")
@@ -406,9 +412,16 @@ async def add_collaborator(
         raise api_error(404, "user_not_found", "用户不存在")
     if target.id == collection.user_id:
         raise api_error(422, "invalid_collaborator", "创建者已在片单中")
-    if await db.get(CollectionCollaborator, (collection.id, target.id)) is None:
-        db.add(CollectionCollaborator(collection_id=collection.id, user_id=target.id, added_at=utcnow()))
-        await db.commit()
+    if target.disabled:
+        raise api_error(422, "invalid_collaborator", "已禁用的用户不能作为协作者")
+    await upsert_row(
+        db,
+        CollectionCollaborator,
+        {"collection_id": collection.id, "user_id": target.id, "added_at": utcnow()},
+        index_elements=[CollectionCollaborator.collection_id, CollectionCollaborator.user_id],
+        update_columns=[],
+    )
+    await db.commit()
     payload = await _payload(db, collection, viewer=user)
     return {"collection": payload, "collaborators": payload["collaborators"]}
 

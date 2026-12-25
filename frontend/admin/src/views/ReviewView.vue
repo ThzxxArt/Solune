@@ -15,6 +15,7 @@ import {
 import { CheckCircle2, EyeOff, RefreshCw, SearchCheck, SquarePen } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
 import { t } from '@/lib/i18n'
+import { kindLabel } from '@/lib/media'
 import { message } from '@/ui'
 
 interface Candidate {
@@ -40,8 +41,24 @@ const total = ref(0)
 const loading = ref(true)
 const error = ref('')
 const loadingMore = ref(false)
-const busy = ref('')
+const busy = ref<Record<string, boolean>>({})
 const hasMore = computed(() => entries.value.length < total.value)
+let loadSeq = 0
+
+function isBusy(key: string): boolean {
+  return !!busy.value[key]
+}
+function anyBusy(): boolean {
+  return Object.keys(busy.value).length > 0
+}
+function setBusy(key: string, value: boolean): void {
+  if (value) busy.value = { ...busy.value, [key]: true }
+  else {
+    const next = { ...busy.value }
+    delete next[key]
+    busy.value = next
+  }
+}
 
 const editOpen = ref(false)
 const editId = ref('')
@@ -69,37 +86,71 @@ const LOCK_OPTIONS = computed(() => [
 const saving = ref(false)
 
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
     const res = await api('/admin/review', { query: { limit: 50 } })
+    if (seq !== loadSeq) return
     entries.value = res.items
     total.value = res.total
     error.value = ''
   } catch (e) {
+    if (seq !== loadSeq) return
     const text = errorText(e)
     if (!entries.value.length) error.value = text
     message.error(text)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 onMounted(load)
 
+/** Refresh while keeping already-loaded pages instead of collapsing back to the first 50 rows. */
+async function refreshKeeping() {
+  const seq = ++loadSeq
+  const target = Math.max(50, entries.value.length)
+  try {
+    const collected: Entry[] = []
+    const seen = new Set<string>()
+    let offset = 0
+    let nextTotal = total.value
+    while (collected.length < target) {
+      const res = await api('/admin/review', { query: { limit: 100, offset } })
+      if (seq !== loadSeq) return
+      const batch: Entry[] = Array.isArray(res.items) ? res.items : []
+      nextTotal = typeof res.total === 'number' ? res.total : nextTotal
+      for (const entry of batch) {
+        if (!entry?.item?.id || seen.has(entry.item.id)) continue
+        seen.add(entry.item.id)
+        collected.push(entry)
+      }
+      offset += batch.length
+      if (!batch.length || collected.length >= nextTotal) break
+    }
+    entries.value = collected
+    total.value = nextTotal
+  } catch (e) {
+    if (seq === loadSeq) message.error(errorText(e))
+  }
+}
+
 async function loadMore() {
   if (loadingMore.value || !hasMore.value) return
+  const seq = ++loadSeq
   loadingMore.value = true
   try {
     const res = await api('/admin/review', { query: { limit: 50, offset: entries.value.length } })
+    if (seq !== loadSeq) return
     const existing = new Set(entries.value.map((entry) => entry.item.id))
     const incoming = (res.items || []).filter((entry: Entry) => !existing.has(entry.item.id))
     entries.value = [...entries.value, ...incoming]
     total.value = res.total ?? entries.value.length
     if (!incoming.length) total.value = entries.value.length
   } catch (e) {
-    message.error(errorText(e))
+    if (seq === loadSeq) message.error(errorText(e))
   } finally {
-    loadingMore.value = false
+    if (seq === loadSeq) loadingMore.value = false
   }
 }
 
@@ -108,33 +159,39 @@ function providerLabel(provider: string): string {
 }
 
 async function apply(itemId: string, candidate: Candidate) {
-  busy.value = `apply:${candidate.id}`
+  const key = `apply:${candidate.id}`
+  if (isBusy(key)) return
+  setBusy(key, true)
   try {
     const res = await api(`/admin/items/${itemId}/match`, { method: 'POST', body: { candidateId: candidate.id } })
     message.success(res.outcome === 'applied' ? t('已应用候选元数据') : t('应用完成（{outcome}）', { outcome: res.outcome }))
-    await load()
+    await refreshKeeping()
   } catch (e) {
     message.error(errorText(e))
   } finally {
-    busy.value = ''
+    setBusy(key, false)
   }
 }
 
 async function ignore(itemId: string) {
-  busy.value = `ignore:${itemId}`
+  const key = `ignore:${itemId}`
+  if (isBusy(key)) return
+  setBusy(key, true)
   try {
     await api(`/admin/items/${itemId}/ignore`, { method: 'POST' })
     message.success(t('已忽略，条目将使用文件名信息'))
-    await load()
+    await refreshKeeping()
   } catch (e) {
     message.error(errorText(e))
   } finally {
-    busy.value = ''
+    setBusy(key, false)
   }
 }
 
 async function enrich(itemId: string) {
-  busy.value = `enrich:${itemId}`
+  const key = `enrich:${itemId}`
+  if (isBusy(key)) return
+  setBusy(key, true)
   try {
     const res = await api(`/admin/items/${itemId}/enrich`, { method: 'POST' })
     const label =
@@ -146,11 +203,11 @@ async function enrich(itemId: string) {
             ? t('当前没有可用的刮削源')
             : t('没有找到新的候选')
     message.success(label)
-    await load()
+    await refreshKeeping()
   } catch (e) {
     message.error(errorText(e))
   } finally {
-    busy.value = ''
+    setBusy(key, false)
   }
 }
 
@@ -189,7 +246,7 @@ async function saveEdit() {
     })
     message.success(t('条目信息已更新'))
     editOpen.value = false
-    await load()
+    await refreshKeeping()
   } catch (e) {
     message.error(errorText(e))
   } finally {
@@ -235,14 +292,14 @@ function scoreTag(score: number): 'success' | 'warning' | 'error' {
             <h3>{{ entry.item.title }}</h3>
             <div class="review-card__meta">
               <n-tag size="small" :bordered="false" type="warning">{{ t('待确认') }}</n-tag>
-              <span class="muted">{{ entry.item.kind }}<template v-if="entry.item.year"> · {{ entry.item.year }}</template></span>
+              <span class="muted">{{ kindLabel(entry.item.kind) }}<template v-if="entry.item.year"> · {{ entry.item.year }}</template></span>
             </div>
             <ul class="review-card__files">
               <li v-for="file in entry.files" :key="file.id"><code>{{ file.relPath }}</code></li>
             </ul>
           </div>
           <div class="review-card__actions">
-            <n-button size="small" secondary :loading="busy === `enrich:${entry.item.id}`" @click="enrich(entry.item.id)">
+            <n-button size="small" secondary :loading="isBusy(`enrich:${entry.item.id}`)" :disabled="anyBusy() && !isBusy(`enrich:${entry.item.id}`)" @click="enrich(entry.item.id)">
               <template #icon><SearchCheck :size="15" /></template>{{ t('重新刮削') }}
             </n-button>
             <n-button size="small" secondary @click="openEdit(entry.item)">
@@ -250,7 +307,7 @@ function scoreTag(score: number): 'success' | 'warning' | 'error' {
             </n-button>
             <n-popconfirm @positive-click="ignore(entry.item.id)">
               <template #trigger>
-                <n-button size="small" quaternary :loading="busy === `ignore:${entry.item.id}`">
+                <n-button size="small" quaternary :loading="isBusy(`ignore:${entry.item.id}`)" :disabled="anyBusy() && !isBusy(`ignore:${entry.item.id}`)">
                   <template #icon><EyeOff :size="14" /></template>{{ t('忽略') }}
                 </n-button>
               </template>
@@ -276,8 +333,8 @@ function scoreTag(score: number): 'success' | 'warning' | 'error' {
                 <template v-if="cand.originalTitle && cand.originalTitle !== cand.title"> · {{ cand.originalTitle }}</template>
               </p>
               <p class="cand__overview clamp-3">{{ cand.overview || t('（没有简介）') }}</p>
-              <n-button size="small" type="primary" :loading="busy === `apply:${cand.id}`" :disabled="busy !== '' && busy !== `apply:${cand.id}`" @click="apply(entry.item.id, cand)">
-                {{ t('应用此候选') }}
+              <n-button size="small" type="primary" :loading="isBusy(`apply:${cand.id}`)" :disabled="cand.status === 'applied' || (anyBusy() && !isBusy(`apply:${cand.id}`))" @click="apply(entry.item.id, cand)">
+                {{ cand.status === 'applied' ? t('已应用') : t('应用此候选') }}
               </n-button>
             </div>
           </div>
@@ -465,6 +522,10 @@ function scoreTag(score: number): 'success' | 'warning' | 'error' {
 .cand:hover {
   border-color: rgba(246, 182, 75, 0.4);
   transform: translateY(-1px);
+}
+.cand.applied {
+  opacity: 0.72;
+  border-color: rgba(62, 207, 142, 0.35);
 }
 .cand__poster {
   position: relative;

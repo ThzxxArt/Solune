@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import Hls from 'hls.js'
 import { api } from '@/lib/api'
 import { AUDIO_CAPABILITIES } from '@/lib/capabilities'
 import { t } from '@/lib/i18n'
@@ -39,6 +40,7 @@ export const usePlayerStore = defineStore('player', () => {
   const progress = computed(() => (duration.value > 0 ? Math.min(1, currentTime.value / duration.value) : 0))
 
   let audio: HTMLAudioElement | null = null
+  let hls: Hls | null = null
   let loadedTrack: Track | null = null
   let pauseReportTrack: Track | null = null
   let skipPauseProgressOnce = false
@@ -47,6 +49,57 @@ export const usePlayerStore = defineStore('player', () => {
   let disposeMediaActions: (() => void) | null = null
   let generation = 0
   let closing = false
+  let closed = false
+
+  function destroyHls() {
+    if (!hls) return
+    try {
+      hls.destroy()
+    } catch {
+      /* ignore */
+    }
+    hls = null
+  }
+
+  function isHlsUrl(raw: string): boolean {
+    try {
+      const pathname = new URL(raw, window.location.origin).pathname.toLowerCase()
+      return pathname.includes('/hls/') || pathname.endsWith('.m3u8')
+    } catch {
+      const clean = raw.split('?')[0].toLowerCase()
+      return clean.includes('/hls/') || clean.endsWith('.m3u8')
+    }
+  }
+
+  function setAudioSource(el: HTMLAudioElement, rawUrl: string) {
+    destroyHls()
+    el.removeAttribute('src')
+    el.load()
+    const nativeHls =
+      typeof el.canPlayType === 'function' && el.canPlayType('application/vnd.apple.mpegurl') !== ''
+    if (isHlsUrl(rawUrl) && !nativeHls && Hls.isSupported()) {
+      // Audio transcodes/remuxes are served as HLS; bind hls.js for browsers without native support.
+      const instance = new Hls({ maxBufferLength: 30, enableWorker: true })
+      hls = instance
+      const events = (Hls as any).Events
+      if (events?.ERROR && typeof (instance as any).on === 'function') {
+        ;(instance as any).on(events.ERROR, (_event: unknown, data: any) => {
+          if (data?.fatal && hls === instance) {
+            destroyHls()
+            playing.value = false
+            loading.value = false
+            setMediaPlaybackState('none')
+            useUiStore().toast(t('无法播放这首歌'), 'error')
+          }
+        })
+      }
+      instance.loadSource(rawUrl)
+      instance.attachMedia(el)
+    } else {
+      el.src = rawUrl
+      el.load()
+    }
+  }
 
   function syncMediaMetadata(track: Track | null) {
     if (!track) {
@@ -140,13 +193,16 @@ export const usePlayerStore = defineStore('player', () => {
       pauseReportTrack = null
       const skipReport = skipPauseProgressOnce
       skipPauseProgressOnce = false
-      if (!el.ended && !closing) {
+      if (el.ended) return
+      if (closing || closed) {
         playing.value = false
-        setMediaPlaybackState('paused')
-        syncMediaPosition(el)
-        stopReporting()
-        if (track && !skipReport) void reportProgressFor(track, el, false)
+        return
       }
+      playing.value = false
+      setMediaPlaybackState('paused')
+      syncMediaPosition(el)
+      stopReporting()
+      if (track && !skipReport) void reportProgressFor(track, el, false)
     })
     el.addEventListener('ended', () => {
       playing.value = false
@@ -155,7 +211,8 @@ export const usePlayerStore = defineStore('player', () => {
       void handleEnded()
     })
     el.addEventListener('error', () => {
-      if (el.getAttribute('src')) {
+      if (el.getAttribute('src') || hls) {
+        destroyHls()
         playing.value = false
         loading.value = false
         setMediaPlaybackState('none')
@@ -171,7 +228,7 @@ export const usePlayerStore = defineStore('player', () => {
     el: HTMLAudioElement | null,
     finished = false,
   ): Promise<void> {
-    if (!track || !el || !el.getAttribute('src')) return
+    if (!track || !el || (!el.getAttribute('src') && !hls)) return
     const positionMs = Math.round((el.currentTime || 0) * 1000)
     if (!finished && positionMs < 1000) return
     const total = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration.value
@@ -229,9 +286,10 @@ export const usePlayerStore = defineStore('player', () => {
     const track = queue.value[i]
     if (!track) return
     const gen = ++generation
+    closed = false
     stopPreviousSession()
     const el = ensureAudio()
-    if (el.getAttribute('src')) {
+    if (el.getAttribute('src') || hls) {
       const previousTrack = loadedTrack ?? current.value
       if (previousTrack && !el.ended) void reportProgressFor(previousTrack, el, false)
       if (!el.paused) {
@@ -239,6 +297,7 @@ export const usePlayerStore = defineStore('player', () => {
         pauseReportTrack = previousTrack
         el.pause()
       }
+      destroyHls()
       el.removeAttribute('src')
       el.load()
       loadedTrack = null
@@ -262,8 +321,7 @@ export const usePlayerStore = defineStore('player', () => {
       }
       lastPlaybackId = decision.playbackId || null
       loadedTrack = track
-      el.src = decision.url
-      el.load()
+      setAudioSource(el, decision.url)
       if (autoplay) await el.play()
     } catch (error) {
       if (gen === generation) {
@@ -321,10 +379,11 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function toggle() {
+    if (loading.value) return
     const track = current.value
     if (!track) return
     const el = ensureAudio()
-    if (!el.getAttribute('src')) {
+    if (!el.getAttribute('src') && !hls) {
       void startTrack(index.value, true)
       return
     }
@@ -388,9 +447,11 @@ export const usePlayerStore = defineStore('player', () => {
     const el = ensureAudio()
     generation += 1
     closing = true
+    closed = true
     stopReporting()
     void reportProgress(false)
     el.pause()
+    destroyHls()
     el.removeAttribute('src')
     el.load()
     loadedTrack = null

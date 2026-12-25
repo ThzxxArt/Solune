@@ -352,13 +352,16 @@ async def decide(
     else:
         if not source.exists():
             raise api_error(422, "file_missing", "媒体文件不存在")
-        playback = await ctx.transcode.create_session(
-            user_id=user.id,
-            file=file,
-            item_id=item.id,
-            decision=decision,
-            client={"capabilities": caps, "preferences": prefs},
-        )
+        try:
+            playback = await ctx.transcode.create_session(
+                user_id=user.id,
+                file=file,
+                item_id=item.id,
+                decision=decision,
+                client={"capabilities": caps, "preferences": prefs},
+            )
+        except (RuntimeError, OSError) as exc:
+            raise api_error(503, "transcode_failed", str(exc) or "转码启动失败") from None
         playback_id = playback.id
         token = playback.token
         url = f"{api_prefix}/media/hls/{playback.id}/{playback.token}/index.m3u8"

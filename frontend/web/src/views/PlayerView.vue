@@ -26,7 +26,7 @@ import {
 } from 'lucide-vue-next'
 import { api, errorMessage } from '@/lib/api'
 import { copyText } from '@/lib/clipboard'
-import { t } from '@/lib/i18n'
+import { t, locale } from '@/lib/i18n'
 import { canUseAss, createAssRenderer, type AssRendererHandle } from '@/lib/ass'
 import { BASE_PATH } from '@/lib/runtime'
 import { detectCapabilities } from '@/lib/capabilities'
@@ -302,6 +302,15 @@ function onVideoError() {
   if (loading.value || error.value) return
   const text = t('视频加载失败，请检查媒体文件后重试')
   error.value = text
+  if (progressTimer) {
+    window.clearInterval(progressTimer)
+    progressTimer = undefined
+  }
+  try {
+    art?.video?.pause()
+  } catch {
+    /* ignore */
+  }
   ui.toast(text, 'error')
 }
 
@@ -471,7 +480,8 @@ function applyPartySync(sync: PartySync & { itemId?: string }) {
   const video = art.video
   applyingRemote = true
   const now = Date.now()
-  const target = (sync.positionMs + (sync.paused ? 0 : Math.max(0, now - sync.at))) / 1000
+  const at = Number.isFinite(sync.at) ? sync.at : now
+  const target = (sync.positionMs + (sync.paused ? 0 : Math.max(0, now - at))) / 1000
   if (sync.paused && !video.paused) video.pause()
   if (!sync.paused && video.paused && video.readyState >= 2) video.play().catch(() => undefined)
   if (Number.isFinite(video.duration) && video.duration > 0 && Math.abs(video.currentTime - target) > 1.5) {
@@ -493,8 +503,25 @@ function queueGuestResync() {
   }, 180)
 }
 
+function cancelAutoNext() {
+  if (!autoNextTimer) return
+  window.clearTimeout(autoNextTimer)
+  autoNextTimer = undefined
+}
+
+function clearFinishedWhenBeforeEnd() {
+  const video = art?.video
+  if (!finished || !video) return
+  const duration = Number(video.duration)
+  if (Number.isFinite(duration) && duration > 0 && (Number(art?.currentTime) || 0) < duration - 0.5) {
+    finished = false
+  }
+}
+
 function onVideoPlay() {
   if (!art) return
+  clearFinishedWhenBeforeEnd()
+  cancelAutoNext()
   setMediaPlaybackState('playing')
   if (party.active && party.isHost) party.sendControl('play', (art.currentTime || 0) * 1000)
   else if (party.active && !party.isHost && !applyingRemote) queueGuestResync()
@@ -503,6 +530,8 @@ function onVideoPlay() {
 function onVideoPause() {
   if (!art) return
   setMediaPlaybackState('paused')
+  // Report the paused position once; the periodic progress timer only runs while playing.
+  if (!finished) void report(false)
   if (party.active && party.isHost) {
     if (!finished) party.sendControl('pause', (art.currentTime || 0) * 1000)
   } else if (party.active && !party.isHost && !applyingRemote && !finished) {
@@ -512,6 +541,8 @@ function onVideoPause() {
 
 function onVideoSeeked() {
   if (!art) return
+  clearFinishedWhenBeforeEnd()
+  cancelAutoNext()
   if (party.active && party.isHost) party.sendControl('seek', (art.currentTime || 0) * 1000)
   else if (party.active && !party.isHost && !applyingRemote) queueGuestResync()
 }
@@ -720,6 +751,8 @@ async function loadDanmakuFor(itemId: string, force = false) {
     danmakuError.value = errorMessage(e)
     danmakuComments.value = []
     danmakuCount.value = 0
+    danmakuRenderer?.setComments([])
+    danmakuRenderer?.clear()
   } finally {
     if (seq === danmakuSeq) danmakuLoading.value = false
   }
@@ -1181,7 +1214,16 @@ function wake() {
   controlsVisible.value = true
   if (hideTimer) window.clearTimeout(hideTimer)
   hideTimer = window.setTimeout(() => {
-    if (art && !art.video.paused && !showInfo.value && !showSubs.value && !showSkip.value && !showParty.value) {
+    if (
+      art &&
+      !art.video.paused &&
+      !showInfo.value &&
+      !showSubs.value &&
+      !showSkip.value &&
+      !showParty.value &&
+      !showDanmaku.value &&
+      !showCast.value
+    ) {
       controlsVisible.value = false
     }
   }, 3500)
@@ -1219,7 +1261,7 @@ function mountPlayer(d: PlaybackDecision) {
     hotkey: true,
     setting: true,
     mutex: true,
-    lang: 'zh-cn',
+    lang: locale.value === 'en' ? 'en' : 'zh-cn',
     customType: {
       m3u8(video: HTMLMediaElement, url: string, instance: any) {
         if (Hls.isSupported()) {
@@ -1301,10 +1343,15 @@ function mountPlayer(d: PlaybackDecision) {
       const upcoming = nextTarget.value
       const startedFor = item.value?.id
       ui.toast(t(nextIsEpisode.value ? '即将播放下一集：{title}' : '即将播放下一项：{title}', { title: upcoming.title }), 'info', 1800)
-      if (autoNextTimer) window.clearTimeout(autoNextTimer)
+      cancelAutoNext()
       autoNextTimer = window.setTimeout(() => {
         autoNextTimer = undefined
-        if (router.currentRoute.value.name === 'play' && item.value?.id === startedFor && nextTarget.value?.id === upcoming.id) {
+        if (
+          finished &&
+          router.currentRoute.value.name === 'play' &&
+          item.value?.id === startedFor &&
+          nextTarget.value?.id === upcoming.id
+        ) {
           advanceTo(upcoming)
         }
       }, 1200)
@@ -1312,9 +1359,16 @@ function mountPlayer(d: PlaybackDecision) {
   })
 
   progressTimer = window.setInterval(() => {
-    if (player.video && !player.video.ended) void report(false)
+    if (player.video && !player.video.paused && !player.video.ended) void report(false)
     // Hosts periodically re-broadcast their position so guests stay aligned.
-    if (party.active && party.isHost && player.video && !player.video.paused && !applyingRemote) {
+    if (
+      party.active &&
+      party.isHost &&
+      player.video &&
+      !player.video.paused &&
+      !player.video.ended &&
+      !applyingRemote
+    ) {
       party.sendControl('seek', (player.currentTime || 0) * 1000)
     }
   }, 5000)
@@ -1344,29 +1398,30 @@ async function syncCollection(rawId: string, seq = loadSeq) {
     collectionQueue.value = loaded
     collectionIndex.value = loaded.findIndex((entry) => entry.id === rawId)
   } else {
-    collectionIndex.value = collectionQueue.value.findIndex((entry) => entry.id === rawId)
+    // Episodes/tracks inside a collection item have their own ids; keep the current collection
+    // position when navigating within the same item instead of resetting to -1 (queue start).
+    const found = collectionQueue.value.findIndex((entry) => entry.id === rawId)
+    if (found >= 0) collectionIndex.value = found
   }
 }
 
 async function load(rawId: string, keepParty = false) {
   if (!rawId) return
   const seq = ++loadSeq
+  danmakuSeq += 1
   onlineSubSeq += 1
   translateSeq += 1
   marksSeq += 1
-  if (autoNextTimer) {
-    window.clearTimeout(autoNextTimer)
-    autoNextTimer = undefined
-  }
+  cancelAutoNext()
   loading.value = true
   error.value = ''
-  await syncCollection(rawId, seq)
-  if (seq !== loadSeq) return
   // Report the outgoing progress *before* resetting `finished` so an auto-advanced
   // episode keeps its "watched" flag on the server. Capture the request before teardown.
   void report(false)
   destroyPlayer()
   await stopSession()
+  if (seq !== loadSeq) return
+  await syncCollection(rawId, seq)
   if (seq !== loadSeq) return
   stopActiveCastSilently()
   if (!keepParty) leaveParty()
@@ -1380,6 +1435,9 @@ async function load(rawId: string, keepParty = false) {
   danmakuComments.value = []
   danmakuCount.value = 0
   danmakuError.value = ''
+  danmakuRenderer?.setComments([])
+  danmakuRenderer?.clear()
+  danmakuRenderer?.setTime(0)
   marks.value = null
   marksTargetId.value = ''
   activeSkip.value = null
@@ -1965,6 +2023,10 @@ function advanceTo(next: Item) {
   inset: 0;
   width: 100%;
   height: 100%;
+  /* Keep Artplayer's internal z-indexes (controls/menus up to 120) inside the stage so they
+     never sit above our custom overlays (top bar, info/party panels, skip button, menus). */
+  isolation: isolate;
+  z-index: 1;
 }
 .player-brightness {
   position: absolute;

@@ -202,7 +202,6 @@ const dict: Record<string, string> = {
   '已更新但启动失败：{error}': 'Updated but failed to start: {error}',
   '已卸载「{name}」': 'Uninstalled "{name}"',
   '从签名的插件索引发现、安装与更新扩展：校验 Ed25519 签名与 SHA-256，支持镜像回退；所有插件以落盘方式安装，可随时卸载。': 'Discover, install, and update extensions from a signed plugin index: verifies Ed25519 signatures and SHA-256, with mirror fallback. All plugins are installed to disk and can be removed anytime.',
-  '刷新索引': 'Refresh Index',
   '插件市场': 'Plugin Market',
   '{sources} 个索引源 · 已安装 {installed} · 可更新 {updates}': '{sources} index sources · {installed} installed · {updates} updatable',
   '尚未配置索引源': 'No index sources configured',

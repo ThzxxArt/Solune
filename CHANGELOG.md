@@ -2,6 +2,28 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.11] - 2026-12-25
+
+管理侧与用户侧体验优化及缺陷修复版本：聚焦管理后台输入/会话/并发可靠性、用户侧登录自助注册与播放器/弹幕/一起看状态机、媒体缓存与内置插件容错，以及发布校验补强；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **认证、权限与会话**：`PATCH /auth/me` 及管理侧更新用户统一校验偏好字段（`theme` / `language` / `parentalMaxAge` / `autoplayNext` / `tvMode` / `onboardingDone`，拒绝未知键、类型错误与越界值）；管理员重置密码、禁用账号、角色变更（含降级）与删除用户时关闭其全部 WebSocket 与一起看连接，禁用/重置同时停止活跃播放会话；修改密码后同步断开实时连接；删除管理员前保留最后一个管理员保护；创建用户与初始化/注册共享 `setup_lock` 串行化同名竞态；一起看新增按用户断开并提升房主。
+- **管理侧 API 与数据一致性**：服务端媒体库/存储名称空白返回 422 `invalid_name`，禁止停用内置 `local` 存储（422 `local_storage_protected`）；媒体库 `allowedUserIds` 校验用户存在性；更新媒体库时已有路径在存储停用后仍可保留/移除，新增/替换路径继续校验存储启用与远程存在性；媒体库 `fileCount` 排除软删除条目；`/admin/items` 新增 `kind` 过滤，条目更新限制文本/列表长度并校验 `locked` 字段白名单（422 `invalid_locked`）；`/admin/overview` 新增 `stats.activeJobs` 与 `activeSessionsTotal`；`/admin/audit-logs` 新增 `action` / `actor_id` 过滤并批量加载操作者；插件启停/重启/配置补获 `KeyError` 返回 404。
+- **实时事件与片单并发**：`WsHub` 仅向管理员连接投递管理事件，定向用户事件不再泄漏给匿名连接，事件广播改为并发发送；片单条目与协作者改用方言原子 upsert，重复协作者幂等，禁用用户不能成为协作者；社区跳过标记建议仅保留 `0 <= start < end` 的有效中位数结果。
+- **搜索、播放与媒体安全**：`/search/assistant` 返回真实 `total` 与 `hasMore`，支持仅含类型/年份字段的插件解析结果；播放转码会话启动异常转换为 503 `transcode_failed`；HLS 端点校验播放会话所属用户仍存在且未禁用；元数据管线校验年份 1800–2200、首映年份回填范围与时长上限（7 天），清洗布尔/非有限评分；弹幕颜色支持 `#RGB` 短十六进制。
+- **用户侧与音乐播放器**：音乐播放器支持 HLS 转码/重封装音轨（`hls.js` 绑定音频元素，失败回退与关闭/切歌清理），播放器暂停时不再持续上报进度、`finished` 在重播/回拖后复位并取消自动下一集定时器，横竖屏菜单/弹幕/投屏打开时保持控件可见；一起看连接超时/失败关闭残留 socket 与半加入状态，邀请面板/片单切换保持集合索引并先销毁旧播放器再等待片单；弹幕切换条目使过期响应失效，加载失败清空渲染器与画布；管理员修复 Artplayer 内部层级压住自定义浮层问题并让播放器语言跟随界面；Web 登录页在 `allowRegistration=true` 时支持自助注册；媒体会话卸载仅清理自己安装的 handler；弹幕短 `#RGB` 颜色解析与短视频错误/按住方向键防重复；用户侧补齐媒体类型/“期”英文词条与音乐收藏方形海报比例；播放器时间同步兼容缺失 `at`。
+- **管理侧前端**：登录状态检查失败提供重试；管理 API 在刷新令牌瞬时失败（网络/5xx/429）时保留会话，401 重试仍失败与 403 `forbidden` 则清理会话，非 JSON 200 响应返回 `invalid_response`；任务中心卸载后停止轮询、总览/侧栏使用新统计字段并暂停隐藏页轮询、插件中心初始失败不渲染空内容/刷新失败保留卡片/并发保护、插件市场刷新防乱序并用明确的内置更新提示、待确认列表操作后保留已加载分页并防并发、存储编辑保留未知配置字段与 `timeout_seconds`/云盘默认值并隐藏内置停用按钮、复制失败时清理临时 textarea；媒体库/内容页刷新与筛选行为保持一致。
+- **存储 SDK 与内置插件**：远程缓存下载校验非空与字节数、跳过越界缓存路径并回收坏临时文件；SMB 正确透传 `port` 给 `scandir`/`open_file`；TMDB 支持剧集 `keywords.results`、电影 `append_to_response` 增加 `release_dates` 并按地区优先映射 release_dates 分级；NFO 文件查找大小写不敏感并容错裸 `&`/控制字符；弹弹play 修复短色值、丢弃畸形 `p` 行、位置兜底限制最佳匹配组，HTTP 401/403/429/5xx、网络异常与无效 JSON 抛出 `RuntimeError` 以保留 last-known-good 快照；OpenSubtitles 支持可选用户名/密码登录 JWT 缓存，下载 401 时重登并重试一次。
+- **发布与测试工程**：`verify_release.py` 修复同文件多个 UA 版本只保留最后一个的问题、校验缺失 `deploy/compose.yaml` 与 Capacitor Android/iOS 双平台 UA；`system_test.py` 与 E2E 启动脚本清理继承的 `SOLUNE_*` 环境变量避免外部配置污染；新增 `backend/tests/test_v0111_interface_improvements.py` 以及前端 Vitest 回归用例；`deploy/compose.yaml` 默认标签升级为 `0.1.11`。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、品牌 Logo 版本徽章与锁文件（`uv.lock` 24 个 workspace 成员、`Cargo.lock` 的 `solune-desktop`、三个 `package-lock.json`）统一更新为 `0.1.11`；Android `versionCode 12` / `versionName 0.1.11`，iOS `CURRENT_PROJECT_VERSION 12` / `MARKETING_VERSION 0.1.11`；`verify_release.py` 继续以 73 个版本标记计数并加强 Capacitor 双平台 UA / `deploy/compose.yaml` 校验。
+- **测试**：后端新增 `backend/tests/test_v0111_interface_improvements.py` 17 项回归测试；前端 Vitest、Playwright E2E / 视觉基线、真实服务器系统测试、单包 `solune` 分发与发布验收记录见 `docs/测试报告.md`。
+
+[0.1.11]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.11
+
 ## [0.1.10] - 2026-12-25
 
 内核与内置插件核心功能增强与缺陷修复版本：聚焦插件 SQL 命名空间守卫与进程 RPC / 任务队列 / 播放进度并发可靠性、实时通道账号状态校验、音乐标签与合辑 / 多碟整理、字幕编码 / 语言与元数据边界容错、内置插件分页与畸形响应处理；新增可选自助注册 API，保持 `solune_api = 1.0` 兼容性不变。

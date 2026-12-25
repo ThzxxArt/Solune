@@ -112,21 +112,24 @@ onMounted(() => void load())
 
 async function reloadPlugins() {
   if (loading.value || toggling.value) return
+  const seq = ++loadSeq
   loading.value = true
   try {
     const res = await api('/admin/plugins/reload', { method: 'POST' })
+    if (seq !== loadSeq) return
     items.value = res.items
     extensions.value = res.extensions
     error.value = ''
     refreshError.value = ''
     message.success(t('已重新扫描插件源'))
   } catch (e) {
+    if (seq !== loadSeq) return
     const text = errorText(e)
     if (items.value.length) refreshError.value = text
     else error.value = text
     message.error(text)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -288,34 +291,41 @@ const extColumns = computed<DataTableColumns<any>>(() => [
       <n-button type="primary" @click="load()">{{ t('重试') }}</n-button>
     </div>
 
-    <div v-if="refreshError" class="refresh-warning" role="status">
-      <span>{{ t('刷新失败：{error}', { error: refreshError }) }}</span>
-      <button class="link-btn" type="button" @click="load()">{{ t('重试') }}</button>
-    </div>
+    <template v-else>
+      <div v-if="refreshError" class="refresh-warning" role="status">
+        <span>{{ t('刷新失败：{error}', { error: refreshError }) }}</span>
+        <button class="link-btn" type="button" @click="load()">{{ t('重试') }}</button>
+      </div>
 
-    <div class="filters panel">
-      <n-input
-        v-model:value="search"
-        :placeholder="t('搜索插件名称、ID 或描述…')"
-        :input-props="{ 'aria-label': t('搜索插件名称、ID 或描述…') }"
-        clearable
-        style="max-width: 300px"
-      />
-      <n-select
-        v-model:value="statusFilter"
-        :options="statusOptions"
-        style="width: 150px"
-        :input-props="{ 'aria-label': t('状态') }"
-      />
-      <span class="muted" style="margin-left: auto; font-size: 12.5px">{{ t('显示 {shown} / {total} 个插件', { shown: filteredPlugins.length, total: items.length }) }}</span>
-    </div>
+      <div v-if="loading && !items.length" class="panel plugins-loading" role="status">
+        <span class="spinner"></span>
+        <p class="muted">{{ t('正在加载…') }}</p>
+      </div>
 
-    <div v-if="!filteredPlugins.length && items.length" class="panel" style="text-align: center; padding: 34px">
-      <p class="muted">{{ t('没有匹配的插件') }}</p>
-    </div>
+      <template v-if="!loading || items.length">
+        <div class="filters panel">
+          <n-input
+            v-model:value="search"
+            :placeholder="t('搜索插件名称、ID 或描述…')"
+            :input-props="{ 'aria-label': t('搜索插件名称、ID 或描述…') }"
+            clearable
+            style="max-width: 300px"
+          />
+          <n-select
+            v-model:value="statusFilter"
+            :options="statusOptions"
+            style="width: 150px"
+            :input-props="{ 'aria-label': t('状态') }"
+          />
+          <span class="muted" style="margin-left: auto; font-size: 12.5px">{{ t('显示 {shown} / {total} 个插件', { shown: filteredPlugins.length, total: items.length }) }}</span>
+        </div>
 
-    <div class="plugin-grid">
-      <article v-for="plugin in filteredPlugins" :key="plugin.id" class="plugin-card" :class="{ error: plugin.status === 'error', disabled: !plugin.enabled }">
+        <div v-if="!filteredPlugins.length && items.length" class="panel" style="text-align: center; padding: 34px">
+          <p class="muted">{{ t('没有匹配的插件') }}</p>
+        </div>
+
+        <div class="plugin-grid">
+          <article v-for="plugin in filteredPlugins" :key="plugin.id" class="plugin-card" :class="{ error: plugin.status === 'error', disabled: !plugin.enabled }">
         <header class="plugin-card__head">
           <span class="plugin-card__icon">{{ plugin.icon || '🧩' }}</span>
           <div class="plugin-card__title">
@@ -361,13 +371,15 @@ const extColumns = computed<DataTableColumns<any>>(() => [
       </article>
     </div>
 
-    <section class="panel" style="padding: 14px 10px 8px">
-      <div class="panel__title" style="padding: 0 10px">
-        <span>{{ t('扩展点注册表') }}</span>
-        <small>{{ t('内核通过扩展点认识所有能力，插件之间从不直接依赖') }}</small>
-      </div>
-      <n-data-table :columns="extColumns" :data="extensions" :bordered="false" :max-height="420" :row-key="(row: any) => `${row.point}:${row.name}:${row.pluginId}`" size="small" />
-    </section>
+      <section class="panel" style="padding: 14px 10px 8px">
+        <div class="panel__title" style="padding: 0 10px">
+          <span>{{ t('扩展点注册表') }}</span>
+          <small>{{ t('内核通过扩展点认识所有能力，插件之间从不直接依赖') }}</small>
+        </div>
+        <n-data-table :columns="extColumns" :data="extensions" :bordered="false" :max-height="420" :row-key="(row: any) => `${row.point}:${row.name}:${row.pluginId}`" size="small" />
+      </section>
+      </template>
+    </template>
 
     <n-drawer v-model:show="drawerOpen" :width="460" placement="right">
       <n-drawer-content :title="t('配置 · {name}', { name: configPlugin?.name || '' })" closable>
@@ -431,6 +443,26 @@ const extColumns = computed<DataTableColumns<any>>(() => [
   gap: 10px;
   padding: 30px 20px;
   text-align: center;
+}
+.plugins-loading {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 34px 20px;
+  text-align: center;
+}
+.spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.15);
+  border-top-color: var(--sol-gold, #f6b64b);
+  animation: plugins-spin 0.9s linear infinite;
+}
+@keyframes plugins-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .refresh-warning {
   display: flex;

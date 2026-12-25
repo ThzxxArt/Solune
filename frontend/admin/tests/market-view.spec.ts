@@ -262,6 +262,31 @@ describe('MarketView.vue', () => {
     expect(wrapper.find('.refresh-warning').exists()).toBe(false)
   })
 
+  it('keeps the newest market response when refresh requests finish out of order', async () => {
+    let resolveOld!: (value: any) => void
+    let resolveNew!: (value: any) => void
+    mockApi
+      .mockResolvedValueOnce(marketResponse)
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveOld = resolve)))
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveNew = resolve)))
+    const wrapper = mountView()
+    await flushPromises()
+
+    await buttonWithText(wrapper.find('.page-head'), '刷新索引').trigger('click')
+    await flushPromises()
+    await buttonWithText(wrapper.find('.page-head'), '刷新索引').trigger('click')
+    await flushPromises()
+
+    resolveNew({ ...marketResponse, name: '新索引' })
+    await flushPromises()
+    expect(wrapper.find('.market-meta__title strong').text()).toBe('新索引')
+
+    resolveOld({ ...marketResponse, name: '旧索引' })
+    await flushPromises()
+    expect(wrapper.find('.market-meta__title strong').text()).toBe('新索引')
+    expect(wrapper.findAll('.market-card')).toHaveLength(6)
+  })
+
   it('installs plugins with loading state, success, warnings and errors', async () => {
     let holdInstall = false
     let resolveInstall!: (value: any) => void

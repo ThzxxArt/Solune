@@ -155,7 +155,8 @@ async def assistant_search(
         "query": body.q,
         "interpretation": interpretation,
         "items": [item_brief(row) for row in selected[: body.limit]],
-        "total": min(len(selected), body.limit),
+        "total": len(selected),
+        "hasMore": len(selected) > body.limit,
     }
 
 

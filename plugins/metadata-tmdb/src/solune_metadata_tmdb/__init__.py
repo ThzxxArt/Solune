@@ -74,14 +74,35 @@ def _to_int(value: Any) -> int | None:
 
 
 def map_age_rating(data: dict[str, Any]) -> int | None:
-    """Map TMDB content ratings to a Chinese-style age hint (0/6/12/16/18)."""
+    """Map TMDB content/release ratings to a Chinese-style age hint (0/6/12/16/18)."""
 
     content = data.get("content_ratings")
     results = content.get("results") if isinstance(content, dict) else None
-    if not isinstance(results, list):
+    ordered = (
+        sorted(
+            (entry for entry in results if isinstance(entry, dict)),
+            key=lambda entry: (
+                0
+                if str(entry.get("iso_3166_1") or "") in {"CN", "HK", "TW"}
+                else 1
+                if str(entry.get("iso_3166_1") or "") == "US"
+                else 2
+            ),
+        )
+        if isinstance(results, list)
+        else []
+    )
+    for entry in ordered:
+        rating = str(entry.get("rating") or "").strip().upper()
+        if rating in _AGE_RATINGS:
+            return _AGE_RATINGS[rating]
+    # Movies expose certification through /release_dates rather than content_ratings.
+    release_dates = data.get("release_dates") if isinstance(data.get("release_dates"), dict) else {}
+    date_rows = release_dates.get("results")
+    if not isinstance(date_rows, list):
         return None
-    ordered = sorted(
-        (entry for entry in results if isinstance(entry, dict)),
+    ranked = sorted(
+        (entry for entry in date_rows if isinstance(entry, dict)),
         key=lambda entry: (
             0
             if str(entry.get("iso_3166_1") or "") in {"CN", "HK", "TW"}
@@ -90,10 +111,16 @@ def map_age_rating(data: dict[str, Any]) -> int | None:
             else 2
         ),
     )
-    for entry in ordered:
-        rating = str(entry.get("rating") or "").strip().upper()
-        if rating in _AGE_RATINGS:
-            return _AGE_RATINGS[rating]
+    for entry in ranked:
+        rows = entry.get("release_dates")
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            rating = str(row.get("certification") or "").strip().upper()
+            if rating in _AGE_RATINGS:
+                return _AGE_RATINGS[rating]
     return None
 
 
@@ -256,12 +283,15 @@ class TmdbProvider:
         if media not in {"movie", "tv"}:
             return None
         detail_key = f"tmdb:d:{self.base_url}:{self.language}:{media}:{candidate.external_id}"
+        append = "credits,external_ids,images,keywords,content_ratings"
+        if media == "movie":
+            append += ",release_dates"
         data = await self._cached_get(
             detail_key,
             f"/{media}/{candidate.external_id}",
             {
                 "language": self.language,
-                "append_to_response": "credits,external_ids,images,keywords,content_ratings",
+                "append_to_response": append,
                 "include_image_language": f"{self.language_code},en,null",
             },
         )
@@ -430,6 +460,9 @@ class TmdbProvider:
             extra["languages"] = languages
         keyword_block = data.get("keywords") if isinstance(data.get("keywords"), dict) else {}
         raw_keywords = keyword_block.get("keywords")
+        if not isinstance(raw_keywords, list):
+            # TMDB TV details return keywords under ``keywords.results``.
+            raw_keywords = keyword_block.get("results")
         keywords = [
             str(k["name"])
             for k in (raw_keywords if isinstance(raw_keywords, list) else [])

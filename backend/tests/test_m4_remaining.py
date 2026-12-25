@@ -172,7 +172,7 @@ def test_webdav_plugin_parsing_and_backend(tmp_path: Path):
           <d:response><d:href>/dav/root/Movies/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
         </d:multistatus>""",
         "https://dav.test/dav/root/Movies/": """<d:multistatus xmlns:d="DAV:">
-          <d:response><d:href>/dav/root/Movies/a.mp4</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>5</d:getcontentlength></d:prop></d:propstat></d:response>
+          <d:response><d:href>/dav/root/Movies/a.mp4</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop></d:propstat></d:response>
         </d:multistatus>""",
     }
 
@@ -264,16 +264,16 @@ def test_smb_plugin_backend_and_guards(tmp_path: Path):
             return SimpleNamespace(st_size=self._size, st_mtime=123.0)
 
     class _FakeFs:
-        def scandir(self, path: str):
+        def scandir(self, path: str, **kwargs):
             if path.endswith("missing"):
                 raise OSError("missing")
             if path.endswith("Movies"):
                 return iter([_Entry("a.mp4", size=4), _Entry("bad.mp4", size=1), _Entry("Sub", True)])
             if path.endswith("Sub"):
-                return iter([_Entry("b.mkv", size=2)])
+                return iter([_Entry("b.mkv", size=4)])
             return iter([_Entry("Movies", True)])
 
-        def open_file(self, path: str, mode: str = "rb"):
+        def open_file(self, path: str, mode: str = "rb", **kwargs):
             if path.endswith("bad.mp4"):
                 raise OSError("broken")
             return io.BytesIO(b"DATA")

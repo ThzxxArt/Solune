@@ -78,7 +78,9 @@ export function filterDanmaku(comments: DanmakuComment[], blockWords: string[]):
 export function danmakuColor(value: number | string | null | undefined): string {
   let numeric = 0xffffff
   if (typeof value === 'string') {
-    const parsed = parseInt(value.replace(/^#/, ''), 16)
+    const raw = value.trim().replace(/^#/, '')
+    const expanded = /^[0-9a-f]{3}$/i.test(raw) ? raw.split('').map((part) => part + part).join('') : raw
+    const parsed = parseInt(expanded, 16)
     if (Number.isFinite(parsed)) numeric = parsed
   } else if (typeof value === 'number' && Number.isFinite(value)) {
     numeric = value

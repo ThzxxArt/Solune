@@ -79,12 +79,14 @@ async def _serialize(
             starts = sorted(row.start_ms for row in kind_rows)
             ends = sorted(row.end_ms for row in kind_rows)
             middle = len(kind_rows) // 2
-            data["suggested"][kind] = {
-                "startMs": starts[middle],
-                "endMs": ends[middle],
-                "count": len(kind_rows),
-                "source": "community",
-            }
+            start_ms, end_ms = int(starts[middle]), int(ends[middle])
+            if 0 <= start_ms < end_ms:
+                data["suggested"][kind] = {
+                    "startMs": start_ms,
+                    "endMs": end_ms,
+                    "count": len(kind_rows),
+                    "source": "community",
+                }
     # Automatic detection (chapters / audio fingerprints) fills in when community marks are absent.
     if ctx is not None:
         try:

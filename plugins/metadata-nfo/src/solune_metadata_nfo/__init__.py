@@ -134,6 +134,19 @@ def _series_int(root: ET.Element, *names: str) -> int | None:
     return None
 
 
+def _find_named_file(directory: Path, filename: str) -> Path | None:
+    """Case-insensitive lookup of one direct child file (``Movie.nfo`` / ``TVShow.nfo``)."""
+
+    wanted = filename.casefold()
+    try:
+        for entry in Path(directory).iterdir():
+            if entry.is_file() and entry.name.casefold() == wanted:
+                return entry
+    except OSError:
+        return None
+    return None
+
+
 def parse_nfo(content: str) -> dict[str, Any]:
     """Parse a movie/tvshow/episode NFO document into plain fields (empty if unusable)."""
 
@@ -146,7 +159,14 @@ def parse_nfo(content: str) -> dict[str, Any]:
     try:
         root = ET.fromstring(text)
     except ET.ParseError:
-        return {}
+        # Kodi-era NFO files frequently contain bare ``&`` characters; retry once after escaping
+        # only ampersands that are not already part of an XML entity and dropping control chars.
+        repaired = re.sub(r"&(?!(?:[A-Za-z][A-Za-z0-9]+|#\d+|#x[0-9A-Fa-f]+);)", "&amp;", text)
+        repaired = "".join(ch for ch in repaired if ch in "\t\n\r" or ord(ch) >= 32)
+        try:
+            root = ET.fromstring(repaired)
+        except ET.ParseError:
+            return {}
     data: dict[str, Any] = {}
     title = _text(root, "title")
     if title:
@@ -257,8 +277,8 @@ def parse_nfo(content: str) -> dict[str, Any]:
 def _find_show_nfo(directory: Path) -> tuple[Path, Path] | None:
     current = Path(directory)
     for _ in range(3):
-        candidate = current / "tvshow.nfo"
-        if candidate.is_file():
+        candidate = _find_named_file(current, "tvshow.nfo")
+        if candidate is not None:
             return candidate, current
         if current.parent == current:
             break
@@ -286,12 +306,12 @@ def _nfo_candidates(query: MetadataQuery) -> list[tuple[Path, Path, str]]:
 
     if query.kind == "movie":
         for file in files:
-            nfo = file.parent / f"{file.stem}.nfo"
-            if nfo.is_file():
+            nfo = _find_named_file(file.parent, f"{file.stem}.nfo")
+            if nfo is not None:
                 add(nfo, file.parent, "movie")
         for directory in dirs:
-            nfo = directory / "movie.nfo"
-            if nfo.is_file():
+            nfo = _find_named_file(directory, "movie.nfo")
+            if nfo is not None:
                 add(nfo, directory, "movie")
     else:
         search_dirs: list[Path] = []
@@ -317,8 +337,8 @@ def _episode_nfo_paths(query: MetadataQuery, exclude: Path) -> list[str]:
     seen: set[Path] = set()
     for raw in query.extra.get("_files") or []:
         file = Path(str(raw))
-        candidate = file.parent / f"{file.stem}.nfo"
-        if candidate.name.lower() == "tvshow.nfo" or not candidate.is_file():
+        candidate = _find_named_file(file.parent, f"{file.stem}.nfo")
+        if candidate is None or candidate.name.lower() == "tvshow.nfo":
             continue
         try:
             key = candidate.resolve()

@@ -18,7 +18,7 @@ import PluginSlot from '@/components/PluginSlot.vue'
 import PosterCard from '@/components/PosterCard.vue'
 import Row from '@/components/Row.vue'
 import { api, errorMessage } from '@/lib/api'
-import { t } from '@/lib/i18n'
+import { isEnglish, t } from '@/lib/i18n'
 import { ADMIN_PATH, withBase } from '@/lib/runtime'
 import type { HomeData, Item, KindInfo } from '@/lib/types'
 import { useAuthStore } from '@/stores/auth'
@@ -168,7 +168,7 @@ function libraryKindFor(item: Item): string {
             >
               <span class="kind-tile__icon"><component :is="tile.icon" :size="22" /></span>
               <span class="kind-tile__text">
-                <strong>{{ tile.kind.label }}</strong>
+                <strong>{{ isEnglish ? tile.kind.labelEn || tile.kind.label : tile.kind.label }}</strong>
                 <small>{{ tile.kind.labelEn }} · {{ t('{count} 部', { count: tile.count }) }}</small>
               </span>
               <span class="kind-tile__glow"></span>
@@ -193,7 +193,13 @@ function libraryKindFor(item: Item): string {
         </Row>
 
         <Row v-if="data.favorites.length" :title="t('我的收藏')" :subtitle="t('你珍藏的光影与旋律')" more-to="/me" :more-label="t('查看全部')">
-          <PosterCard v-for="item in data.favorites" :key="item.id" :item="item" :library-kind="libraryKindFor(item)" />
+          <PosterCard
+            v-for="item in data.favorites"
+            :key="item.id"
+            :item="item"
+            :library-kind="libraryKindFor(item)"
+            :aspect="libraryKindFor(item) === 'music' ? 'square' : 'poster'"
+          />
         </Row>
 
         <!-- UI plugin slot: components registered by remote ES modules -->

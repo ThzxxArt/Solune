@@ -43,7 +43,15 @@ def _ui_asset_roots(state: object) -> list:
         return []
     manifest = getattr(state, "manifest", {}) or {}
     ui = manifest.get("ui") or {}
-    declared = [ui.get("entry"), *(ui.get("styles") or [])]
+    if not isinstance(ui, dict):
+        return []
+    styles = ui.get("styles") or []
+    if isinstance(styles, str):
+        styles = [styles]
+    if not isinstance(styles, (list, tuple)):
+        styles = []
+    entry = ui.get("entry")
+    declared = [entry if isinstance(entry, str) else "", *(s for s in styles if isinstance(s, str))]
     base_resolved = base.resolve()
     roots: list = []
     for raw in declared:

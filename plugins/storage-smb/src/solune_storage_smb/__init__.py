@@ -50,6 +50,7 @@ class SmbBackend(RemoteCacheBackend):
             raise ValueError("SMB 存储的端口必须在 1–65535 之间")
         self.server = server
         self.share = share
+        self.port = port
         self.share_root = f"\\\\{server}\\{share}"
         if fs is None:
             try:
@@ -67,7 +68,7 @@ class SmbBackend(RemoteCacheBackend):
 
     def remote_exists(self, root_path: str) -> bool:
         try:
-            entries = self.fs.scandir(self._unc(root_path))
+            entries = self.fs.scandir(self._unc(root_path), port=self.port)
             next(iter(entries), None)
             return True
         except Exception:
@@ -84,7 +85,7 @@ class SmbBackend(RemoteCacheBackend):
             if len(visited) >= 2000:
                 raise RuntimeError("SMB 目录数量超过 2000 上限，已中止遍历以免误标缺失")
             visited.add(directory)
-            for entry in self.fs.scandir(directory):
+            for entry in self.fs.scandir(directory, port=self.port):
                 name = str(entry.name)
                 if name in (".", ".."):
                     continue
@@ -108,7 +109,10 @@ class SmbBackend(RemoteCacheBackend):
         return collected
 
     def download_remote(self, remote_id: str, root_path: str, rel_path: str, local_path: Path) -> None:
-        with self.fs.open_file(remote_id, mode="rb") as source, Path(local_path).open("wb") as output:
+        with (
+            self.fs.open_file(remote_id, mode="rb", port=self.port) as source,
+            Path(local_path).open("wb") as output,
+        ):
             while chunk := source.read(65536):
                 output.write(chunk)
 

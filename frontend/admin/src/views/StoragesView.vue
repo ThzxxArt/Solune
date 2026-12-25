@@ -47,6 +47,7 @@ const FIELD_DEFS = computed<Record<string, FieldDef[]>>(() => ({
     { key: 'username', label: t('用户名'), placeholder: t('可留空（匿名或 Token）') },
     { key: 'password', label: t('密码 / 应用密码'), type: 'password' },
     { key: 'verify_tls', label: t('校验 TLS 证书'), type: 'boolean', default: true },
+    { key: 'timeout_seconds', label: t('超时时间（秒）'), type: 'number' },
   ],
   'storage.smb': [
     { key: 'server', label: t('服务器'), placeholder: t('192.168.1.10 或 nas.local'), required: true },
@@ -72,6 +73,10 @@ const FIELD_DEFS = computed<Record<string, FieldDef[]>>(() => ({
     { key: 'drive_id', label: t('drive_id（阿里云盘）') },
     { key: 'cookie', label: t('Cookie（115 / 夸克）'), type: 'password' },
     { key: 'base_url', label: t('自定义 API 地址（可选）') },
+    { key: 'client_id', label: t('client_id（阿里云盘）') },
+    { key: 'auth_url', label: t('auth_url（阿里云盘）') },
+    { key: 'access_token', label: t('access_token（阿里云盘，可选）'), type: 'password' },
+    { key: 'timeout_seconds', label: t('超时时间（秒）'), type: 'number' },
   ],
 }))
 
@@ -92,6 +97,7 @@ const form = reactive<{ name: string; pluginId: string; config: Record<string, a
   config: {},
   rawConfig: '{}',
 })
+const originalConfig = ref<Record<string, any>>({})
 
 const pluginOptions = computed(() =>
   availablePlugins.value.map((plugin) => ({
@@ -152,39 +158,42 @@ async function load(silent = false) {
 
 onMounted(() => void load())
 
-function resetConfig(pluginId: string) {
-  form.config = {}
+function resetConfig(pluginId: string, seed: Record<string, any> = {}) {
+  form.config = { ...seed }
   for (const field of FIELD_DEFS.value[pluginId] || []) {
+    if (field.key in form.config) continue
     if (field.default !== undefined) form.config[field.key] = field.default
     else if (field.type === 'boolean') form.config[field.key] = false
   }
-  form.rawConfig = '{}'
+  form.rawConfig = JSON.stringify(seed, null, 2)
 }
 
 function openCreate() {
   editingId.value = null
-  editingBuiltin.value = false
-  const first = availablePlugins.value.find((plugin) => plugin.pluginId !== 'local')
-  form.pluginId = first?.pluginId || 'storage.webdav'
-  form.name = first?.label ? `${first.label}` : ''
+  form.pluginId = availablePlugins.value.find((plugin) => plugin.pluginId !== 'local')?.pluginId || 'storage.webdav'
+  const option = availablePlugins.value.find((plugin) => plugin.pluginId === form.pluginId)
+  form.name = option?.label || ''
+  originalConfig.value = {}
   resetConfig(form.pluginId)
   modalOpen.value = true
 }
 
 function onPluginChange(value: string) {
+  const previous = availablePlugins.value.find((plugin) => plugin.pluginId === form.pluginId)?.label
+  const next = availablePlugins.value.find((plugin) => plugin.pluginId === value)
   form.pluginId = value
-  const option = availablePlugins.value.find((plugin) => plugin.pluginId === value)
-  if (!form.name.trim() && option?.label) form.name = option.label
+  if (!form.name.trim() || (previous && form.name.trim() === previous)) {
+    form.name = next?.label || ''
+  }
   resetConfig(value)
 }
 
 function openEdit(item: StorageItem) {
   editingId.value = item.id
-  editingBuiltin.value = item.pluginId === 'local'
   form.pluginId = item.pluginId
   form.name = item.name
-  form.config = { ...(item.config || {}) }
-  form.rawConfig = JSON.stringify(item.config || {}, null, 2)
+  originalConfig.value = { ...(item.config || {}) }
+  resetConfig(item.pluginId, item.config || {})
   modalOpen.value = true
 }
 
@@ -199,7 +208,7 @@ function buildConfig(): Record<string, any> | null {
       return null
     }
   }
-  const out: Record<string, any> = {}
+  const out: Record<string, any> = { ...(editingId.value ? originalConfig.value : {}) }
   for (const field of fieldDefs.value) {
     const value = form.config[field.key]
     if (field.type === 'boolean') {
@@ -208,6 +217,7 @@ function buildConfig(): Record<string, any> | null {
     }
     if (field.type === 'number') {
       if (value !== undefined && value !== null && value !== '') out[field.key] = Number(value)
+      else delete out[field.key]
       continue
     }
     if (value === undefined || value === null || value === '') {
@@ -215,6 +225,7 @@ function buildConfig(): Record<string, any> | null {
         message.warning(t('请填写「{label}」', { label: field.label }))
         return null
       }
+      delete out[field.key]
       continue
     }
     out[field.key] = String(value)
@@ -329,7 +340,7 @@ async function remove(item: StorageItem) {
         </header>
         <p class="storage-card__summary mono">{{ configSummary(item) }}</p>
         <footer class="storage-card__foot">
-          <n-button size="small" secondary :loading="busy === item.id" @click="toggle(item)">
+          <n-button v-if="!item.builtin" size="small" secondary :loading="busy === item.id" @click="toggle(item)">
             {{ item.enabled ? t('停用') : t('启用') }}
           </n-button>
           <n-button size="small" secondary @click="openEdit(item)"><template #icon><SquarePen :size="14" /></template>{{ t('编辑') }}</n-button>

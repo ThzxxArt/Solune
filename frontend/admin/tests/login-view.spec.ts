@@ -44,12 +44,18 @@ describe('LoginView.vue', () => {
     expect(wrapper.findAll('input')).toHaveLength(2)
   })
 
-  it('shows error when auth status request fails', async () => {
+  it('shows error when auth status request fails and retries status check', async () => {
     mockApi.mockRejectedValueOnce(new Error('服务未启动'))
     const wrapper = mountLogin()
     await flushPromises()
     expect(wrapper.find('.n-alert').text()).toContain('服务未启动')
     expect(wrapper.find('h1').text()).toBe('登录管理后台')
+    mockApi.mockResolvedValueOnce({ setupRequired: true, version: '1.2.3' })
+    await wrapper.find('.login-alert button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('h1').text()).toBe('初始化管理员')
+    expect(wrapper.find('.n-alert').exists()).toBe(false)
+    expect(wrapper.find('.login-foot').text()).toContain('v1.2.3')
   })
 
   it('renders setup mode with extra fields', async () => {

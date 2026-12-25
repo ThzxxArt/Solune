@@ -18,17 +18,22 @@ const loaded = ref(false)
 const installedCount = computed(() => plugins.value.filter((plugin) => plugin.installed).length)
 const updatesCount = computed(() => plugins.value.filter((plugin) => plugin.updateAvailable).length)
 
+let loadSeq = 0
+
 async function load(refresh = false) {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
     const res = await api('/admin/market', { query: refresh ? { refresh: 'true' } : undefined })
+    if (seq !== loadSeq) return
     marketName.value = res.name || ''
     sources.value = res.sources || []
     plugins.value = res.plugins || []
     refreshError.value = ''
     loaded.value = true
   } catch (e) {
+    if (seq !== loadSeq) return
     const text = errorText(e)
     if (plugins.value.length) refreshError.value = text
     else {
@@ -36,7 +41,7 @@ async function load(refresh = false) {
       loaded.value = true
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -203,7 +208,7 @@ async function uninstall(plugin: any) {
                 disabled
                 :title="plugin.installedSource !== 'data-dir' ? t('内置插件随 Solune 版本更新') : undefined"
               >
-                <template #icon><PackageCheck :size="14" /></template>{{ t('已是最新') }}
+                <template #icon><PackageCheck :size="14" /></template>{{ plugin.updateAvailable && plugin.installedSource !== 'data-dir' ? t('内置插件随 Solune 版本更新') : t('已是最新') }}
               </n-button>
               <n-popconfirm @positive-click="uninstall(plugin)">
                 <template #trigger>

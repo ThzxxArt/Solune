@@ -149,9 +149,20 @@ export function installMediaActions(handlers: MediaActionHandlers): () => void {
   return () => {
     if (disposed) return
     disposed = true
+    const owners = new Map<string, InstalledEntry>()
+    for (const action of entry.actions.keys()) {
+      for (let i = stack!.length - 1; i >= 0; i -= 1) {
+        if (stack![i].actions.has(action)) {
+          owners.set(action, stack![i])
+          break
+        }
+      }
+    }
     const index = stack!.indexOf(entry)
     if (index >= 0) stack!.splice(index, 1)
     for (const action of entry.actions.keys()) {
+      // A newer player now owns this action; disposing an older owner must not clear it.
+      if (owners.get(action) !== entry) continue
       let restore: ((details?: unknown) => void) | null = null
       for (let i = stack!.length - 1; i >= 0; i -= 1) {
         const previous = stack![i].actions.get(action)

@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-kinds-core"
-version = "0.1.10"
+version = "0.1.11"
 description = "Core media kinds for Solune: movies and TV series (declarative capability plugin)"
 requires-python = ">=3.13"
 license = "MIT"

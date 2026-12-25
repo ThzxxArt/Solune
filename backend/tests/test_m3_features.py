@@ -668,12 +668,14 @@ def test_dandanplay_plugin_unit():
         {"enabled": True, "base_url": "https://danmu.test", "app_id": "a", "app_secret": "b"},
         lambda m, u, k: FakeResponse(None, status_code=500),
     )
-    assert asyncio.run(DandanplayProvider(fail_ctx).fetch_comments({"title": "x"})) == []
+    with pytest.raises(RuntimeError):
+        asyncio.run(DandanplayProvider(fail_ctx).fetch_comments({"title": "x"}))
     err_ctx = plugin_ctx(
         {"enabled": True, "base_url": "https://danmu.test", "app_id": "a", "app_secret": "b"},
         lambda m, u, k: RuntimeError("down"),
     )
-    assert asyncio.run(DandanplayProvider(err_ctx).fetch_comments({"title": "x"})) == []
+    with pytest.raises(RuntimeError):
+        asyncio.run(DandanplayProvider(err_ctx).fetch_comments({"title": "x"}))
     assert err_ctx.warnings
     # original title fallback finds an episode on the second search
     state = {"calls": 0}

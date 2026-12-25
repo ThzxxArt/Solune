@@ -118,7 +118,7 @@ class SoluneServer:
             if (admin_dist / "index.html").is_file():
                 cmd += ["--admin-dist", str(admin_dist)]
         env = {
-            **os.environ,
+            **{key: value for key, value in os.environ.items() if not key.startswith("SOLUNE_")},
             "SOLUNE_BASE_PATH": self.base_path,
             "SOLUNE_CAST_ENABLED": "false",
             "SOLUNE_TRANSCODE_IDLE_SECONDS": "20",

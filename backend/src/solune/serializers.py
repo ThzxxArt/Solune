@@ -2,10 +2,27 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Any
 
 from .models import Job, Library, MediaFile, MediaItem, MediaStream, PlaybackState, User
+
+
+def _public_ratings(value: Any) -> dict[str, float]:
+    ratings: dict[str, float] = {}
+    if not isinstance(value, dict):
+        return ratings
+    for key, raw in value.items():
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            number = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(number):
+            ratings[str(key)] = round(number, 1)
+    return ratings
 
 
 def iso(value: datetime | None) -> str | None:
@@ -50,7 +67,7 @@ def item_brief(item: MediaItem, progress: PlaybackState | None = None) -> dict[s
         "poster": item.poster,
         "backdrop": item.backdrop,
         "rating": round(item.rating_value, 1) if item.rating_value else None,
-        "ratings": {k: round(float(v), 1) for k, v in (item.ratings or {}).items() if v is not None},
+        "ratings": _public_ratings(item.ratings),
         "genres": item.genres or [],
         "tags": item.tags or [],
         "locked": list(item.locked or []),

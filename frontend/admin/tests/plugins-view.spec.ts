@@ -176,6 +176,15 @@ describe('PluginsView.vue', () => {
     expect(wrapper.text()).toContain('{}')
   })
 
+  it('hides filters and extension table while the initial plugin load is failing', async () => {
+    mockApi.mockRejectedValueOnce(new Error('插件加载失败'))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('.plugins-error').exists()).toBe(true)
+    expect(wrapper.find('.filters').exists()).toBe(false)
+    expect(wrapper.find('.n-data-table').exists()).toBe(false)
+  })
+
   it('reports load failure and reloads from toolbar', async () => {
     mockApi.mockRejectedValueOnce(new Error('插件加载失败'))
     const wrapper = mountView()

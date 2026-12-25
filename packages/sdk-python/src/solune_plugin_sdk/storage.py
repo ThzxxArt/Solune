@@ -194,6 +194,16 @@ class RemoteCacheBackend:
             logger.warning("storage exists check failed (%s): %s", self.storage_id, exc)
             return False
 
+    @staticmethod
+    def _verified_download(local: Path, expected_size: int) -> None:
+        """Reject truncated / empty downloads and error pages before they poison the cache."""
+
+        actual = local.stat().st_size
+        if actual <= 0 or (expected_size > 0 and actual != expected_size):
+            raise RuntimeError(
+                f"download size mismatch for {local.name}: expected {expected_size}, got {actual}"
+            )
+
     def resolve(self, root_path: str, rel_path: str = "") -> Path:
         if not rel_path:
             return self.cache_root / self._root_hash(root_path)
@@ -206,6 +216,11 @@ class RemoteCacheBackend:
                 try:
                     local.parent.mkdir(parents=True, exist_ok=True)
                     self.download_remote(str(entry["remote_id"]), root_path, rel_path, tmp)
+                    try:
+                        expected = int(entry.get("size") or 0)
+                    except (TypeError, ValueError):
+                        expected = 0
+                    self._verified_download(tmp, expected)
                     tmp.replace(local)
                     with self._manifest_lock:
                         self._manifest[f"{self._root_hash(root_path)}:{rel_path}"] = {
@@ -217,6 +232,7 @@ class RemoteCacheBackend:
                 except Exception as exc:
                     tmp.unlink(missing_ok=True)
                     logger.warning("storage resolve download failed (%s): %s", self.storage_id, exc)
+                    raise RuntimeError(f"无法下载远程文件：{rel_path}") from exc
         return local
 
     def walk(
@@ -251,11 +267,22 @@ class RemoteCacheBackend:
                 ext = rel.rsplit(".", 1)[-1].lower() if "." in rel else ""
                 if ext not in allowed:
                     continue
-                local = self._cache_path(root_path, rel)
+                try:
+                    local = self._cache_path(root_path, rel)
+                except ValueError as exc:
+                    if ext in extensions:
+                        self.last_walk_failures.add(rel)
+                    logger.warning("remote entry has unsafe path (%s): %s", self.storage_id, exc)
+                    continue
                 entry_key = f"{root_hash}:{rel}"
                 cached = self._manifest.get(entry_key)
+                try:
+                    cached_stat = local.stat() if local.is_file() else None
+                except OSError:
+                    cached_stat = None
                 if (
-                    not local.is_file()
+                    cached_stat is None
+                    or cached_stat.st_size <= 0
                     or not cached
                     or cached.get("size") != remote.size
                     or abs(float(cached.get("mtime") or 0) - remote.mtime) >= 0.005
@@ -265,6 +292,7 @@ class RemoteCacheBackend:
                         local.parent.mkdir(parents=True, exist_ok=True)
                         tmp = self._part_path(local)
                         self.download_remote(remote.remote_id, root_path, rel, tmp)
+                        self._verified_download(tmp, int(remote.size or 0))
                         tmp.replace(local)
                     except Exception as exc:
                         if tmp is not None:

@@ -30,6 +30,7 @@ const dict: Record<string, string> = {
   '刷新状态': 'Refresh Status',
   '无法连接到 Solune 服务': 'Unable to connect to Solune service',
   '请求失败（{status}）': 'Request failed ({status})',
+  '服务响应格式异常': 'Unexpected response format from service',
   '操作失败': 'Operation failed',
 }
 export default dict

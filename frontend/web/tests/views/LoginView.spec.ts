@@ -72,7 +72,7 @@ describe('LoginView', () => {
     const wrapper = mount(LoginView, { global: { plugins: [pinia, router] } })
     await flushPromises()
     expect(wrapper.find('.form__error').text()).toBe('服务未启动')
-    expect(wrapper.find('.showcase__foot').text()).toContain('v0.1.10')
+    expect(wrapper.find('.showcase__foot').text()).toContain('v0.1.11')
     expect(wrapper.find('.form').exists()).toBe(true)
   })
 
@@ -133,6 +133,57 @@ describe('LoginView', () => {
     await unsafe.wrapper.find('form').trigger('submit')
     await flushPromises()
     expect(unsafe.push).toHaveBeenCalledWith('/')
+  })
+
+  it('shows registration mode only when the server allows self-registration', async () => {
+    const { wrapper } = await mountLogin('/login', {
+      setupRequired: false,
+      allowRegistration: true,
+      version: '1.2.3',
+      siteName: '拾光家',
+    })
+    const auth = useAuthStore(pinia)
+    const ui = useUiStore(pinia)
+    const registerSpy = vi.spyOn(auth, 'register').mockResolvedValue({} as any)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    const toggle = wrapper.find('.auth-switch__btn')
+    expect(toggle.exists()).toBe(true)
+    expect(wrapper.find('.panel__head h2').text()).toBe('欢迎回来')
+    expect(wrapper.findAll('form input')).toHaveLength(2)
+
+    await toggle.trigger('click')
+    expect(wrapper.find('.panel__head h2').text()).toBe('创建一个新账号')
+    expect(wrapper.find('.panel__badge').text()).toContain('注册')
+    expect(wrapper.findAll('form input')).toHaveLength(4)
+    const inputs = wrapper.findAll('form input')
+    await inputs[1].setValue('ab')
+    await inputs[2].setValue('register-pass-1')
+    await inputs[3].setValue('register-pass-1')
+    await wrapper.find('form').trigger('submit')
+    expect(wrapper.find('.form__error').text()).toContain('用户名需为 3–32 位')
+
+    await inputs[0].setValue('新成员')
+    await inputs[1].setValue('newbie')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(registerSpy).toHaveBeenCalledWith('newbie', 'register-pass-1', '新成员')
+    expect(toastSpy).toHaveBeenCalledWith('注册成功，欢迎来到拾光', 'success')
+    expect(wrapper.find('.panel__head h2').text()).toBe('创建一个新账号')
+
+    await wrapper.find('.auth-switch__btn').trigger('click')
+    expect(wrapper.find('.panel__head h2').text()).toBe('欢迎回来')
+    expect(wrapper.findAll('form input')).toHaveLength(2)
+  })
+
+  it('hides the registration switch when self-registration is disabled', async () => {
+    vi.mocked(api).mockImplementation(async (apiPath: string) => {
+      if (apiPath === '/auth/status') return { setupRequired: false, allowRegistration: false }
+      return {}
+    })
+    const router = await makeTestRouter('/login')
+    const wrapper = mount(LoginView, { global: { plugins: [pinia, router] } })
+    await flushPromises()
+    expect(wrapper.find('.auth-switch').exists()).toBe(false)
   })
 
   it('shows login failure errors and submitting state', async () => {

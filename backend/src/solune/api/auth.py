@@ -73,6 +73,35 @@ class ApiKeyRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+_PREFERENCE_KEYS = {"theme", "autoplayNext", "tvMode", "language", "parentalMaxAge", "onboardingDone"}
+
+
+def sanitize_preferences(values: dict[str, Any]) -> dict[str, Any]:
+    """Validate account preferences so invalid client data can not poison auth state."""
+
+    if len(values) > 16:
+        raise api_error(422, "invalid_preferences", "偏好设置项过多")
+    cleaned: dict[str, Any] = {}
+    for key, value in values.items():
+        if key not in _PREFERENCE_KEYS:
+            raise api_error(422, "invalid_preferences", f"不支持的偏好设置：{key}")
+        if key == "theme":
+            if value not in {"dark", "light"}:
+                raise api_error(422, "invalid_preferences", "主题只能是 dark 或 light")
+        elif key in {"autoplayNext", "tvMode", "onboardingDone"}:
+            if not isinstance(value, bool):
+                raise api_error(422, "invalid_preferences", f"{key} 必须是布尔值")
+        elif key == "language":
+            if value not in {"zh-CN", "en"}:
+                raise api_error(422, "invalid_preferences", "语言只能是 zh-CN 或 en")
+        elif key == "parentalMaxAge" and (
+            isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 21
+        ):
+            raise api_error(422, "invalid_preferences", "parentalMaxAge 必须是 0–21 的整数")
+        cleaned[key] = value
+    return cleaned
+
+
 async def _issue_tokens(
     ctx: AppContext,
     db: AsyncSession,
@@ -358,7 +387,7 @@ async def update_me(body: UpdateMeRequest, user: CurrentUser, db: DbDep) -> dict
         user.display_name = body.displayName.strip()[:64]
     if body.preferences is not None:
         merged = dict(user.preferences or {})
-        merged.update(body.preferences)
+        merged.update(sanitize_preferences(body.preferences))
         user.preferences = merged
     await db.commit()
     await db.refresh(user)
@@ -379,6 +408,9 @@ async def change_password(
     user.password_hash = await asyncio.to_thread(hash_password, body.newPassword)
     await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
     await db.commit()
+    # Other devices must lose live realtime/party sockets in addition to refresh tokens.
+    await ctx.ws.disconnect_user(user.id)
+    await ctx.party.disconnect_user(user.id)
     return await _issue_tokens(ctx, db, user, request, response, "password-change")
 
 

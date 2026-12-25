@@ -175,6 +175,8 @@ describe('danmaku settings helpers', () => {
     expect(danmakuColor(-100)).toBe('#000000')
     expect(danmakuColor(0x1ffffff)).toBe('#ffffff')
     expect(danmakuColor('#00ff88')).toBe('#00ff88')
+    expect(danmakuColor('#fff')).toBe('#ffffff')
+    expect(danmakuColor('#f0a')).toBe('#ff00aa')
     expect(danmakuColor('ff')).toBe('#0000ff')
     expect(danmakuColor('zz')).toBe('#ffffff')
     expect(danmakuColor(Number.NaN)).toBe('#ffffff')

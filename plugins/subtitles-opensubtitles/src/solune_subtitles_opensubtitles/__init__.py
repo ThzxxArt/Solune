@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune v0.1.10"
+USER_AGENT = "Solune v0.1.11"
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 _LANGUAGE_ALIASES = {
     "zh": "zh-cn",
@@ -174,6 +174,38 @@ class OpenSubtitlesProvider:
             self.ctx.logger.warning("opensubtitles search failed", error=str(exc))
             return []
 
+    def _download_headers(self, jwt: str = "") -> dict[str, str]:
+        headers = {**self._headers(), "Content-Type": "application/json"}
+        if jwt:
+            headers["Authorization"] = f"Bearer {jwt}"
+        return headers
+
+    async def _login_jwt(self, *, force: bool = False) -> str:
+        username = str(self.ctx.config.get("username") or "").strip()
+        password = str(self.ctx.config.get("password") or "").strip()
+        if not username or not password:
+            return ""
+        if not force:
+            cached = await self.ctx.kv.get("opensubtitles:jwt")
+            if isinstance(cached, str) and cached:
+                return cached
+        response = await self.ctx.http.post(
+            f"{self.base_url}/login",
+            headers={**self._headers(), "Content-Type": "application/json"},
+            json={"username": username, "password": password},
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"OpenSubtitles 登录失败（HTTP {response.status_code}）")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise RuntimeError("OpenSubtitles 登录返回了无效 JSON") from exc
+        token = str(data.get("token") or "").strip() if isinstance(data, dict) else ""
+        if not token:
+            raise RuntimeError("OpenSubtitles 登录未返回令牌")
+        await self.ctx.kv.set("opensubtitles:jwt", token, ttl_seconds=12 * 3600)
+        return token
+
     async def download(self, result_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not self._ready():
             raise RuntimeError("OpenSubtitles 未启用或未配置 API Key")
@@ -182,11 +214,20 @@ class OpenSubtitlesProvider:
             file_id = int(file_id_raw)
         except (TypeError, ValueError, OverflowError):
             raise RuntimeError("无效的 OpenSubtitles 文件 ID") from None
+        jwt = await self._login_jwt()
         response = await self.ctx.http.post(
             f"{self.base_url}/download",
-            headers={**self._headers(), "Content-Type": "application/json"},
+            headers=self._download_headers(jwt),
             json={"file_id": file_id},
         )
+        if response.status_code == 401 and jwt:
+            # Cached user JWT expired/revoked: log in again once and replay the download.
+            jwt = await self._login_jwt(force=True)
+            response = await self.ctx.http.post(
+                f"{self.base_url}/download",
+                headers=self._download_headers(jwt),
+                json={"file_id": file_id},
+            )
         if response.status_code != 200:
             raise RuntimeError(f"OpenSubtitles 下载被拒绝（HTTP {response.status_code}）")
         data = response.json()

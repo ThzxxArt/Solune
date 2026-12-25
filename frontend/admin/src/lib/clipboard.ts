@@ -13,19 +13,21 @@ export async function copyText(raw: string): Promise<boolean> {
   if (typeof document === 'undefined') return false
   try {
     const area = document.createElement('textarea')
-    area.value = text
-    area.setAttribute('readonly', '')
-    area.style.position = 'fixed'
-    area.style.top = '0'
-    area.style.left = '-9999px'
-    area.style.opacity = '0'
-    document.body.appendChild(area)
-    area.focus()
-    area.select()
-    if (typeof area.setSelectionRange === 'function') area.setSelectionRange(0, text.length)
-    const ok = typeof document.execCommand === 'function' && document.execCommand('copy')
-    area.remove()
-    return !!ok
+    try {
+      area.value = text
+      area.setAttribute('readonly', '')
+      area.style.position = 'fixed'
+      area.style.top = '0'
+      area.style.left = '-9999px'
+      area.style.opacity = '0'
+      document.body.appendChild(area)
+      area.focus()
+      area.select()
+      if (typeof area.setSelectionRange === 'function') area.setSelectionRange(0, text.length)
+      return typeof document.execCommand === 'function' && !!document.execCommand('copy')
+    } finally {
+      area.remove()
+    }
   } catch {
     return false
   }

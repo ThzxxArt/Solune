@@ -460,7 +460,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.10 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.11 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:
@@ -1159,12 +1159,20 @@ class PluginRuntime:
         return out
 
     def ui_plugins(self) -> dict[str, Any]:
+        api_prefix = (self.ctx.settings.base_path or "") + "/api/v1"
         plugins: list[dict[str, Any]] = []
         for state in self._states.values():
             if state.status != "running":
                 continue
             manifest = state.manifest
             ui = manifest.get("ui") or {}
+            if not isinstance(ui, dict):
+                continue
+            styles = ui.get("styles") or []
+            if isinstance(styles, str):
+                styles = [styles]
+            if not isinstance(styles, (list, tuple)):
+                styles = []
             if ui.get("entry") and state.ui_dir is not None:
                 slots = [
                     {
@@ -1180,10 +1188,11 @@ class PluginRuntime:
                         "id": state.record.id,
                         "name": manifest["plugin"].get("name", state.record.id),
                         "version": state.record.version,
-                        "entry": f"/api/v1/plugins/{state.record.id}/ui/{ui['entry'].lstrip('/')}",
+                        "entry": f"{api_prefix}/plugins/{state.record.id}/ui/{str(ui['entry']).lstrip('/')}",
                         "styles": [
-                            f"/api/v1/plugins/{state.record.id}/ui/{style.lstrip('/')}"
-                            for style in (ui.get("styles") or [])
+                            f"{api_prefix}/plugins/{state.record.id}/ui/{str(style).lstrip('/')}"
+                            for style in styles
+                            if isinstance(style, str)
                         ],
                         "slots": slots,
                     }

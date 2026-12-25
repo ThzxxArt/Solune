@@ -3,7 +3,7 @@ import { computed, h, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NDataTable, NProgress, NSelect, NTag, type DataTableColumns } from 'naive-ui'
 import { RefreshCw } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
-import { localizedDate, t } from '@/lib/i18n'
+import { localizedDate, t, te } from '@/lib/i18n'
 import { message } from '@/ui'
 
 const items = ref<any[]>([])
@@ -19,6 +19,7 @@ const refreshError = ref('')
 const actionBusy = ref('')
 let pollTimer: number | undefined
 let loadSeq = 0
+let disposed = false
 
 const statusOptions = computed(() => [
   { label: t('全部状态'), value: '' },
@@ -65,17 +66,22 @@ function hasActiveJobs(): boolean {
 }
 
 function schedulePoll() {
+  if (disposed) return
   if (pollTimer) window.clearTimeout(pollTimer)
   pollTimer = window.setTimeout(async () => {
+    pollTimer = undefined
+    if (disposed) return
     await load(true)
-    schedulePoll()
+    if (!disposed) schedulePoll()
   }, hasActiveJobs() ? 2000 : 10000)
 }
 
 onMounted(() => {
+  disposed = false
   void load().finally(schedulePoll)
 })
 onBeforeUnmount(() => {
+  disposed = true
   if (pollTimer) window.clearTimeout(pollTimer)
   pollTimer = undefined
 })
@@ -149,16 +155,21 @@ const columns = computed<DataTableColumns<any>>(() => [
     render: (row) => {
       const error = row.error
       const result = row.result && Object.keys(row.result).length ? row.result : null
+      const scanResult =
+        result &&
+        ['found', 'new', 'moved', 'missing'].some((key) => Object.prototype.hasOwnProperty.call(result, key))
       const text = error
         ? t('错误：{error}', { error })
         : row.message ||
           (result
-            ? t('发现 {found} · 新增 {new} · 移动 {moved} · 缺失 {missing}', {
-                found: result.found ?? 0,
-                new: result.new ?? 0,
-                moved: result.moved ?? 0,
-                missing: result.missing ?? 0,
-              })
+            ? scanResult
+              ? t('发现 {found} · 新增 {new} · 移动 {moved} · 缺失 {missing}', {
+                  found: result.found ?? 0,
+                  new: result.new ?? 0,
+                  moved: result.moved ?? 0,
+                  missing: result.missing ?? 0,
+                })
+              : JSON.stringify(result).slice(0, 180)
             : '—')
       return h('span', { style: `font-size:12.5px;color:${error ? '#ff9f9f' : 'rgba(244,245,248,.68)'};word-break:break-word` }, text)
     },
@@ -231,7 +242,7 @@ const columns = computed<DataTableColumns<any>>(() => [
           v-model:value="type"
           :options="typeOptions"
           style="width: 260px"
-          :input-props="{ 'aria-label': t('类型') }"
+          :input-props="{ 'aria-label': te('类型', 'Type') }"
           @update:value="page = 1; load()"
         />
         <span class="muted" style="font-size: 12.5px; margin-left: auto">{{ t('共 {total} 个任务', { total }) }}</span>

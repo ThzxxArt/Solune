@@ -49,10 +49,14 @@ const subtitle = computed(() => t(String(route.meta.subtitle || '')))
 const initial = computed(() => (auth.user?.displayName || auth.user?.username || 'A').slice(0, 1))
 
 async function refreshBadges() {
+  if (typeof document !== 'undefined' && document.hidden) return
   try {
     const data = await api('/admin/overview')
-    reviewCount.value = data.stats.reviewPending || 0
-    activeJobs.value = (data.jobs || []).filter((job: any) => ['pending', 'running'].includes(job.status)).length
+    reviewCount.value = data.stats?.reviewPending || 0
+    activeJobs.value =
+      typeof data.stats?.activeJobs === 'number'
+        ? data.stats.activeJobs
+        : (data.jobs || []).filter((job: any) => ['pending', 'running'].includes(job.status)).length
   } catch {
     /* ignore */
   }
@@ -120,7 +124,8 @@ function badgeFor(kind?: string): number {
           :to="item.to"
           class="admin-nav__item"
           :class="{ active: route.name === item.name }"
-          :aria-label="item.label"
+          :aria-label="badgeFor(item.badge) ? `${item.label} (${badgeFor(item.badge)})` : item.label"
+          :aria-current="route.name === item.name ? 'page' : undefined"
           :title="item.label"
         >
           <component :is="item.icon" :size="18" />

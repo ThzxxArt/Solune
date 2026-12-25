@@ -33,5 +33,12 @@ describe('admin clipboard fallback', () => {
     expect(exec).toHaveBeenCalledWith('copy')
     expect(document.querySelector('textarea')).toBeNull()
     await expect(copyText('')).resolves.toBe(false)
+
+    // A throwing execCommand must still remove the temporary textarea.
+    ;(document as any).execCommand = vi.fn(() => {
+      throw new Error('blocked')
+    })
+    await expect(copyText('user-id')).resolves.toBe(false)
+    expect(document.querySelector('textarea')).toBeNull()
   })
 })

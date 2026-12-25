@@ -103,23 +103,26 @@ class WsHub:
         if event_type not in FORWARD_EVENTS or not self._connections:
             return
         admin_only = event_type in self.ADMIN_EVENTS
+        target_user = payload.get("userId")
         message = json.dumps(
             {"type": "event", "event": event_type, "payload": payload},
             ensure_ascii=False,
             default=str,
         )
-        dead: list[WebSocket] = []
+        targets: list[WebSocket] = []
         for ws in list(self._connections):
             owner = self._owners.get(ws)
-            if admin_only and owner is not None and ws not in self._admins:
+            if admin_only and ws not in self._admins:
                 continue
-            target_user = payload.get("userId")
-            if owner is not None and target_user is not None and str(target_user) != owner:
+            if target_user is not None and (owner is None or str(target_user) != owner):
                 continue
-            try:
-                await asyncio.wait_for(ws.send_text(message), timeout=2.0)
-            except Exception:
-                dead.append(ws)
+            targets.append(ws)
+
+        async def _send(ws: WebSocket) -> None:
+            await asyncio.wait_for(ws.send_text(message), timeout=2.0)
+
+        results = await asyncio.gather(*(_send(ws) for ws in targets), return_exceptions=True)
+        dead = [ws for ws, result in zip(targets, results, strict=False) if isinstance(result, BaseException)]
         for ws in dead:
             self._connections.discard(ws)
             self._owners.pop(ws, None)

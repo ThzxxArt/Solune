@@ -159,8 +159,8 @@ async def test_ws_hub_tickets_forwarding_and_dead_sockets():
     bus = EventBus()
     hub.bind_events(bus)
     good, bad = _FakeWs(), _FakeWs(fail=True)
-    await hub.connect(good)
-    await hub.connect(bad)
+    await hub.connect(good, "u1", is_admin=True)
+    await hub.connect(bad, "u2", is_admin=True)
     assert good.accepted and bad.accepted
 
     # non-forwarded events are ignored
@@ -819,7 +819,7 @@ def test_cli_parser_version_and_serve(tmp_path, monkeypatch, capsys):
     assert parser.parse_args(["create-admin", "--username", "a", "--password", "12345678"]).username == "a"
 
     cli.main(["version"])
-    assert "solune 0.1.10" in capsys.readouterr().out
+    assert "solune 0.1.11" in capsys.readouterr().out
     cli.main([])
     assert "usage" in capsys.readouterr().out.lower()
 

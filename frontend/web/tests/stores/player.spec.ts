@@ -4,6 +4,47 @@ import { usePlayerStore, type Track } from '@/stores/player'
 import { useUiStore } from '@/stores/ui'
 import { freshPinia } from '../helpers'
 
+const hlsState = vi.hoisted(() => {
+  class FakeHls {
+    static supported = true
+    static instances: FakeHls[] = []
+    static Events = { ERROR: 'hlsError' }
+    static isSupported() {
+      return FakeHls.supported
+    }
+    options: any
+    source = ''
+    media: any = null
+    destroyed = false
+    handlers = new Map<string, Array<(...args: any[]) => void>>()
+    constructor(options: any) {
+      this.options = options
+      FakeHls.instances.push(this)
+    }
+    on(event: string, callback: (...args: any[]) => void) {
+      const rows = this.handlers.get(event) || []
+      rows.push(callback)
+      this.handlers.set(event, rows)
+    }
+    loadSource(url: string) {
+      this.source = url
+    }
+    attachMedia(media: any) {
+      this.media = media
+      media.src = 'blob:hls-audio'
+    }
+    destroy() {
+      this.destroyed = true
+    }
+    emit(event: string, ...args: any[]) {
+      for (const callback of this.handlers.get(event) || []) callback(...args)
+    }
+  }
+  return { FakeHls }
+})
+
+vi.mock('hls.js', () => ({ default: hlsState.FakeHls }))
+
 vi.mock('@/lib/api', () => ({
   api: vi.fn(),
 }))
@@ -58,6 +99,8 @@ const t3: Track = { id: 't3', title: 'Track Three' }
 beforeEach(() => {
   pinia = freshPinia()
   MockAudio.instances = []
+  hlsState.FakeHls.instances = []
+  hlsState.FakeHls.supported = true
   vi.stubGlobal('Audio', MockAudio)
   vi.useFakeTimers()
   mockedApi.mockReset()
@@ -435,6 +478,13 @@ describe('usePlayerStore', () => {
     player.toggle()
     await Promise.resolve()
     expect(audio.play).toHaveBeenCalled()
+
+    // While a new track is loading, toggle must not start a duplicate decide request.
+    const decideCalls = apiCalls.filter((call) => call.path === '/playback/decide').length
+    player.loading = true
+    player.toggle()
+    expect(apiCalls.filter((call) => call.path === '/playback/decide').length).toBe(decideCalls)
+    player.loading = false
   })
 
   it('pauses music only when audio playback is active', async () => {
@@ -668,6 +718,48 @@ describe('usePlayerStore', () => {
     expect(session.playbackState).toBe('none')
     expect(setPositionState).toHaveBeenLastCalledWith()
     for (const action of handlers.keys()) expect(handlers.get(action)).toBeNull()
+  })
+
+  it('plays HLS-transcoded audio through hls.js and tears it down on close or fatal error', async () => {
+    mockedApi.mockImplementation(async (path: string, options?: any) => {
+      apiCalls.push({ path, options })
+      if (path === '/playback/decide') {
+        return { url: 'https://media.test/hls/t1/index.m3u8', playbackId: 'pb-hls', mode: 'transcode' }
+      }
+      return {}
+    })
+    const player = usePlayerStore(pinia)
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    await player.playQueue([t1], 0)
+    expect(hlsState.FakeHls.instances).toHaveLength(1)
+    const hls = hlsState.FakeHls.instances[0]
+    expect(hls.options).toEqual({ maxBufferLength: 30, enableWorker: true })
+    expect(hls.source).toBe('https://media.test/hls/t1/index.m3u8')
+    expect(hls.media).toBe(lastAudio())
+    expect(player.playing).toBe(true)
+    expect(player.loading).toBe(false)
+
+    // Progress reporting works through the hls.js-created blob source.
+    const audio = lastAudio()
+    audio.paused = false
+    audio.currentTime = 4
+    audio.emit('timeupdate')
+    audio.emit('pause')
+    await flushAsync()
+    expect(apiCalls.some((c) => c.path === '/playback/progress' && c.options.body.positionMs === 4000)).toBe(true)
+
+    await player.close()
+    expect(hls.destroyed).toBe(true)
+
+    // Fatal hls.js errors reset playback state and surface a toast.
+    await player.playQueue([t1], 0)
+    const nextHls = hlsState.FakeHls.instances[1]
+    expect(nextHls).toBeTruthy()
+    nextHls.emit('hlsError', {}, { fatal: true })
+    expect(nextHls.destroyed).toBe(true)
+    expect(player.playing).toBe(false)
+    expect(toastSpy).toHaveBeenCalledWith('无法播放这首歌', 'error')
   })
 
   it('tolerates missing token/duration combinations in progress', async () => {

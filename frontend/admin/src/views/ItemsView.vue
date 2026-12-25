@@ -16,13 +16,11 @@ import {
 } from 'naive-ui'
 import { ExternalLink, RefreshCw, SearchCheck, SquarePen } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
-import { t } from '@/lib/i18n'
+import { t, te } from '@/lib/i18n'
+import { kindLabel } from '@/lib/media'
 import { withBase } from '@/lib/runtime'
 import { message } from '@/ui'
 
-function kindLabel(kind: string): string {
-  return ({ movie: t('电影'), series: t('电视剧'), 'series.season': t('季'), 'series.episode': t('剧集'), variety: t('综艺'), 'variety.episode': t('期'), short_drama: t('短剧'), 'short_drama.episode': t('短剧集'), short_video: t('短视频'), music: t('音乐专辑'), 'music.track': t('曲目'), photo: t('相册'), 'photo.image': t('照片') } as any)[kind] || kind
-}
 const LOCK_OPTIONS = computed(() => [
   { label: t('标题'), value: 'title' },
   { label: t('原始标题'), value: 'original_title' },
@@ -212,7 +210,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         ]),
       ]),
   },
-  { title: t('类型'), key: 'kind', width: 110, render: (row) => h(NTag, { size: 'small', bordered: false }, { default: () => kindLabel(row.kind) }) },
+  { title: te('类型', 'Type'), key: 'kind', width: 110, render: (row) => h(NTag, { size: 'small', bordered: false }, { default: () => kindLabel(row.kind) }) },
   { title: t('年份'), key: 'year', width: 74, render: (row) => row.year || '—' },
   { title: t('评分'), key: 'rating', width: 74, render: (row) => (row.rating ? `★ ${Number(row.rating).toFixed(1)}` : '—') },
   { title: t('状态'), key: 'status', width: 92, render: (row) => h(NTag, { size: 'small', bordered: false, type: statusTag(row) }, { default: () => statusText(row) }) },

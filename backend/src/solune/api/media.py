@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 
 from ..access import item_accessible
 from ..images import VALID_SIZES, is_valid_image_key
-from ..models import MediaCredit, MediaFile, MediaItem, MediaStream, Person, PlaybackSession
+from ..models import MediaCredit, MediaFile, MediaItem, MediaStream, Person, PlaybackSession, User
 from ..playback import file_stream_response
 from ..storage import safe_join
 from ..subtitles import subtitle_to_ass_file, subtitle_to_vtt_file
@@ -140,6 +140,9 @@ async def get_hls_file(session_id: str, token: str, file_path: str, ctx: CtxDep,
         or not playback.hls_dir
         or not hmac.compare_digest(playback.token, token)
     ):
+        raise api_error(404, "session_not_found", "播放会话不存在或已结束")
+    owner = await db.get(User, playback.user_id)
+    if owner is None or owner.disabled:
         raise api_error(404, "session_not_found", "播放会话不存在或已结束")
     base_dir = (ctx.settings.transcodes_dir / session_id).resolve()
     try:

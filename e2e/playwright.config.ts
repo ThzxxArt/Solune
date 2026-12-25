@@ -32,7 +32,7 @@ const basePathWebServer = {
     ...inheritedEnv,
     E2E_PORT: basePathPort,
     E2E_DATA_DIR: path.join(here, '.data-basepath'),
-    SOLUNE_BASE_PATH: '/solune',
+    E2E_SOLUNE_BASE_PATH: '/solune',
   },
   reuseExistingServer: !process.env.CI,
   timeout: 180_000,
