@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/verify_release.py
-    python3 scripts/verify_release.py --version 0.1.12
-    python3 scripts/verify_release.py --tag v0.1.12
+    python3 scripts/verify_release.py --version 0.1.13
+    python3 scripts/verify_release.py --tag v0.1.13
     python3 scripts/verify_release.py --print-version
 """
 
@@ -202,6 +202,44 @@ def _auxiliary_release_errors(repo: Path, version: str) -> list[str]:
                     f"uv.lock workspace member {member}: expected {version}, found {versions.get(str(member))}"
                 )
     errors.extend(_native_client_errors(repo))
+    errors.extend(_installer_errors(repo))
+    return errors
+
+
+def _installer_errors(repo: Path) -> list[str]:
+    """Guard the one-line Linux installer's presence, permissions and lifecycle contracts."""
+
+    errors: list[str] = []
+    installer = repo / "deploy" / "install.sh"
+    if not installer.is_file():
+        errors.append("deploy/install.sh is missing")
+        return errors
+    if not installer.stat().st_mode & 0o111:
+        errors.append("deploy/install.sh must be executable")
+    text = installer.read_text(encoding="utf-8")
+    for expected in (
+        "set -Eeuo pipefail",
+        "https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash",
+        "https://get.docker.com",
+        "install_docker_from_distro",
+        "install_compose_binary",
+        "docker compose version",
+        "docker info",
+        "systemctl enable --now docker",
+        "no-new-privileges:true",
+        "/media:ro",
+        "compose.override.yaml",
+        "SOLUNE_ADMIN_USERNAME",
+        "SOLUNE_ADMIN_PASSWORD",
+        "/app/.venv/bin/solune create-admin",
+        "wait_for_health",
+        "chmod 600",
+        "curl -fsSL ${SCRIPT_URL} | sudo bash",
+    ):
+        if expected not in text:
+            errors.append(f"deploy/install.sh is missing installer contract: {expected}")
+    if "rm -rf /opt/solune" in text or 'rm -rf "$INSTALL_DIR"' in text:
+        errors.append("deploy/install.sh must never recursively delete the install directory")
     return errors
 
 

@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-storage-cloud"
-version = "0.1.12"
+version = "0.1.13"
 description = "Cloud drive storage backend for Solune (Aliyun Drive / 115 / Quark, user-owned accounts)"
 requires-python = ">=3.13"
 license = "MIT"

@@ -7,7 +7,7 @@ def test_status_and_setup_flow(app_env):
     tc, _app, _tmp = app_env
     status = tc.get("/api/v1/auth/status").json()
     assert status["setupRequired"] is True
-    assert status["version"] == "0.1.12"
+    assert status["version"] == "0.1.13"
 
     setup = tc.post(
         "/api/v1/auth/setup",

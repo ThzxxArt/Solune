@@ -2,6 +2,24 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.13] - 2026-12-25
+
+一键在线安装与部署体验版本：新增 Linux 服务器一键在线安装脚本，一条命令自动装齐 Docker Engine / Compose、官方镜像与持久化目录，无需用户额外手动安装 Docker、Python、ffmpeg 等运行时或依赖；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 新增与增强
+
+- **一键在线安装脚本**：新增 `deploy/install.sh`，支持 `curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash` 一行命令完成部署。自动检测并安装 Docker Engine（优先 `get.docker.com`，失败回退 apt / dnf / yum / pacman / zypper / apk 系统软件源）与 Docker Compose v2（系统包或官方 CLI 插件二进制），启动 Docker 服务；创建 `/opt/solune` 下的 `compose.yaml`、`.env`、`app.env`（600 权限）、`data/`（自动设为容器 UID 10001 可写）与 `media/`（只读挂载到 `/media`）；拉取内置 ffmpeg、双前端与 21 个官方插件的官方 GHCR 镜像，以非 root 用户启动并等待 `/healthz` 就绪，最后打印用户侧 / 管理后台地址、局域网 IP 与 UFW / firewalld 放行提示。
+- **安装参数与生命周期**：支持 `--dir` / `--port` / `--version` / `--image` / `--data-dir` / `--media-dir` / `--site-name` / `--reconfigure` / `--uninstall` / `--dry-run` 与对应 `SOLUNE_*` 环境变量；首次安装可将任意 `SOLUNE_*` 应用配置写入 `app.env`，可选 `SOLUNE_ADMIN_USERNAME` + `SOLUNE_ADMIN_PASSWORD` 在启动前自动创建管理员（不写入 `app.env`）；再次执行同一条命令即可升级并保留数据、媒体与手工修改的 `app.env`，`--reconfigure` 按当前环境变量重新生成配置；`--uninstall` 停止并移除容器与安装器配置但保留数据与媒体目录；`--dry-run` 仅生成配置并显示操作，不安装 Docker / 不拉取镜像 / 不启动服务且非 root 可用。
+- **输入校验与安全边界**：校验端口、安装 / 数据 / 媒体目录（绝对路径、非根目录、数据与媒体不能相同）、镜像地址、站点名称与等待秒数；`app.env` / `.env` 以 600 权限写入并拒绝换行注入；容器启用 `no-new-privileges`、日志轮转 3×10 MiB、`restart: unless-stopped`；安装器维护的 `compose.yaml` 不覆盖用户自行创建的 `compose.override.yaml`（可用于 GPU 设备或额外挂载）；卸载永不递归删除安装 / 数据 / 媒体目录。
+- **文档与发布校验**：README「快速开始」「生产部署」与 `docs/部署指南.md` 新增一键在线安装章节、参数表、环境变量、升级 / 卸载 / 故障排查与手动 Docker Compose 备选路径；`scripts/verify_release.py` 新增安装脚本存在性、可执行权限、引导 / 安全 / 生命周期契约与禁止递归删除安装目录校验（不改变 73 个版本标记计数）；CI 后端 Job 增加 `shellcheck deploy/install.sh` 静态检查。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、品牌 Logo 版本徽章与锁文件（`uv.lock` 24 个 workspace 成员、`Cargo.lock` 的 `solune-desktop`、三个 `package-lock.json`）统一更新为 `0.1.13`；Android `versionCode 14` / `versionName 0.1.13`，iOS `CURRENT_PROJECT_VERSION 14` / `MARKETING_VERSION 0.1.13`；`deploy/compose.yaml` 默认标签升级为 `0.1.13`。
+- **测试**：新增 `backend/tests/test_install_script.py` 6 项安装器测试（帮助与可执行性、dry-run 配置生成、升级保留 / `--reconfigure`、输入校验、卸载保留数据与自定义目录、安全引导契约）；本地 `bash -n` / `shellcheck` 与模拟 Docker 全流程安装 / 卸载验证通过；完整后端 / 前端 / E2E / 系统测试与发布验收记录见 `docs/测试报告.md`。
+
+[0.1.13]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.13
+
 ## [0.1.12] - 2026-12-25
 
 桌面与移动客户端体验优化及缺陷修复版本：聚焦 Tauri 桌面壳下载/窗口状态/缩放全屏、Capacitor 移动壳文件保存与桥接安全边界、原生设置页地址校验与离线提示、PWA 子路径资源与更新提醒、短视频媒体会话与移动端安全区；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。

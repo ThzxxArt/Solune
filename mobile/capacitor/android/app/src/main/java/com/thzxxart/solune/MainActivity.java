@@ -44,7 +44,7 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_LAST_SERVER = "last_server_url";
     private static final String LOCAL_HOST = "localhost";
     private static final String PENDING_SAVE_FILE = "pending-solune-save.bin";
-    private static final String USER_AGENT_SUFFIX = "SoluneMobile/0.1.12 Android";
+    private static final String USER_AGENT_SUFFIX = "SoluneMobile/0.1.13 Android";
     private static final int SHELL_BACKGROUND = Color.parseColor("#070810");
 
     private SharedPreferences prefs;

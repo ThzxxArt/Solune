@@ -1,7 +1,7 @@
 [plugin]
 id = "kinds.core"
 name = "核心影视 · 电影 / 电视剧"
-version = "0.1.12"
+version = "0.1.13"
 solune_api = ">=1.0,<2.0"
 type = ["capability"]
 description = "定义电影与电视剧两种媒体类型：目录结构、可识别扩展名、排序与展示信息。完全声明式，无需内核为它们写一行专属代码。"
