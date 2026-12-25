@@ -232,7 +232,14 @@ class ProcessRpc:
         if process is None or process.stderr is None:
             return
         while True:
-            line = await process.stderr.readline()
+            try:
+                line = await process.stderr.readline()
+            except (ValueError, asyncio.LimitOverrunError):
+                # An extremely long stderr line must not kill log forwarding for the worker.
+                logger.warning("plugin stderr line exceeded read limit", plugin=self.plugin_id)
+                with contextlib.suppress(Exception):
+                    await process.stderr.read(65536)
+                continue
             if not line:
                 return
             logger.debug(

@@ -240,13 +240,18 @@ class PartyManager:
     async def broadcast(
         self, room: PartyRoom, message: dict[str, Any], *, exclude: str | None = None
     ) -> None:
-        dead: list[str] = []
-        for member in list(room.members.values()):
-            if member.websocket is None or member.user_id == exclude:
-                continue
-            ok = await self.send_to(member.websocket, message)
-            if not ok:
-                dead.append(member.user_id)
+        targets = [
+            member
+            for member in list(room.members.values())
+            if member.websocket is not None and member.user_id != exclude
+        ]
+        if not targets:
+            return
+        results = await asyncio.gather(
+            *(self.send_to(member.websocket, message) for member in targets),
+            return_exceptions=True,
+        )
+        dead = [member.user_id for member, ok in zip(targets, results, strict=False) if ok is not True]
         for user_id in dead:
             with contextlib.suppress(Exception):
                 self.detach(room.id, user_id)

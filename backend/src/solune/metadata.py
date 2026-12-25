@@ -41,7 +41,7 @@ logger = structlog.get_logger("solune.metadata")
 
 REVIEW_THRESHOLD = 0.45
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-_RATING_PRIORITY = ("douban", "tmdb", "bangumi", "imdb")
+_RATING_PRIORITY = ("nfo", "douban", "tmdb", "bangumi", "imdb")
 _EXTERNAL_ID_ALIASES = {
     "imdb": "imdb",
     "imdb_id": "imdb",
@@ -276,6 +276,27 @@ class MetadataService:
             extra=extra,
         )
 
+    async def _replace_candidates(
+        self, session: AsyncSession, item_id: str, collected: list[MetadataCandidate]
+    ) -> list[MetadataCandidate]:
+        """Replace pending review candidates with the collected results (top 8)."""
+
+        await session.execute(delete(CandidateRow).where(CandidateRow.item_id == item_id))
+        top = sorted(collected, key=lambda c: c.score, reverse=True)[:8]
+        for cand in top:
+            session.add(
+                CandidateRow(
+                    item_id=item_id,
+                    provider=cand.provider,
+                    external_id=cand.external_id,
+                    score=cand.score,
+                    payload=self.candidate_to_payload(cand),
+                    status="pending",
+                )
+            )
+        await session.flush()
+        return top
+
     async def enrich(self, session: AsyncSession, item: MediaItem, *, force: bool = False) -> str:
         """Search providers and apply the best match.
 
@@ -289,6 +310,8 @@ class MetadataService:
             return "no_provider"
         query = await self._build_query(session, item)
         collected: list[MetadataCandidate] = []
+        failures: list[str] = []
+        persisted = False
         for name, impl in providers:
             try:
                 raw_list = await impl.search(query)
@@ -310,30 +333,31 @@ class MetadataService:
                 continue
             scored.sort(key=lambda c: c.score, reverse=True)
             collected.extend(scored[:5])
-            if scored[0].score >= REVIEW_THRESHOLD:
-                break  # first provider (by priority) with a confident hit wins
+            confident = [cand for cand in scored[:5] if cand.score >= REVIEW_THRESHOLD]
+            if not confident:
+                continue
+            # Persist review candidates before fetching so apply_candidate can mark their status.
+            await self._replace_candidates(session, item.id, collected)
+            persisted = True
+            for cand in confident[:3]:
+                outcome = await self.apply_candidate(session, item, cand, force=force)
+                if outcome == "applied":
+                    return "applied"
+                failures.append(outcome)
+            # A provider whose fetch failed must not hide a working lower-priority provider.
 
-        # Replace pending candidates with the fresh results.
-        await session.execute(delete(CandidateRow).where(CandidateRow.item_id == item.id))
+        if not persisted:
+            await self._replace_candidates(session, item.id, collected)
         top = sorted(collected, key=lambda c: c.score, reverse=True)[:8]
-        for cand in top:
-            session.add(
-                CandidateRow(
-                    item_id=item.id,
-                    provider=cand.provider,
-                    external_id=cand.external_id,
-                    score=cand.score,
-                    payload=self.candidate_to_payload(cand),
-                    status="pending",
-                )
-            )
         if not top:
             return "none"
         if top[0].score < REVIEW_THRESHOLD:
             item.status = "needs_review"
             item.updated_at = utcnow()
             return "needs_review"
-        return await self.apply_candidate(session, item, top[0], force=force)
+        if failures:
+            return "error" if "error" in failures else "none"
+        return "none"
 
     async def apply_candidate(
         self, session: AsyncSession, item: MediaItem, candidate: MetadataCandidate, *, force: bool = False
@@ -445,7 +469,7 @@ class MetadataService:
                 session, item.id, result.provider, result.external_id, result.title
             )
         if result.episodes:
-            await self._apply_episodes(session, item, result.episodes)
+            await self._apply_episodes(session, item, result.episodes, force=force)
         if result.seasons:
             await self._apply_seasons(session, item, result.seasons)
         ext_ids = (result.extra or {}).get("external_ids")
@@ -476,7 +500,7 @@ class MetadataService:
                     timeout=httpx.Timeout(20.0, connect=8.0),
                     follow_redirects=True,
                     headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.6; +https://github.com/ThzxxArt/Solune)"
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.7; +https://github.com/ThzxxArt/Solune)"
                     },
                 ) as client,
                 client.stream("GET", url) as response,
@@ -564,6 +588,8 @@ class MetadataService:
             character = (member.get("character") or "").strip()[:255]
             avatar = (member.get("avatar") or "").strip()
             entries.append((name, role, character, avatar))
+        if not entries:
+            return
         names = {entry[0] for entry in entries}
         persons: dict[str, Person] = {}
         if names:
@@ -673,7 +699,12 @@ class MetadataService:
                 await self.ctx.search.index_item(session, target)
 
     async def _apply_episodes(
-        self, session: AsyncSession, series: MediaItem, episodes: list[EpisodeInfo]
+        self,
+        session: AsyncSession,
+        series: MediaItem,
+        episodes: list[EpisodeInfo],
+        *,
+        force: bool = False,
     ) -> None:
         rows = (
             (
@@ -704,7 +735,7 @@ class MetadataService:
             if info.air_date and "air_date" not in locked and "premiere_date" not in locked:
                 target.air_date = info.air_date
                 changed = True
-            if info.still_url and "backdrop" not in locked:
+            if info.still_url and "backdrop" not in locked and (force or not target.backdrop):
                 data = await self._download_image(info.still_url)
                 if data:
                     with contextlib.suppress(Exception):

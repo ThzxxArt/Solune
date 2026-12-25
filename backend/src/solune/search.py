@@ -231,7 +231,7 @@ class SearchService:
     async def search_ids(self, session: AsyncSession, q: str, *, limit: int = 60) -> list[str]:
         """Return item ids ordered by relevance (best first)."""
 
-        query = self.simplify((q or "").strip()).lower()
+        query = re.sub(r"\s+", " ", self.simplify((q or "").strip()).lower()).strip()
         if not query:
             return []
         ordered: list[str] = []
@@ -251,6 +251,8 @@ class SearchService:
             if tokens:
                 add(await self._fts_ids(session, tokens, "and", limit))
             if len(ordered) < limit:
+                add(await self._like_ids(session, query, limit))
+            if compact and compact != query and len(ordered) < limit:
                 add(await self._like_ids(session, compact, limit))
         else:
             tokens = self.tokenize(query)

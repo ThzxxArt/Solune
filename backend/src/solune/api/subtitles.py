@@ -13,7 +13,8 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
 from ..access import item_accessible
-from ..models import MediaItem, MediaStream
+from ..models import MediaFile, MediaItem, MediaStream
+from ..storage import safe_join
 from .deps import CtxDep, CurrentUser, DbDep, RawToken, api_error
 
 router = APIRouter(tags=["subtitles"])
@@ -30,6 +31,24 @@ class SubtitleDownloadRequest(BaseModel):
 class SubtitleTranslateRequest(BaseModel):
     targetLanguage: str = Field(default="zh-Hans", min_length=2, max_length=32)
     force: bool = False
+
+
+def _subtitle_source_stamp(stream: MediaStream, file: MediaFile) -> str:
+    """Cheap fingerprint of the underlying subtitle text so updated tracks re-translate."""
+
+    try:
+        if stream.is_external and stream.path:
+            raw_path = Path(stream.path)
+            path = (
+                raw_path
+                if raw_path.is_absolute()
+                else safe_join(Path(file.root_path).expanduser(), stream.path)
+            )
+            stat = path.stat()
+            return f"{stat.st_size:x}-{stat.st_mtime_ns:x}"
+        return f"{int(file.size or 0):x}-{int(float(file.mtime or 0) * 1_000_000):x}-{stream.idx}"
+    except (OSError, ValueError):
+        return "missing"
 
 
 @router.get("/items/{item_id}/subtitles/search")
@@ -88,11 +107,9 @@ async def translate_subtitle(
     stream = await db.get(MediaStream, stream_id)
     if stream is None or stream.kind != "subtitle":
         raise api_error(404, "not_found", "字幕不存在")
-    from ..models import MediaFile
-
     file = await db.get(MediaFile, stream.file_id)
     item = await db.get(MediaItem, file.item_id) if file is not None else None
-    if item is None or not await item_accessible(db, item, user):
+    if file is None or item is None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "字幕不存在")
     providers = [
         (record.name, record.impl)
@@ -104,7 +121,8 @@ async def translate_subtitle(
     cache_dir = ctx.settings.cache_dir / "subtitles" / "translated"
     cache_dir.mkdir(parents=True, exist_ok=True)
     safe_lang = "".join(ch for ch in body.targetLanguage if ch.isalnum() or ch in "-_")[:24] or "zh"
-    cache_path: Path = cache_dir / f"{stream.id}_{safe_lang}.vtt"
+    stamp = _subtitle_source_stamp(stream, file)
+    cache_path: Path = cache_dir / f"{stream.id}_{safe_lang}_{stamp}.vtt"
     if cache_path.is_file() and not body.force:
         try:
             with contextlib.suppress(OSError):
@@ -151,4 +169,9 @@ async def translate_subtitle(
         if tmp.exists():
             with contextlib.suppress(OSError):
                 tmp.unlink()
+    # Drop stale translations for previous content of the same stream/language.
+    for stale in cache_dir.glob(f"{stream.id}_{safe_lang}_*.vtt"):
+        if stale != cache_path:
+            with contextlib.suppress(OSError):
+                stale.unlink()
     return {"vtt": translated, "language": body.targetLanguage, "provider": provider_name, "cached": False}

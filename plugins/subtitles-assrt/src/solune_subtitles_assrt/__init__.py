@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.6"
+USER_AGENT = "Solune/0.1.7"
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 
 
@@ -71,7 +71,9 @@ class AssrtProvider:
 
     @property
     def base_url(self) -> str:
-        return str(self.ctx.config.get("base_url") or "https://api.assrt.net/v1").rstrip("/")
+        return str(self.ctx.config.get("base_url") or "https://api.assrt.net/v1").strip().rstrip("/") or (
+            "https://api.assrt.net/v1"
+        )
 
     def _ready(self) -> bool:
         return bool(self.ctx.config.get("enabled")) and bool(str(self.ctx.config.get("token") or "").strip())
@@ -105,7 +107,11 @@ class AssrtProvider:
     async def download(self, result_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not self._ready():
             raise RuntimeError("Assrt 未启用或未配置 Token")
-        sub_id = payload.get("id") or result_id
+        sub_id = payload.get("id")
+        head, _sep, tail = result_id.partition(":")
+        if sub_id in (None, ""):
+            sub_id = head
+        suffix_index = int(tail) if tail.isdigit() else None
         try:
             sub_id = int(sub_id)
         except (TypeError, ValueError):
@@ -171,6 +177,15 @@ class AssrtProvider:
                 ),
                 None,
             )
+        raw_index = payload.get("index", suffix_index)
+        if isinstance(raw_index, bool):
+            raw_index = None
+        try:
+            wanted_index = int(raw_index) if raw_index not in (None, "") else None
+        except (TypeError, ValueError):
+            wanted_index = None
+        if target is None and wanted_index is not None and 0 <= wanted_index < len(files):
+            target = files[wanted_index]
         if target is None:
             target = files[0]
         url = str(target.get("url") or "")

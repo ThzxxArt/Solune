@@ -45,7 +45,7 @@
 | GET | `/auth/me` | 登录 | `{ user, permissions: { isAdmin }, server }` |
 | PATCH | `/auth/me` | 登录 | 修改 `displayName`、合并 `preferences`（如 `theme: "dark" \| "light"`、`autoplayNext`、`tvMode`、`language: "zh-CN" \| "en"`、`parentalMaxAge: 0 \| 6 \| 12 \| 16 \| 18`） |
 | POST | `/auth/me/password` | 登录 | `{ currentPassword, newPassword }` → 撤销该用户全部旧刷新令牌并返回新令牌对（无状态 JWT access token 在有效期届满前仍可用） |
-| GET / POST | `/auth/me/api-keys` | 登录 | 列出 / 创建个人 API Key（密钥仅创建时返回一次） |
+| GET / POST | `/auth/me/api-keys` | 登录 | 列出 / 创建个人 API Key（密钥仅创建时返回一次；名称去除首尾空白后不能为空，否则 422 `invalid_name`） |
 | DELETE | `/auth/me/api-keys/{id}` | 登录 | 删除 API Key |
 
 ## 3. 浏览与条目
@@ -77,7 +77,7 @@
 | GET | `/me/collections?itemId=` | 我的片单列表（含条目摘要、封面、`itemCount`；传 `itemId` 时每个片单带 `contains` 布尔值） |
 | POST | `/me/collections` | 新建片单 `{ name, description?, isPublic? }` → `{ collection }` |
 | GET | `/me/collections/{id}` | 片单详情（返回全部可见条目，导出/分享页同样不再截断） |
-| PATCH | `/me/collections/{id}` | 修改 `name` / `description` / `isPublic` |
+| PATCH | `/me/collections/{id}` | 修改 `name` / `description` / `isPublic`（`isPublic` 仅创建者可修改，协作者修改返回 403） |
 | DELETE | `/me/collections/{id}` | 删除片单（不会删除作品本身） |
 | POST | `/me/collections/{id}/items` | 加入条目 `{ itemId }`（重复加入幂等，按位置排序） |
 | DELETE | `/me/collections/{id}/items/{itemId}` | 从片单移除条目 |
@@ -88,7 +88,7 @@
 | GET / POST | `/me/collections/{id}/collaborators` | 列出 / 邀请协作者（`{ username }`；仅创建者） |
 | DELETE | `/me/collections/{id}/collaborators/{userId}` | 移除协作者（仅创建者） |
 
-协作与权限：协作者（`role: "editor"`）可在「我的片单」看到该片单、修改名称/描述、加入或移除条目；只有创建者（`role: "owner"`）可以删除片单、管理协作者与分享链接。公开分享页面通过无鉴权接口 `GET /shared/collections/{token}` 读取，仅返回公开媒体库中且年龄分级不高于 6 或未分级（`ageRating <= 6`）的条目。
+协作与权限：协作者（`role: "editor"`）可在「我的片单」看到该片单、修改名称/描述、加入或移除条目，但不能修改 `isPublic`；只有创建者（`role: "owner"`）可以删除片单、管理协作者、切换公开/分享状态与分享链接。公开分享页面通过无鉴权接口 `GET /shared/collections/{token}` 读取，仅返回公开媒体库中且年龄分级不高于 6 或未分级（`ageRating <= 6`）的条目。
 
 ### 3.2 跳过片头片尾（`/items/{id}/skip-marks`，按用户存储）
 
@@ -121,7 +121,7 @@
 
 ### 3.5 子路径部署（`SOLUNE_BASE_PATH`）
 
-设置 `SOLUNE_BASE_PATH=/solune` 后，用户侧、管理侧、API、Cookie `Path`、PWA `manifest`、静态资源与 WebSocket 都可在子路径下访问；反向代理既可以保留前缀转发 `/solune/api/v1/...`，也可以剥离前缀转发 `/api/v1/...`。访问根路径 `/` 会 307 重定向到配置的前缀，`/healthz` 在前缀内外都可用。后端注入到 HTML 的 `window.__SOLUNE_CONFIG__ = { basePath, adminPath, version }` 驱动前端 `withBase()`、路由 `base`、API 基地址与运行时版本显示。
+设置 `SOLUNE_BASE_PATH=/solune` 后，用户侧、管理侧、API、Cookie `Path`、PWA `manifest`、静态资源与 WebSocket 都可在子路径下访问；反向代理既可以保留前缀转发 `/solune/api/v1/...`，也可以剥离前缀转发 `/api/v1/...`。访问根路径 `/` 会 307 重定向到配置的前缀，`/healthz` 在前缀内外都可用。后端注入到 HTML 的 `window.__SOLUNE_CONFIG__ = { basePath, adminPath, version }` 驱动前端 `withBase()`、路由 `base`、API 基地址与运行时版本显示。前缀只允许字母、数字、点、下划线、短横线、`~` 与 `/`，拒绝 `..` 与 `//` 等异常段；非法配置会在启动时直接报错。
 
 ## 4. 搜索
 
@@ -209,7 +209,7 @@
 | GET | `/media/files/{fileId}/stream?token=` | 原始文件直链，支持单区间 `Range`（206 / 416） |
 | GET | `/media/hls/{sessionId}/{token}/index.m3u8` | HLS 主清单（`application/vnd.apple.mpegurl`） |
 | GET | `/media/hls/{sessionId}/{token}/{init.mp4\|seg_00001.m4s…}` | fMP4 初始化段与媒体分片（只允许白名单文件名） |
-| GET | `/media/subtitles/{streamId}?token=&format=vtt\|ass` | 默认转 WebVTT；`format=ass` 返回原始 ASS/SSA（SRT 会转换为基础 ASS）供 JASSUB 渲染特效字幕；内封字幕通过 ffmpeg 提取并缓存 |
+| GET | `/media/subtitles/{streamId}?token=&format=vtt\|ass` | 默认转 WebVTT；`format=ass` 返回原始 ASS/SSA（SRT 会转换为基础 ASS）供 JASSUB 渲染特效字幕；内封字幕通过 ffmpeg 提取并缓存；接口先校验条目访问权限，位图字幕（PGS / VobSub）对有权访问者返回 422 `subtitle_unsupported` |
 | GET | `/items/{id}/subtitles/search?query=&language=` | 通过 `subtitle.provider` 插件（OpenSubtitles / 伪射手）搜索在线字幕：`{ itemId, items: [{ provider, id, title, language, release, format, downloads, payload }], providers, query }` |
 | POST | `/items/{id}/subtitles/download` | 下载并挂载字幕：`{ provider, resultId, payload? }` → `{ subtitle: { streamId, title, language, format, provider, url } }`；字幕文件写入缓存并创建外挂 `MediaStream` |
 | POST | `/media/subtitles/{streamId}/translate` | 通过 AI 插件翻译字幕：`{ targetLanguage, force? }` → `{ vtt, language, provider, cached }`；无可用模型返回 422 `translate_unavailable` |
@@ -259,7 +259,7 @@ WebSocket 消息（JSON 文本帧）：
 
 ## 8. 插件与前端扩展
 
-> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.6" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
+> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.7" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|

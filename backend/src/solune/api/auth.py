@@ -93,7 +93,8 @@ async def _issue_tokens(
         )
     )
     await db.commit()
-    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    secure = request.url.scheme == "https" or proto == "https"
     response.set_cookie(
         COOKIE_NAME,
         raw_refresh,
@@ -352,8 +353,11 @@ async def list_api_keys(user: CurrentUser, db: DbDep) -> dict[str, Any]:
 
 @router.post("/me/api-keys")
 async def create_api_key(body: ApiKeyRequest, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+    name = body.name.strip()[:120]
+    if not name:
+        raise api_error(422, "invalid_name", "API 密钥名称不能为空")
     raw, prefix, key_hash = new_api_key()
-    row = ApiKey(user_id=user.id, name=body.name.strip()[:120], prefix=prefix, key_hash=key_hash)
+    row = ApiKey(user_id=user.id, name=name, prefix=prefix, key_hash=key_hash)
     db.add(row)
     await db.commit()
     await db.refresh(row)

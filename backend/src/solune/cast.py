@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import socket
 import time
@@ -125,22 +126,28 @@ def _ssdp_discover(timeout: float) -> list[str]:
     """Send an M-SEARCH request and collect LOCATION headers (blocking)."""
 
     locations: list[str] = []
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     try:
-        sock.settimeout(0.3)
-        message = "\r\n".join(
-            [
-                "M-SEARCH * HTTP/1.1",
-                f"HOST: {SSDP_ADDRESS[0]}:{SSDP_ADDRESS[1]}",
-                'MAN: "ssdp:discover"',
-                "MX: 1",
-                f"ST: {SSDP_ST}",
-                "",
-                "",
-            ]
-        ).encode("utf-8")
-        for _ in range(2):
-            sock.sendto(message, SSDP_ADDRESS)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    except OSError:
+        return locations
+    try:
+        try:
+            sock.settimeout(0.3)
+            message = "\r\n".join(
+                [
+                    "M-SEARCH * HTTP/1.1",
+                    f"HOST: {SSDP_ADDRESS[0]}:{SSDP_ADDRESS[1]}",
+                    'MAN: "ssdp:discover"',
+                    "MX: 1",
+                    f"ST: {SSDP_ST}",
+                    "",
+                    "",
+                ]
+            ).encode("utf-8")
+            for _ in range(2):
+                sock.sendto(message, SSDP_ADDRESS)
+        except OSError:
+            return locations
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
@@ -154,7 +161,8 @@ def _ssdp_discover(timeout: float) -> list[str]:
             if location and location not in locations:
                 locations.append(location)
     finally:
-        sock.close()
+        with contextlib.suppress(OSError):
+            sock.close()
     return locations
 
 

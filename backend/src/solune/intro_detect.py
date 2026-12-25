@@ -638,18 +638,20 @@ class IntroDetectionService:
         # Single-flight per target so concurrent requests do not launch duplicate ffmpeg pipelines.
         lock = self._locks.setdefault(target_id, asyncio.Lock())
         async with lock:
-            if not refresh:
-                cached = await self.detect_cached(session, target_id)
-                if cached:
-                    return cached
-            result = await self.detect(session, item)
-            payload = result.to_dict()
-            await self.ctx.metadata.cache_set(
-                session, self.cache_key(target_id), "intro-detect", payload, ttl_days=7
-            )
-            await session.commit()
-            if len(self._locks) > 256:
-                for key in list(self._locks):
-                    if key != target_id and not self._locks[key].locked():
-                        self._locks.pop(key, None)
-            return payload
+            try:
+                if not refresh:
+                    cached = await self.detect_cached(session, target_id)
+                    if cached:
+                        return cached
+                result = await self.detect(session, item)
+                payload = result.to_dict()
+                await self.ctx.metadata.cache_set(
+                    session, self.cache_key(target_id), "intro-detect", payload, ttl_days=7
+                )
+                await session.commit()
+                return payload
+            finally:
+                if len(self._locks) > 256:
+                    for key in list(self._locks):
+                        if key != target_id and not self._locks[key].locked():
+                            self._locks.pop(key, None)

@@ -81,6 +81,9 @@ def subtitle_matches_stem(stem: str, sibling_stem: str) -> bool:
 
 
 _GENERIC_STEMS = re.compile(r"(?i)^(movie|video|index|main|film|\d{1,3}|正片|电影|sample)$")
+_DISC_DIR_RE = re.compile(
+    r"(?i)^(?:(?:cd|disc|disk|dvd)[\s._-]*\d{1,2}|第\s*[0-9零〇一二三四五六七八九十两]+\s*(?:碟|盘|张))$"
+)
 
 
 def media_class_for(ext: str, spec: KindSpec) -> str:
@@ -569,11 +572,13 @@ class Scanner:
             file = await session.get(MediaFile, file_id)
             if file is None:
                 return
+            old_duration_ms = int(file.duration_ms or 0)
             file.size = entry.size
             file.mtime = entry.mtime
             file.fingerprint = entry.fingerprint
             file.missing_at = None
             file.updated_at = utcnow()
+            owner = await session.get(MediaItem, file.item_id)
             if probe is not None:
                 file.container = probe.container
                 file.duration_ms = probe.duration_ms
@@ -583,6 +588,15 @@ class Scanner:
                 file.audio_codec = probe.audio_codec
                 file.bitrate = probe.bitrate
                 file.probe = probe.raw
+                # Keep the item duration in sync unless metadata already overrode it with a different
+                # runtime value.
+                if (
+                    owner is not None
+                    and probe.duration_ms
+                    and (not owner.duration_ms or int(owner.duration_ms) == old_duration_ms)
+                ):
+                    owner.duration_ms = int(probe.duration_ms)
+                    owner.updated_at = utcnow()
                 await session.execute(
                     delete(MediaStream).where(
                         MediaStream.file_id == file_id,
@@ -594,6 +608,12 @@ class Scanner:
             elif info:
                 file.width = int(info.get("width") or 0)
                 file.height = int(info.get("height") or 0)
+                if owner is not None:
+                    extra = dict(owner.extra or {})
+                    extra["width"] = file.width
+                    extra["height"] = file.height
+                    owner.extra = extra
+                    owner.updated_at = utcnow()
             await session.commit()
 
     # -- ingestion ---------------------------------------------------------------------
@@ -743,13 +763,29 @@ class Scanner:
             series_title = parsed.title or fallback_title(stem)
             series_year = parsed.year
 
-        series = await self._find_child(
-            session,
-            spec.kind,
-            conditions=[
-                MediaItem.library_id == library_id,
-                func.lower(MediaItem.title) == series_title.lower(),
-            ],
+        candidates = (
+            (
+                await session.execute(
+                    select(MediaItem)
+                    .where(
+                        MediaItem.kind == spec.kind,
+                        MediaItem.library_id == library_id,
+                        func.lower(MediaItem.title) == series_title.lower(),
+                    )
+                    .order_by(MediaItem.created_at)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        # Keep distinct remakes with the same title separate when both years are known.
+        series = next(
+            (
+                candidate
+                for candidate in candidates
+                if series_year is None or candidate.year is None or candidate.year == series_year
+            ),
+            None,
         )
         new_top = False
         if series is None:
@@ -878,8 +914,12 @@ class Scanner:
         dir_parts: list[str],
         tags: dict[str, Any],
     ) -> tuple[MediaItem, bool, MediaItem]:
-        album_title = tags.get("album") or (dir_parts[-1] if dir_parts else "未知专辑")
-        artist = tags.get("artist") or (dir_parts[-2] if len(dir_parts) >= 2 else "未知艺术家")
+        media_dirs = [part for part in dir_parts if not _DISC_DIR_RE.match(part)]
+        folder_album = media_dirs[-1] if media_dirs else ""
+        folder_artist = media_dirs[-2] if len(media_dirs) >= 2 else "未知艺术家"
+        album_title = str(tags.get("album") or folder_album or "未知专辑")
+        track_artist = str(tags.get("artist") or folder_artist)
+        artist = str(tags.get("album_artist") or track_artist)
 
         candidates = (
             (
@@ -887,7 +927,7 @@ class Scanner:
                     select(MediaItem).where(
                         MediaItem.kind == spec.kind,
                         MediaItem.library_id == library_id,
-                        func.lower(MediaItem.title) == str(album_title).lower(),
+                        func.lower(MediaItem.title) == album_title.lower(),
                     )
                 )
             )
@@ -900,8 +940,8 @@ class Scanner:
             album = MediaItem(
                 kind=spec.kind,
                 library_id=library_id,
-                title=str(album_title),
-                sort_title=to_sort_title(str(album_title)),
+                title=album_title,
+                sort_title=to_sort_title(album_title),
                 year=tags.get("year"),
                 status="discovered",
                 extra={"artist": artist},
@@ -914,6 +954,11 @@ class Scanner:
 
         track_title = str(tags.get("title") or fallback_title(stem))
         track_number = tags.get("track")
+        if not isinstance(track_number, int) or track_number < 1:
+            track_number = None
+        disc_number = tags.get("disc")
+        if not isinstance(disc_number, int) or disc_number < 1:
+            disc_number = None
         tr_kind = track_kind(spec.kind)
         track = await self._find_child(
             session,
@@ -931,17 +976,29 @@ class Scanner:
                     )
                 ).scalar_one_or_none()
                 track_number = int(max_no or 0) + 1
+            track_extra: dict[str, Any] = {
+                "artist": track_artist,
+                "album": album_title,
+                "track": int(track_number),
+            }
+            if artist != track_artist:
+                track_extra["album_artist"] = artist
+            if disc_number is not None:
+                track_extra["disc"] = disc_number
+            sort_index = (
+                float(int(track_number) + (disc_number - 1) * 1000) if disc_number else float(track_number)
+            )
             track = MediaItem(
                 kind=tr_kind,
                 library_id=library_id,
                 parent_id=album.id,
                 series_id=album.id,
                 episode_number=int(track_number),
-                sort_index=float(track_number),
+                sort_index=sort_index,
                 title=track_title,
                 sort_title=f"{album.sort_title} {int(track_number):03d}",
                 status="ready",
-                extra={"artist": artist, "album": str(album_title), "track": int(track_number)},
+                extra=track_extra,
             )
             session.add(track)
             await session.flush()

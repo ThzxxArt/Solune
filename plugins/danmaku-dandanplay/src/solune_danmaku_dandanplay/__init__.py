@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.6 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.7 (https://github.com/ThzxxArt/Solune)"
 _API_BASE = "/api/v2"
 
 
@@ -206,7 +206,10 @@ class DandanplayProvider:
 
     @property
     def base_url(self) -> str:
-        return str(self.ctx.config.get("base_url") or "https://api.dandanplay.net").rstrip("/")
+        return (
+            str(self.ctx.config.get("base_url") or "https://api.dandanplay.net").strip().rstrip("/")
+            or "https://api.dandanplay.net"
+        )
 
     def _enabled(self) -> bool:
         return bool(self.ctx.config.get("enabled"))

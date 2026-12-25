@@ -56,21 +56,24 @@ async def effective_age_rating(db: AsyncSession, item: MediaItem) -> int:
 
     rating = int(getattr(item, "age_rating", 0) or 0)
     seen: set[str] = {str(item.id)}
-    next_id = item.series_id if item.series_id and item.series_id != item.id else item.parent_id
-    while next_id and str(next_id) not in seen:
+    pending: list[str] = []
+    for ancestor_id in (getattr(item, "parent_id", None), getattr(item, "series_id", None)):
+        if ancestor_id and str(ancestor_id) not in seen:
+            pending.append(str(ancestor_id))
+    # Walk both the parent chain and the series link (episodes have a season parent and a series
+    # pointer), so a rating placed on a season or on a parent item is inherited as well.
+    while pending:
+        next_id = pending.pop(0)
+        if next_id in seen:
+            continue
+        seen.add(next_id)
         ancestor = await db.get(MediaItem, next_id)
         if ancestor is None:
-            break
-        seen.add(str(ancestor.id))
+            continue
         rating = max(rating, int(ancestor.age_rating or 0))
-        following = (
-            ancestor.series_id
-            if ancestor.series_id and ancestor.series_id != ancestor.id
-            else ancestor.parent_id
-        )
-        if following == ancestor.id:
-            break
-        next_id = following
+        for following in (ancestor.parent_id, ancestor.series_id):
+            if following and str(following) not in seen:
+                pending.append(str(following))
     return rating
 
 

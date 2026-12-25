@@ -58,10 +58,10 @@ def _string_list(value: Any, limit: int) -> list[str]:
 
 
 def normalize_interpretation(data: dict[str, Any]) -> dict[str, Any]:
-    keywords = _string_list(data.get("keywords"), 6)
+    keywords = list(dict.fromkeys(_string_list(data.get("keywords"), 12)))[:6]
     kinds = [str(item) for item in _string_list(data.get("kinds"), 12) if str(item) in ALLOWED_KINDS]
     kinds = list(dict.fromkeys(kinds))[:6]
-    genres = _string_list(data.get("genres"), 6)
+    genres = list(dict.fromkeys(_string_list(data.get("genres"), 12)))[:6]
 
     def _year(value: Any) -> int | None:
         try:
@@ -80,7 +80,7 @@ def normalize_interpretation(data: dict[str, Any]) -> dict[str, Any]:
         "genres": genres,
         "yearFrom": year_from,
         "yearTo": year_to,
-        "explanation": str(data.get("explanation") or ""),
+        "explanation": str(data.get("explanation") or "").strip()[:500],
     }
 
 
@@ -159,7 +159,9 @@ class AiProvider:
 
     @property
     def base_url(self) -> str:
-        return str(self.ctx.config.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
+        return (
+            str(self.ctx.config.get("base_url") or DEFAULT_BASE_URL).strip().rstrip("/") or DEFAULT_BASE_URL
+        )
 
     @property
     def model(self) -> str:

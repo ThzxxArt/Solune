@@ -1,7 +1,7 @@
 [plugin]
 id = "theme.aurora"
 name = "流光极光 · 默认主题"
-version = "0.1.6"
+version = "0.1.7"
 solune_api = ">=1.0,<2.0"
 type = ["capability"]
 description = "通过 theme 扩展点提供品牌配色令牌（日金 × 月蓝 × 星紫）。主题即插件：新增主题无需修改前端代码，调整令牌即可换肤。"

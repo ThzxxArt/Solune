@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune v0.1.6"
+USER_AGENT = "Solune v0.1.7"
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 _LANGUAGE_ALIASES = {
     "zh": "zh-cn",
@@ -105,7 +105,10 @@ class OpenSubtitlesProvider:
 
     @property
     def base_url(self) -> str:
-        return str(self.ctx.config.get("base_url") or "https://api.opensubtitles.com/api/v1").rstrip("/")
+        return (
+            str(self.ctx.config.get("base_url") or "https://api.opensubtitles.com/api/v1").strip().rstrip("/")
+            or "https://api.opensubtitles.com/api/v1"
+        )
 
     def _headers(self) -> dict[str, str]:
         return {

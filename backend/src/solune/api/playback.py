@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..access import age_condition, item_accessible
+from ..access import age_condition, is_admin, item_accessible, parental_limit
 from ..kinds import kind_for_library, season_kind
 from ..models import (
     Library,
@@ -92,6 +92,18 @@ def _has_file_subquery():
     return select(MediaFile.item_id).where(MediaFile.missing_at.is_(None)).distinct()
 
 
+async def _filter_accessible(db: AsyncSession, items: list[MediaItem], user: User | None) -> list[MediaItem]:
+    """Respect inherited age ratings when choosing the next episode/track to play."""
+
+    if user is None or is_admin(user) or parental_limit(user) == 0:
+        return items
+    out: list[MediaItem] = []
+    for item in items:
+        if await item_accessible(db, item, user):
+            out.append(item)
+    return out
+
+
 async def _episodes_with_files(
     db: AsyncSession,
     *,
@@ -118,7 +130,7 @@ async def _episodes_with_files(
         .scalars()
         .all()
     )
-    return list(rows)
+    return await _filter_accessible(db, list(rows), user)
 
 
 async def _pick_episode(db: AsyncSession, episodes: list[MediaItem], user_id: str) -> MediaItem | None:
@@ -187,6 +199,7 @@ async def resolve_play_target(
             .scalars()
             .all()
         )
+        tracks = await _filter_accessible(db, tracks, user)
         track = await _pick_episode(db, tracks, user_id)
         if track is not None:
             track_files = await _active_files(db, track.id)
@@ -207,16 +220,20 @@ async def next_playable(
         ]
         if age_filter is not None:
             episode_conditions.append(age_filter)
-        episodes = list(
-            (
-                await db.execute(
-                    select(MediaItem)
-                    .where(*episode_conditions)
-                    .order_by(MediaItem.season_number, MediaItem.episode_number, MediaItem.sort_index)
+        episodes = await _filter_accessible(
+            db,
+            list(
+                (
+                    await db.execute(
+                        select(MediaItem)
+                        .where(*episode_conditions)
+                        .order_by(MediaItem.season_number, MediaItem.episode_number, MediaItem.sort_index)
+                    )
                 )
-            )
-            .scalars()
-            .all()
+                .scalars()
+                .all()
+            ),
+            user,
         )
         for index, episode in enumerate(episodes):
             if episode.id == item.id:
@@ -240,6 +257,7 @@ async def next_playable(
             .scalars()
             .all()
         )
+        tracks = await _filter_accessible(db, tracks, user)
         for index, track in enumerate(tracks):
             if track.id == item.id:
                 return tracks[index + 1] if index + 1 < len(tracks) else None

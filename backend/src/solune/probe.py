@@ -248,27 +248,40 @@ def read_audio_tags(path: str | Path) -> dict[str, Any]:
                     return text
         return None
 
-    track = first("tracknumber", "TRCK", "trkn")
-    track_no: int | None = None
-    if track:
-        match = re.match(r"\d+", track)
-        if match:
-            track_no = int(match.group())
+    def _first_number(keys: tuple[str, ...]) -> int | None:
+        value = first(*keys)
+        if not value:
+            return None
+        match = re.match(r"\d+", value)
+        if not match:
+            return None
+        number = int(match.group())
+        return number if number > 0 else None
+
+    track_no = _first_number(("tracknumber", "TRCK", "trkn"))
+    disc_no = _first_number(("discnumber", "TPOS", "disk"))
     date = first("date", "TYER", "TDRC", "year")
     year: int | None = None
     if date:
         match = re.match(r"(\d{4})", date)
         if match:
             year = int(match.group(1))
+    try:
+        duration_ms = int(float(getattr(getattr(audio, "info", None), "length", 0) or 0) * 1000)
+    except (TypeError, ValueError):
+        duration_ms = 0
 
-    # Album artist and embedded cover (optional; kernel does not store covers for now)
+    # Album artist (TPE2 / aART / albumartist) groups compilation albums; disc numbers keep
+    # multi-disc albums in playback order.
     return {
         "title": first("title", "TIT2"),
         "artist": first("artist", "TPE1", "albumartist"),
+        "album_artist": first("albumartist", "album_artist", "TPE2", "aART"),
         "album": first("album", "TALB"),
         "track": track_no,
+        "disc": disc_no,
         "year": year,
-        "duration_ms": int(getattr(getattr(audio, "info", None), "length", 0) * 1000),
+        "duration_ms": duration_ms,
     }
 
 

@@ -109,10 +109,13 @@ class EventBus:
 
     async def _dispatch(self, event_type: str, payload: dict[str, Any]) -> None:
         handlers = list(self._subs.get(event_type, ())) + list(self._subs.get("*", ()))
-        for plugin_id, handler in handlers:
-            await self._invoke(handler, payload, event_type, plugin_id)
-        for handler in list(self._all_subs):
-            await self._invoke(handler, (event_type, payload), event_type, "__kernel__", pass_args=True)
+        calls = [self._invoke(handler, payload, event_type, plugin_id) for plugin_id, handler in handlers]
+        calls.extend(
+            self._invoke(handler, (event_type, payload), event_type, "__kernel__", pass_args=True)
+            for handler in list(self._all_subs)
+        )
+        if calls:
+            await asyncio.gather(*calls)
 
     async def _invoke(
         self,

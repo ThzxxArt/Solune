@@ -254,6 +254,7 @@ class JobQueue:
             self._cancelled.discard(job.id)
             job.attempts = 0
             job.progress = 0.0
+            job.result = {}
             job.error = None
             job.message = ""
             job.finished_at = None
@@ -355,6 +356,11 @@ class JobQueue:
                 self._type_sems[spec.type] = semaphore
             async with semaphore:
                 result = await spec.handler(job.payload, ctx)
+            if job.id in self._cancelled:
+                # Cancellation requested while running wins even when the handler ignored checkpoints.
+                self._cancelled.discard(job.id)
+                await self.update_job(job.id, status="cancelled", message="已取消", finished_at=utcnow())
+                return
             await self.update_job(
                 job.id,
                 status="succeeded",

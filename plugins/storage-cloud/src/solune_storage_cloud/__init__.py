@@ -18,7 +18,7 @@ import httpx
 from solune_plugin_sdk import Plugin, PluginContext
 from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
 
-USER_AGENT = "Solune/0.1.6"
+USER_AGENT = "Solune/0.1.7"
 
 
 def _timeout_seconds(config: dict[str, Any]) -> float:
@@ -113,9 +113,9 @@ class AliyunAdapter(CloudAdapter):
 
     def __init__(self, config: dict[str, Any], client: Any | None = None) -> None:
         super().__init__(config, client)
-        self.base_url = str(self.config.get("base_url") or "https://api.aliyundrive.com").rstrip("/")
-        self.auth_url = str(self.config.get("auth_url") or "https://auth.aliyuncs.com/v2/oauth/token").rstrip(
-            "/"
+        self.base_url = str(self.config.get("base_url") or "https://api.aliyundrive.com").strip().rstrip("/")
+        self.auth_url = (
+            str(self.config.get("auth_url") or "https://auth.aliyuncs.com/v2/oauth/token").strip().rstrip("/")
         )
         self.drive_id = str(self.config.get("drive_id") or "")
         self._access_token = str(self.config.get("access_token") or "")
@@ -277,7 +277,7 @@ class Cloud115Adapter(CloudAdapter):
 
     def __init__(self, config: dict[str, Any], client: Any | None = None) -> None:
         super().__init__(config, client)
-        self.base_url = str(self.config.get("base_url") or "https://webapi.115.com").rstrip("/")
+        self.base_url = str(self.config.get("base_url") or "https://webapi.115.com").strip().rstrip("/")
         self.cookie = str(self.config.get("cookie") or "").strip()
         if not self.cookie:
             raise RuntimeError("115 存储缺少 cookie")
@@ -460,7 +460,7 @@ class QuarkAdapter(CloudAdapter):
 
     def __init__(self, config: dict[str, Any], client: Any | None = None) -> None:
         super().__init__(config, client)
-        self.base_url = str(self.config.get("base_url") or "https://drive-pc.quark.cn").rstrip("/")
+        self.base_url = str(self.config.get("base_url") or "https://drive-pc.quark.cn").strip().rstrip("/")
         self.cookie = str(self.config.get("cookie") or "").strip()
         if not self.cookie:
             raise RuntimeError("夸克网盘存储缺少 cookie")

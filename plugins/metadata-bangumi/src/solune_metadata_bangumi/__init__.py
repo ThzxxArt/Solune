@@ -14,7 +14,7 @@ from solune_plugin_sdk import (
     PluginContext,
 )
 
-USER_AGENT = "Solune/0.1.6 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.7 (https://github.com/ThzxxArt/Solune)"
 SUBJECT_TYPE_ANIME = 2
 SUBJECT_TYPE_LIVE_ACTION = 6
 SUBJECT_TYPES_BY_KIND = {
@@ -154,7 +154,9 @@ class BangumiProvider:
 
     @property
     def base_url(self) -> str:
-        return str(self.ctx.config.get("base_url") or "https://api.bgm.tv").rstrip("/")
+        return str(self.ctx.config.get("base_url") or "https://api.bgm.tv").strip().rstrip("/") or (
+            "https://api.bgm.tv"
+        )
 
     def _enabled(self) -> bool:
         return bool(self.ctx.config.get("enabled"))
@@ -226,7 +228,10 @@ class BangumiProvider:
             )
             if response.status_code >= 400:
                 break
-            payload = response.json()
+            try:
+                payload = response.json()
+            except ValueError:
+                break
             rows = payload.get("data") if isinstance(payload, dict) else None
             batch = [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
             for episode in parse_episodes({"data": batch}):

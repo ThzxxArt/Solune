@@ -51,7 +51,7 @@ class BarkChannel:
         self.deliveries = 0
 
     async def send(self, event_type: str, payload: dict[str, Any]) -> bool:
-        server = str(self.ctx.config.get("server") or "https://api.day.app").rstrip("/")
+        server = str(self.ctx.config.get("server") or "https://api.day.app").strip().rstrip("/")
         key = str(self.ctx.config.get("device_key") or "").strip()
         if not key:
             return False

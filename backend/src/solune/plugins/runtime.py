@@ -318,18 +318,21 @@ class PluginDB:
 
     def _read_table_name(self, tokens: list[tuple[str, str]], start: int) -> str | None:
         index = start
-        while (
-            index < len(tokens)
-            and tokens[index][0] == "word"
-            and tokens[index][1].lower()
-            in {
-                "if",
-                "not",
-                "exists",
-                "only",
-            }
-        ):
-            index += 1
+        while index < len(tokens) and tokens[index][0] == "word":
+            word = tokens[index][1].lower()
+            if word in {"if", "not", "exists", "only"}:
+                index += 1
+                continue
+            if (
+                word == "or"
+                and index + 1 < len(tokens)
+                and tokens[index + 1][0] == "word"
+                and tokens[index + 1][1].lower() in {"replace", "ignore", "abort", "fail", "rollback"}
+            ):
+                # UPDATE OR REPLACE / OR IGNORE <table>
+                index += 2
+                continue
+            break
         if index >= len(tokens):
             return None
         kind, value = tokens[index]
@@ -378,7 +381,7 @@ class PluginDB:
             if kind != "word":
                 continue
             low = value.lower()
-            if low in {"from", "join", "into", "update", "table"}:
+            if low in {"from", "join", "into", "update", "table", "references"}:
                 name = self._read_table_name(tokens, index + 1)
                 if name is not None:
                     self._require_prefix(name)
@@ -446,7 +449,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.6 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.7 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:
@@ -517,6 +520,9 @@ class GuardedHttp:
                     request_kwargs["headers"] = [
                         (str(key), str(value)) for key, value in entries if str(key).lower() not in sensitive
                     ]
+                # Credentials passed as httpx auth/cookies kwargs must not follow a cross-host redirect.
+                request_kwargs.pop("auth", None)
+                request_kwargs.pop("cookies", None)
             with contextlib.suppress(Exception):
                 await last_response.aclose()
             current_url = next_url
@@ -552,6 +558,8 @@ class PluginKV:
             if row is None:
                 return default
             if row.expires_at is not None and as_utc(row.expires_at) <= utcnow():
+                await session.delete(row)
+                await session.commit()
                 return default
             value = row.value
             return value.get("v", default) if isinstance(value, dict) and "v" in value else default
@@ -778,13 +786,15 @@ class PluginRuntime:
         for state in self._topo_order():
             pid = state.record.id
             discovered = found[pid]
+            if discovered.error:
+                # Surface broken imports/manifests immediately instead of showing a silent disabled entry.
+                msg = discovered.error
+                state.status = "error"
+                state.error = msg
+                await self._set_status(pid, "error", msg)
+                continue
             if not state.record.enabled:
                 state.status = "disabled"
-                continue
-            if discovered.error:
-                state.status = "error"
-                state.error = discovered.error
-                await self._set_status(pid, "error", discovered.error)
                 continue
             if not is_api_compatible(state.manifest):
                 msg = (

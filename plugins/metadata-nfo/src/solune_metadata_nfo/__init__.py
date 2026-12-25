@@ -159,6 +159,9 @@ def parse_nfo(content: str) -> dict[str, Any]:
     overview = _text(root, "plot", "outline")
     if overview:
         data["overview"] = overview
+    thumb = _text(root, "thumb")
+    if thumb:
+        data["thumb"] = thumb
     rating = _text(root, "rating")
     if not rating:
         # Modern Kodi/Jellyfin NFOs nest ratings as
@@ -382,6 +385,7 @@ class NfoProvider:
             if number <= 0 or key in seen_episodes:
                 continue
             seen_episodes.add(key)
+            still = str(episode_data.get("thumb") or "").strip()
             episodes.append(
                 EpisodeInfo(
                     season_number=season,
@@ -389,6 +393,7 @@ class NfoProvider:
                     title=str(episode_data.get("title") or ""),
                     overview=str(episode_data.get("overview") or ""),
                     air_date=episode_data.get("premiere_date"),
+                    still_url=still if still.startswith(("http://", "https://")) else None,
                 )
             )
         episodes.sort(key=lambda item: (item.season_number, item.episode_number))
@@ -397,6 +402,10 @@ class NfoProvider:
             extra["external_ids"] = parsed["external_ids"]
         if parsed.get("collection"):
             extra["collection"] = parsed["collection"]
+        poster = _find_image(asset_dir, POSTER_NAMES)
+        backdrop = _find_image(asset_dir, BACKDROP_NAMES)
+        thumb = str(parsed.get("thumb") or "").strip()
+        remote_thumb = thumb if thumb.startswith(("http://", "https://")) else None
         return MetadataResult(
             provider="nfo",
             external_id=str(nfo_path),
@@ -404,8 +413,9 @@ class NfoProvider:
             original_title=parsed.get("original_title"),
             year=parsed.get("year"),
             overview=parsed.get("overview") or "",
-            poster_data=_find_image(asset_dir, POSTER_NAMES),
-            backdrop_data=_find_image(asset_dir, BACKDROP_NAMES),
+            poster_url=None if poster is not None else remote_thumb,
+            poster_data=poster,
+            backdrop_data=backdrop,
             logo_data=_find_image(asset_dir, LOGO_NAMES),
             ratings={"nfo": parsed["rating"]} if "rating" in parsed else {},
             genres=parsed.get("genres", []),

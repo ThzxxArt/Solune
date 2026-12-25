@@ -149,7 +149,9 @@ class DoubanProvider:
 
     @property
     def base_url(self) -> str:
-        return str(self.ctx.config.get("base_url") or "https://movie.douban.com").rstrip("/")
+        return str(self.ctx.config.get("base_url") or "https://movie.douban.com").strip().rstrip("/") or (
+            "https://movie.douban.com"
+        )
 
     def _enabled(self) -> bool:
         return bool(self.ctx.config.get("enabled", True))

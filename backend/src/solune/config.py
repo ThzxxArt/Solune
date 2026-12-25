@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import secrets
 from pathlib import Path
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BASE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~/-]+$")
 
 
 class Settings(BaseSettings):
@@ -37,7 +40,11 @@ class Settings(BaseSettings):
         if not text.startswith("/"):
             text = "/" + text
         text = text.rstrip("/")
-        return "" if text == "/" else text
+        if text == "/":
+            return ""
+        if not _BASE_PATH_RE.fullmatch(text) or "//" in text or ".." in text.split("/"):
+            raise ValueError("SOLUNE_BASE_PATH 只能包含字母、数字、点、下划线、短横线和 ~，且不能包含 ..")
+        return text
 
     # Plugin marketplace: signed index sources, optional mirrors and the trusted Ed25519 public key (base64 / hex).
     market_urls: list[str] = Field(default_factory=list)

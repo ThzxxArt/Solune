@@ -101,15 +101,15 @@ class TmdbProvider:
 
     @property
     def language(self) -> str:
-        return str(self.ctx.config.get("language") or "zh-CN")
+        return str(self.ctx.config.get("language") or "zh-CN").strip() or "zh-CN"
 
     @property
     def base_url(self) -> str:
-        return str(self.ctx.config.get("base_url") or API_BASE).rstrip("/")
+        return str(self.ctx.config.get("base_url") or API_BASE).strip().rstrip("/") or API_BASE
 
     @property
     def image_base_url(self) -> str:
-        return str(self.ctx.config.get("image_base_url") or IMAGE_BASE).rstrip("/")
+        return str(self.ctx.config.get("image_base_url") or IMAGE_BASE).strip().rstrip("/") or IMAGE_BASE
 
     @property
     def language_code(self) -> str:
@@ -148,6 +148,15 @@ class TmdbProvider:
         except ValueError:
             return None
 
+    async def _cached_get(self, cache_key: str, path: str, params: dict[str, Any]) -> Any | None:
+        cached = await self.ctx.kv.get(cache_key)
+        if isinstance(cached, dict):
+            return cached
+        data = await self._get(path, params)
+        if isinstance(data, dict) and data:
+            await self.ctx.kv.set(cache_key, data, ttl_seconds=_CACHE_TTL)
+        return data
+
     def _image(self, path: str | None, size: str) -> str | None:
         if not path:
             return None
@@ -174,15 +183,16 @@ class TmdbProvider:
     # -- provider interface --------------------------------------------------------
 
     async def search(self, query: MetadataQuery) -> list[MetadataCandidate]:
-        if not self._enabled() or query.kind not in _SUPPORTED_KINDS or not query.title:
+        title = str(query.title or "").strip()
+        if not self._enabled() or query.kind not in _SUPPORTED_KINDS or not title:
             return []
         is_tv = query.kind != "movie"
         media = "tv" if is_tv else "movie"
-        cache_key = f"tmdb:s:{media}:{self.base_url}:{self.language}:{query.title}:{query.year or ''}"
+        cache_key = f"tmdb:s:{media}:{self.base_url}:{self.language}:{title}:{query.year or ''}"
         data = await self.ctx.kv.get(cache_key)
         if data is None:
             params: dict[str, Any] = {
-                "query": query.title,
+                "query": title,
                 "language": self.language,
                 "include_adult": "false",
             }
@@ -234,7 +244,9 @@ class TmdbProvider:
         media = str(candidate.payload.get("media_type") or "movie")
         if media not in {"movie", "tv"}:
             return None
-        data = await self._get(
+        detail_key = f"tmdb:d:{self.base_url}:{self.language}:{media}:{candidate.external_id}"
+        data = await self._cached_get(
+            detail_key,
             f"/{media}/{candidate.external_id}",
             {
                 "language": self.language,
@@ -319,8 +331,10 @@ class TmdbProvider:
         episodes: list[EpisodeInfo] = []
         if media == "tv" and valid_seasons:
             for number, _season in valid_seasons[:_MAX_EPISODE_SEASONS]:
-                season_data = await self._get(
-                    f"/tv/{candidate.external_id}/season/{number}", {"language": self.language}
+                season_data = await self._cached_get(
+                    f"tmdb:sn:{self.base_url}:{self.language}:{candidate.external_id}:{number}",
+                    f"/tv/{candidate.external_id}/season/{number}",
+                    {"language": self.language},
                 )
                 if not isinstance(season_data, dict):
                     continue

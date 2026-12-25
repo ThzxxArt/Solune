@@ -265,6 +265,8 @@ async def update_collection(
     if body.description is not None:
         collection.description = body.description.strip()[:2000]
     if body.isPublic is not None:
+        if role != "owner":
+            raise api_error(403, "forbidden", "只有片单创建者可以修改分享状态")
         collection.is_public = bool(body.isPublic)
         if not collection.is_public:
             # Turning a collection private must revoke any previously issued share link.

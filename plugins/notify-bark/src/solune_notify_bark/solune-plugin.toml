@@ -1,7 +1,7 @@
 [plugin]
 id = "notify.bark"
 name = "通知渠道 · Bark（iOS 推送）"
-version = "0.1.6"
+version = "0.1.7"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 description = "通过 Bark 服务向 iPhone 推送新剧集、入库与任务通知。默认只订阅追更事件，可配置为任意支持的领域事件。"
