@@ -140,16 +140,25 @@ describe('SettingsView', () => {
     expect(wrapper.find('.profile__none')).toBeTruthy()
   })
 
-  it('does not throw when loading API keys fails', async () => {
+  it('shows a key load error with retry and recovers instead of claiming there are no keys', async () => {
+    let fail = true
     const { wrapper } = await mountView(
       defaultApi({
         '/auth/me/api-keys': () => {
-          throw new Error('no keys')
+          if (fail) throw new Error('no keys')
+          return { items: keys }
         },
       }),
     )
     expect(wrapper.findAll('.key-item')).toHaveLength(0)
-    expect(wrapper.text()).toContain('还没有创建任何 API 密钥。')
+    expect(wrapper.find('.keys-error').text()).toContain('密钥加载失败：no keys')
+    expect(wrapper.text()).not.toContain('还没有创建任何 API 密钥。')
+
+    fail = false
+    await wrapper.find('.keys-error button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.keys-error').exists()).toBe(false)
+    expect(wrapper.findAll('.key-item')).toHaveLength(2)
   })
 
   it('switches themes, persists preference and rolls back on failure', async () => {
@@ -433,7 +442,7 @@ describe('SettingsView', () => {
 
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
-      value: 'Mozilla/5.0 SoluneMobile/0.1.7 iOS',
+      value: 'Mozilla/5.0 SoluneMobile/0.1.8 iOS',
     })
     const openSetup = vi.fn()
     ;(window as any).SoluneNative = { openSetup }
@@ -451,7 +460,7 @@ describe('SettingsView', () => {
     }
 
     const tauriOpen = vi.fn()
-    ;(window as any).__SOLUNE_SHELL__ = { platform: 'tauri', version: '0.1.7', openSetup: tauriOpen }
+    ;(window as any).__SOLUNE_SHELL__ = { platform: 'tauri', version: '0.1.8', openSetup: tauriOpen }
     try {
       const tauri = await mountView()
       const card = tauri.wrapper.find('[data-testid="native-server-card"]')

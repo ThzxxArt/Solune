@@ -11,11 +11,17 @@ export interface AdminUser {
   preferences?: Record<string, any>
 }
 
+function isTransientAuthError(error: unknown): boolean {
+  const status = Number((error as any)?.status)
+  return status === 0 || status === 429 || status >= 500
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<AdminUser | null>(null)
   const ready = ref(false)
   const isAdmin = computed(() => user.value?.role === 'admin')
   let bootstrapping: Promise<void> | null = null
+  let onlineRetryAttached = false
 
   function apply(payload: { accessToken: string; user: AdminUser }) {
     tokenStore.set(payload.accessToken)
@@ -28,22 +34,62 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
   }
 
-  function bootstrap(): Promise<void> {
-    if (ready.value) return Promise.resolve()
+  function attachOnlineRetry() {
+    if (onlineRetryAttached || typeof window === 'undefined') return
+    onlineRetryAttached = true
+    const retry = async () => {
+      window.removeEventListener('online', retry)
+      onlineRetryAttached = false
+      if (user.value) return
+      try {
+        await bootstrap(true)
+      } catch {
+        /* still offline: the next online event will retry again */
+      }
+      if (isAdmin.value) {
+        window.dispatchEvent(new Event('solune:admin-session-restored'))
+      }
+    }
+    window.addEventListener('online', retry)
+  }
+
+  function bootstrap(force = false): Promise<void> {
+    if (ready.value && !force) return Promise.resolve()
     if (bootstrapping) return bootstrapping
+    if (force) ready.value = false
     bootstrapping = (async () => {
+      let transientFailure = false
       try {
         if (tokenStore.get()) {
           try {
             const me = await api('/auth/me')
             user.value = me.user
-          } catch {
-            tokenStore.clear()
+          } catch (error) {
+            if (isTransientAuthError(error)) {
+              // Keep the token so recovery works once the network/5xx outage passes.
+              transientFailure = true
+              attachOnlineRetry()
+            } else {
+              tokenStore.clear()
+              user.value = null
+            }
           }
         }
-        if (!user.value) {
+        if (!user.value && !transientFailure) {
           const data = await refreshSession()
           if (data?.user) user.value = data.user
+          else if (data?.accessToken || tokenStore.get()) {
+            try {
+              const me = await api('/auth/me')
+              user.value = me.user
+            } catch (error) {
+              if (isTransientAuthError(error)) attachOnlineRetry()
+              else {
+                tokenStore.clear()
+                user.value = null
+              }
+            }
+          }
         }
         applyLocalePreference(user.value?.preferences?.language)
       } finally {
@@ -81,5 +127,5 @@ export const useAuthStore = defineStore('auth', () => {
     return data.user as AdminUser
   }
 
-  return { user, ready, isAdmin, bootstrap, login, setup, updateProfile, logout, clearSession }
+  return { user, ready, isAdmin, bootstrap, login, setup, logout, clearSession, updateProfile }
 })

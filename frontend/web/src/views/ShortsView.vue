@@ -10,9 +10,11 @@ import { gradientFor } from '@/lib/media'
 import { ADMIN_PATH } from '@/lib/runtime'
 import type { Item, PlaybackDecision } from '@/lib/types'
 import { useLibraryStore } from '@/stores/library'
+import { usePlayerStore } from '@/stores/player'
 import { useUiStore } from '@/stores/ui'
 
 const libraryStore = useLibraryStore()
+const music = usePlayerStore()
 const ui = useUiStore()
 const router = useRouter()
 
@@ -112,6 +114,12 @@ async function activate(target: number) {
       el.src = d.url
     } else if (Hls.isSupported()) {
       hls = new Hls({ maxBufferLength: 20 })
+      const hlsEvents = (Hls as any).Events
+      if (hlsEvents?.ERROR && typeof (hls as any).on === 'function') {
+        ;(hls as any).on(hlsEvents.ERROR, (_event: unknown, data: any) => {
+          if (data?.fatal) onVideoError()
+        })
+      }
       hls.loadSource(d.url)
       hls.attachMedia(el)
     } else {
@@ -192,6 +200,7 @@ async function loadMore(): Promise<boolean> {
 }
 
 onMounted(() => {
+  music.pause()
   window.addEventListener('keydown', onKeydown)
   void load()
 })
@@ -240,6 +249,11 @@ function togglePlay() {
   if (!el) return
   if (el.paused) void el.play().catch(() => undefined)
   else el.pause()
+}
+function onVideoError() {
+  if (!current.value) return
+  playError.value = t('视频加载失败，请检查媒体文件后重试')
+  ui.toast(playError.value, 'error')
 }
 function toggleMute() {
   muted.value = !muted.value
@@ -385,6 +399,7 @@ function retry() {
           @timeupdate="onTime"
           @play="paused = false"
           @pause="paused = true"
+          @error="onVideoError"
         ></video>
         <div class="shorts-shade"></div>
 

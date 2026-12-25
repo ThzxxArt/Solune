@@ -110,18 +110,18 @@ class DanmakuService:
                 "providers": ["cache"],
                 "cached": True,
             }
-        if cached is not None and (refresh or now - cached[0] >= CACHE_TTL):
-            self._cache.pop(cache_key, None)
         context = await self.context_for(db, item)
         merged: list[dict[str, Any]] = []
         used: list[str] = []
         seen: set[tuple[float, str]] = set()
+        succeeded = 0
         for name, impl in providers:
             try:
                 raw_list = await impl.fetch_comments(context)
             except Exception as exc:  # providers must never break playback
                 logger.warning("danmaku provider failed", provider=name, error=str(exc))
                 continue
+            succeeded += 1
             if not raw_list:
                 continue
             used.append(name)
@@ -134,12 +134,24 @@ class DanmakuService:
                     continue
                 seen.add(key)
                 merged.append(comment)
+        if succeeded == 0 and providers and cached is not None:
+            # All configured providers failed: keep serving the last known-good snapshot instead
+            # of replacing it with an empty result that would be cached for ten minutes.
+            self._cache.move_to_end(cache_key)
+            return {
+                "itemId": item.id,
+                "comments": cached[1],
+                "count": len(cached[1]),
+                "providers": ["cache"],
+                "cached": True,
+            }
         merged.sort(key=lambda c: c["time"])
         comments = merged[:MAX_COMMENTS]
-        self._cache[cache_key] = (now, comments)
-        self._cache.move_to_end(cache_key)
-        while len(self._cache) > MAX_CACHE_ENTRIES:
-            self._cache.popitem(last=False)
+        if succeeded > 0 or not providers:
+            self._cache[cache_key] = (now, comments)
+            self._cache.move_to_end(cache_key)
+            while len(self._cache) > MAX_CACHE_ENTRIES:
+                self._cache.popitem(last=False)
         return {
             "itemId": item.id,
             "comments": comments,

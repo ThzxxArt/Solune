@@ -188,6 +188,30 @@ describe('PluginsView.vue', () => {
     expect(wrapper.findAll('.plugin-card')).toHaveLength(5)
   })
 
+  it('shows an inline error panel with retry and keeps cards on refresh failures', async () => {
+    mockApi.mockRejectedValueOnce(new Error('插件加载失败'))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('.plugins-error').text()).toContain('加载失败：插件加载失败')
+
+    mockApi.mockResolvedValueOnce({ items: plugins, extensions, kernelApi: '2.0' })
+    await wrapper.find('.plugins-error button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.plugins-error').exists()).toBe(false)
+    expect(wrapper.findAll('.plugin-card')).toHaveLength(5)
+
+    mockApi.mockRejectedValueOnce(new Error('刷新失败'))
+    await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.plugin-card')).toHaveLength(5)
+    expect(wrapper.find('.refresh-warning').text()).toContain('刷新失败：刷新失败')
+
+    mockApi.mockResolvedValueOnce({ items: plugins, extensions, kernelApi: '2.0' })
+    await buttonWithText(wrapper.find('.refresh-warning'), '重试').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.refresh-warning').exists()).toBe(false)
+  })
+
   it('reloads plugin sources with success and error feedback', async () => {
     mockApi.mockImplementation(async (path: string) => {
       if (path === '/admin/plugins') return { items: plugins, extensions, kernelApi: '2.0' }

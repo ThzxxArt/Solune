@@ -9,13 +9,25 @@ export const useLibraryStore = defineStore('library', () => {
   const kinds = ref<KindInfo[]>([])
   const loaded = ref(false)
   const themes = ref<ThemeInfo[]>([])
+  let loadingPromise: Promise<void> | null = null
+  let loadEpoch = 0
 
   async function load(force = false) {
     if (loaded.value && !force) return
-    const data = await api('/libraries')
-    libraries.value = data.items
-    kinds.value = data.kinds
-    loaded.value = true
+    if (loadingPromise) return loadingPromise
+    const epoch = loadEpoch
+    let promise: Promise<void>
+    promise = (async () => {
+      const data = await api('/libraries')
+      if (epoch !== loadEpoch) return
+      libraries.value = data.items
+      kinds.value = data.kinds
+      loaded.value = true
+    })().finally(() => {
+      if (loadingPromise === promise) loadingPromise = null
+    })
+    loadingPromise = promise
+    return promise
   }
 
   async function loadPlugins() {
@@ -25,6 +37,8 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   function reset() {
+    loadEpoch += 1
+    loadingPromise = null
     loaded.value = false
     libraries.value = []
     kinds.value = []

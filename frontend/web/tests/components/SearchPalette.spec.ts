@@ -235,6 +235,31 @@ describe('SearchPalette', () => {
     expect(wrapper.findAll('.palette__item')).toHaveLength(1)
   })
 
+  it('clears old suggestions while a new query is pending and ignores stale responses', async () => {
+    const { wrapper, ui } = await mountPalette()
+    ui.openPalette()
+    await nextTick()
+    const input = wrapper.find('input')
+    await input.setValue('first')
+    mockedApi.mockResolvedValueOnce({ items: results })
+    await advance()
+    expect(wrapper.findAll('.palette__item')).toHaveLength(2)
+
+    let resolveNext!: (v: any) => void
+    mockedApi.mockImplementationOnce(() => new Promise((resolve) => (resolveNext = resolve)))
+    await input.setValue('second')
+    expect(wrapper.findAll('.palette__item')).toHaveLength(0)
+    expect(wrapper.find('.palette__skeletons').exists()).toBe(true)
+    await advance()
+    expect(mockedApi).toHaveBeenLastCalledWith('/search/suggest', { query: { q: 'second', limit: 8 } })
+
+    resolveNext({ items: [results[0]] })
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.findAll('.palette__item')).toHaveLength(1)
+    expect(wrapper.findAll('.palette__item')[0].text()).toContain('让子弹飞')
+  })
+
   it('clears debounce when query becomes empty before firing', async () => {
     const { wrapper, ui } = await mountPalette()
     ui.openPalette()

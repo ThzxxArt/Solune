@@ -66,6 +66,28 @@ describe('useLibraryStore', () => {
     expect(mockedApi).toHaveBeenCalledTimes(2)
   })
 
+  it('deduplicates concurrent loads and ignores stale results after reset', async () => {
+    let resolveFirst!: (value: any) => void
+    mockedApi.mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+    const store = useLibraryStore(pinia)
+    const p1 = store.load()
+    const p2 = store.load()
+    expect(mockedApi).toHaveBeenCalledTimes(1)
+    resolveFirst({ items: [library('l1', 'movie')], kinds: [kind({ kind: 'movie' })] })
+    await Promise.all([p1, p2])
+    expect(store.loaded).toBe(true)
+    expect(store.libraries).toHaveLength(1)
+
+    let resolveSecond!: (value: any) => void
+    mockedApi.mockImplementationOnce(() => new Promise((resolve) => (resolveSecond = resolve)))
+    const p3 = store.load(true)
+    store.reset()
+    resolveSecond({ items: [library('l2', 'movie')], kinds: [kind({ kind: 'movie' })] })
+    await p3
+    expect(store.loaded).toBe(false)
+    expect(store.libraries).toEqual([])
+  })
+
   it('loads plugins, exposes themes and applies tokens', async () => {
     mockedApi.mockResolvedValueOnce({
       plugins: [],

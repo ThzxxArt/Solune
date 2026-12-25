@@ -220,6 +220,10 @@ const dict: Record<string, string> = {
   '显示弹幕': 'Show danmaku',
   '暂无弹幕，可在插件中心启用弹幕提供方':
     'No danmaku yet. Enable a danmaku provider in the plugin center.',
+  '重新加载弹幕': 'Reload danmaku',
+  '视频加载失败，请检查媒体文件后重试':
+    'Failed to load the video. Check the media file and try again.',
+  '密钥加载失败：{error}': 'Failed to load API keys: {error}',
   '更新密码': 'Update Password',
   '最近使用：{date}': 'Last used: {date}',
   '有声': 'Sound on',

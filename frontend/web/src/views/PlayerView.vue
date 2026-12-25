@@ -48,6 +48,7 @@ import type { Item, PartySync, PlaybackDecision, SkipMark, SkipMarkSuggestion, S
 import { useAuthStore } from '@/stores/auth'
 import { useLibraryStore } from '@/stores/library'
 import { usePartyStore } from '@/stores/party'
+import { usePlayerStore } from '@/stores/player'
 import { useUiStore } from '@/stores/ui'
 
 const route = useRoute()
@@ -56,6 +57,7 @@ const ui = useUiStore()
 const libraryStore = useLibraryStore()
 const auth = useAuthStore()
 const party = usePartyStore()
+const music = usePlayerStore()
 
 const stageEl = ref<HTMLDivElement | null>(null)
 const item = ref<Item | null>(null)
@@ -103,6 +105,7 @@ const danmakuComments = ref<DanmakuComment[]>([])
 const danmakuCount = ref(0)
 const showDanmaku = ref(false)
 const danmakuLoading = ref(false)
+const danmakuError = ref('')
 let danmakuRenderer: DanmakuRenderer | null = null
 let danmakuLoadedId = ''
 
@@ -125,7 +128,7 @@ const quality = ref(
     }
   })(),
 )
-let pendingResumeSeconds: number | null = null
+let pendingResume: { itemId: string; seconds: number } | null = null
 
 // Online subtitles + AI translation
 const onlineSubQuery = ref('')
@@ -247,7 +250,7 @@ async function changeQuality(next: string) {
   const targetId = current?.itemId || String(route.params.itemId || '')
   if (!targetId) return
   const time = art ? Number(art.currentTime) || 0 : 0
-  pendingResumeSeconds = time > 1 ? time : null
+  pendingResume = time > 1 ? { itemId: targetId, seconds: time } : null
   ui.toast(t('正在切换转码画质…'), 'info', 1400)
   await load(targetId, party.active)
 }
@@ -291,7 +294,15 @@ function detachVideoListeners() {
   attachedVideo.removeEventListener('play', onVideoPlay)
   attachedVideo.removeEventListener('pause', onVideoPause)
   attachedVideo.removeEventListener('seeked', onVideoSeeked)
+  attachedVideo.removeEventListener('error', onVideoError)
   attachedVideo = null
+}
+
+function onVideoError() {
+  if (loading.value || error.value) return
+  const text = t('视频加载失败，请检查媒体文件后重试')
+  error.value = text
+  ui.toast(text, 'error')
 }
 
 function destroyAss() {
@@ -557,15 +568,20 @@ async function setupPartyForItem(itemId: string) {
   party.setSyncHandler(applyPartySync)
   const code = typeof route.query.party === 'string' ? route.query.party.trim().toUpperCase() : ''
   if (!code || !auth.user) return
-  const ok = await party.join(code, auth.user.id)
-  if (!ok) {
-    ui.toast(party.lastError || t('无法加入放映厅'), 'error')
-    return
-  }
-  showParty.value = true
-  ui.toast(t('已加入放映厅，播放节奏将跟随房主'), 'info', 2600)
-  if (party.itemId && party.itemId !== itemId) {
-    await router.replace(`/play/${party.itemId}?party=${party.roomId}`)
+  try {
+    const ok = await party.join(code, auth.user.id)
+    if (!ok) {
+      ui.toast(party.lastError || t('无法加入放映厅'), 'error')
+      return
+    }
+    showParty.value = true
+    ui.toast(t('已加入放映厅，播放节奏将跟随房主'), 'info', 2600)
+    if (party.itemId && party.itemId !== itemId) {
+      await router.replace(`/play/${party.itemId}?party=${party.roomId}`)
+    }
+  } catch (e) {
+    party.leave()
+    ui.toast(errorMessage(e) || t('无法加入放映厅'), 'error')
   }
 }
 
@@ -686,19 +702,22 @@ function toggleDanmakuSettings() {
   }
 }
 
-async function loadDanmakuFor(itemId: string) {
-  if (!itemId || danmakuLoadedId === itemId) return
+async function loadDanmakuFor(itemId: string, force = false) {
+  if (!itemId || (!force && danmakuLoadedId === itemId)) return
   const seq = ++danmakuSeq
   danmakuLoading.value = true
+  danmakuError.value = ''
   try {
     const res = await api<{ comments: DanmakuComment[]; count: number }>(`/items/${itemId}/danmaku`)
     if (seq !== danmakuSeq || item.value?.id !== itemId) return
     danmakuLoadedId = itemId
+    danmakuError.value = ''
     danmakuComments.value = res.comments || []
     danmakuCount.value = res.count ?? danmakuComments.value.length
     danmakuRenderer?.setComments(danmakuComments.value)
-  } catch {
+  } catch (e) {
     if (seq !== danmakuSeq || item.value?.id !== itemId) return
+    danmakuError.value = errorMessage(e)
     danmakuComments.value = []
     danmakuCount.value = 0
   } finally {
@@ -1205,6 +1224,12 @@ function mountPlayer(d: PlaybackDecision) {
       m3u8(video: HTMLMediaElement, url: string, instance: any) {
         if (Hls.isSupported()) {
           hls = new Hls({ maxBufferLength: 40, enableWorker: true })
+          const hlsEvents = (Hls as any).Events
+          if (hlsEvents?.ERROR && typeof (hls as any).on === 'function') {
+            ;(hls as any).on(hlsEvents.ERROR, (_event: unknown, data: any) => {
+              if (data?.fatal) onVideoError()
+            })
+          }
           hls.loadSource(url)
           hls.attachMedia(video)
           instance.on('destroy', () => {
@@ -1224,10 +1249,10 @@ function mountPlayer(d: PlaybackDecision) {
   readyHandler = () => {
     const p = d.progress
     const totalMs = d.source.durationMs || 0
-    if (pendingResumeSeconds !== null) {
-      const resume = pendingResumeSeconds
-      pendingResumeSeconds = null
-      player.currentTime = resume
+    const resumeQuality = pendingResume && pendingResume.itemId === d.itemId ? pendingResume.seconds : null
+    pendingResume = null
+    if (resumeQuality !== null) {
+      player.currentTime = resumeQuality
     } else if (p && !p.finished && p.positionMs > 5000 && (!totalMs || p.positionMs < totalMs - 5000)) {
       player.currentTime = p.positionMs / 1000
       ui.toast(t('已从上次观看位置 {time} 继续', { time: formatDuration(p.positionMs) }), 'info', 2600)
@@ -1237,6 +1262,7 @@ function mountPlayer(d: PlaybackDecision) {
     attachedVideo.addEventListener('play', onVideoPlay)
     attachedVideo.addEventListener('pause', onVideoPause)
     attachedVideo.addEventListener('seeked', onVideoSeeked)
+    attachedVideo.addEventListener('error', onVideoError)
     setupVideoMediaSession()
     setMediaPlaybackState(attachedVideo.paused ? 'paused' : 'playing')
     if (Number.isFinite(attachedVideo.duration) && attachedVideo.duration > 0) {
@@ -1353,6 +1379,7 @@ async function load(rawId: string, keepParty = false) {
   danmakuLoadedId = ''
   danmakuComments.value = []
   danmakuCount.value = 0
+  danmakuError.value = ''
   marks.value = null
   marksTargetId.value = ''
   activeSkip.value = null
@@ -1382,7 +1409,13 @@ async function load(rawId: string, keepParty = false) {
       return
     }
     decision.value = d
-    const detail = await api(`/items/${d.itemId}`)
+    let detail
+    try {
+      detail = await api(`/items/${d.itemId}`)
+    } catch (e) {
+      if (seq === loadSeq) await stopSession()
+      throw e
+    }
     if (seq !== loadSeq) {
       await stopSession()
       return
@@ -1397,6 +1430,7 @@ async function load(rawId: string, keepParty = false) {
     await setupPartyForItem(d.itemId)
   } catch (e) {
     if (seq !== loadSeq) return
+    pendingResume = null
     loading.value = false
     error.value = errorMessage(e)
   }
@@ -1422,6 +1456,7 @@ async function leave() {
   danmakuSeq += 1
   onlineSubSeq += 1
   translateSeq += 1
+  pendingResume = null
   if (autoNextTimer) {
     window.clearTimeout(autoNextTimer)
     autoNextTimer = undefined
@@ -1442,6 +1477,7 @@ async function leave() {
 }
 
 onMounted(() => {
+  music.pause()
   window.addEventListener('solune:media-key', onMediaKey)
   try {
     const saved = Number(localStorage.getItem('solune.brightness'))
@@ -1674,6 +1710,14 @@ function advanceTo(next: Item) {
                 <input v-model="danmakuSettings.blockWords" type="text" :placeholder="t('剧透, 广告')" :aria-label="t('弹幕屏蔽词')" @change="applyDanmakuSettings" />
               </label>
               <p v-if="!danmakuCount && !danmakuLoading" class="player-menu__empty">{{ t('暂无弹幕，可在插件中心启用弹幕提供方') }}</p>
+              <button
+                v-if="danmakuError && !danmakuLoading"
+                class="danmaku-retry"
+                type="button"
+                @click="loadDanmakuFor(item?.id || decision?.itemId || '', true)"
+              >
+                {{ t('重新加载弹幕') }}
+              </button>
             </div>
           </div>
 
@@ -2862,6 +2906,15 @@ function advanceTo(next: Item) {
   background: rgba(255, 255, 255, 0.06);
   color: inherit;
   font-size: 12px;
+}
+.danmaku-retry {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(246, 182, 75, 0.35);
+  background: rgba(246, 182, 75, 0.12);
+  color: var(--sol-gold-soft);
+  font-size: 12px;
+  cursor: pointer;
 }
 .sub-online {
   margin-top: 6px;

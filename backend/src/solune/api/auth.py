@@ -33,6 +33,7 @@ _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 COOKIE_NAME = "solune_refresh"
 LOGIN_MAX_FAILURES = 5
 LOGIN_WINDOW_SECONDS = 300.0
+LOGIN_MAX_TRACKED_KEYS = 512
 _DUMMY_HASH = hash_password("solune-invalid-login-password-placeholder")
 
 
@@ -43,13 +44,13 @@ class SetupRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
-    deviceName: str = ""
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=128)
+    deviceName: str = Field(default="", max_length=120)
 
 
 class RefreshRequest(BaseModel):
-    refreshToken: str | None = None
+    refreshToken: str | None = Field(default=None, max_length=256)
 
 
 class UpdateMeRequest(BaseModel):
@@ -58,7 +59,7 @@ class UpdateMeRequest(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
-    currentPassword: str
+    currentPassword: str = Field(max_length=128)
     newPassword: str = Field(min_length=8, max_length=128)
 
 
@@ -164,20 +165,26 @@ def _login_throttle_key(request: Request, username: str) -> str:
 
 
 def _check_login_throttle(ctx: AppContext, key: str, now: float) -> None:
-    if len(ctx.login_failures) > 256:
-        for other in list(ctx.login_failures):
-            if other == key:
-                continue
-            fresh = [stamp for stamp in ctx.login_failures[other] if now - stamp < LOGIN_WINDOW_SECONDS]
-            if fresh:
-                ctx.login_failures[other] = fresh
-            else:
-                ctx.login_failures.pop(other, None)
     recent = [stamp for stamp in ctx.login_failures.get(key, []) if now - stamp < LOGIN_WINDOW_SECONDS]
     if recent:
         ctx.login_failures[key] = recent
     else:
         ctx.login_failures.pop(key, None)
+    if len(ctx.login_failures) > LOGIN_MAX_TRACKED_KEYS:
+        cleaned: dict[str, list[float]] = {}
+        for other, stamps in ctx.login_failures.items():
+            fresh = [stamp for stamp in stamps if now - stamp < LOGIN_WINDOW_SECONDS]
+            if fresh:
+                cleaned[other] = fresh[-LOGIN_MAX_FAILURES:]
+        if len(cleaned) > LOGIN_MAX_TRACKED_KEYS:
+            ordered = sorted(cleaned, key=lambda k: max(cleaned[k]) if cleaned[k] else 0.0, reverse=True)
+            keep = set(ordered[:LOGIN_MAX_TRACKED_KEYS])
+            if key in cleaned and key not in keep:
+                keep.discard(ordered[LOGIN_MAX_TRACKED_KEYS - 1])
+                keep.add(key)
+            cleaned = {k: cleaned[k] for k in ordered if k in keep}
+        ctx.login_failures.clear()
+        ctx.login_failures.update(cleaned)
     if len(recent) >= LOGIN_MAX_FAILURES:
         raise api_error(429, "too_many_attempts", "登录尝试过于频繁，请稍后再试")
 

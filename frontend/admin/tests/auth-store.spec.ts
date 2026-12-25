@@ -111,6 +111,29 @@ describe('stores/auth', () => {
     expect(auth.ready).toBe(true)
   })
 
+  it('keeps the token on transient failures and recovers after the network returns', async () => {
+    mocks.tokenStore.get.mockReturnValue('tok')
+    const offline = Object.assign(new Error('offline'), { status: 0 })
+    mocks.api.mockRejectedValueOnce(offline).mockResolvedValueOnce({ user: adminUser })
+    const restored = vi.fn()
+    window.addEventListener('solune:admin-session-restored', restored)
+    const auth = useAuthStore()
+    try {
+      await auth.bootstrap()
+      expect(mocks.tokenStore.clear).not.toHaveBeenCalled()
+      expect(mocks.refreshSession).not.toHaveBeenCalled()
+      expect(auth.user).toBeNull()
+      expect(auth.ready).toBe(true)
+
+      window.dispatchEvent(new Event('online'))
+      await vi.waitFor(() => expect(auth.user).toEqual(adminUser))
+      expect(mocks.api).toHaveBeenCalledTimes(2)
+      expect(restored).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('solune:admin-session-restored', restored)
+    }
+  })
+
   it('deduplicates concurrent bootstrap calls', async () => {
     let resolveRefresh!: (value: any) => void
     mocks.refreshSession.mockImplementationOnce(() => new Promise((resolve) => (resolveRefresh = resolve)))

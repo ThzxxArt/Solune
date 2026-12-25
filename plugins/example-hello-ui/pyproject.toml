@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-example-hello-ui"
-version = "0.1.7"
+version = "0.1.8"
 description = "Example UI plugin for Solune: registers a 'Daily Quote' section on the home page via remote ESM"
 requires-python = ">=3.13"
 license = "MIT"

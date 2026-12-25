@@ -43,6 +43,7 @@ async function load(refresh = false) {
 onMounted(() => void load())
 
 async function install(plugin: any) {
+  if (busy.value) return
   busy.value = `install:${plugin.id}`
   try {
     const res = await api('/admin/market/install', { method: 'POST', body: { pluginId: plugin.id } })
@@ -57,6 +58,7 @@ async function install(plugin: any) {
 }
 
 async function update(plugin: any) {
+  if (busy.value) return
   busy.value = `update:${plugin.id}`
   try {
     const res = await api('/admin/market/update', { method: 'POST', body: { pluginId: plugin.id } })
@@ -71,6 +73,7 @@ async function update(plugin: any) {
 }
 
 async function uninstall(plugin: any) {
+  if (busy.value) return
   busy.value = `uninstall:${plugin.id}`
   try {
     await api('/admin/market/uninstall', { method: 'POST', body: { pluginId: plugin.id } })
@@ -176,7 +179,7 @@ async function uninstall(plugin: any) {
               v-if="!plugin.installed"
               type="primary"
               size="small"
-              :disabled="!plugin.signatureValid"
+              :disabled="!plugin.signatureValid || (!!busy && busy !== `install:${plugin.id}`)"
               :loading="busy === `install:${plugin.id}`"
               @click="install(plugin)"
             >
@@ -187,7 +190,7 @@ async function uninstall(plugin: any) {
                 v-if="plugin.updateAvailable && plugin.installedSource === 'data-dir'"
                 type="primary"
                 size="small"
-                :disabled="!plugin.signatureValid"
+                :disabled="!plugin.signatureValid || (!!busy && busy !== `update:${plugin.id}`)"
                 :loading="busy === `update:${plugin.id}`"
                 @click="update(plugin)"
               >
@@ -209,7 +212,7 @@ async function uninstall(plugin: any) {
                     quaternary
                     type="error"
                     :loading="busy === `uninstall:${plugin.id}`"
-                    :disabled="plugin.installedSource !== 'data-dir'"
+                    :disabled="plugin.installedSource !== 'data-dir' || (!!busy && busy !== `uninstall:${plugin.id}`)"
                     :title="plugin.installedSource !== 'data-dir' ? t('内置插件随 Solune 版本更新') : undefined"
                   >
                     <template #icon><Trash2 :size="14" /></template>{{ t('卸载') }}

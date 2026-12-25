@@ -23,6 +23,7 @@ const error = ref('')
 const kindFilter = ref('all')
 const aiMode = ref(false)
 const aiInterpretation = ref<any>(null)
+const serverHasMore = ref<boolean | null>(null)
 
 const SUGGESTIONS = ['让子弹飞', 'rzdf', '漫长的季节', 'qyn', '千与千寻', '夜航']
 let searchSeq = 0
@@ -44,12 +45,14 @@ async function runSearch() {
   if (!q) {
     items.value = []
     total.value = 0
+    serverHasMore.value = null
     searched.value = false
     loading.value = false
     return
   }
   loading.value = true
   error.value = ''
+  serverHasMore.value = null
   try {
     if (aiMode.value) {
       const res = await api('/search/assistant', { method: 'POST', body: { q, limit: 40 } })
@@ -62,6 +65,7 @@ async function runSearch() {
       if (seq !== searchSeq) return
       items.value = res.items || []
       total.value = res.total ?? items.value.length
+      serverHasMore.value = typeof res.hasMore === 'boolean' ? res.hasMore : null
       aiInterpretation.value = null
     }
     if (kindFilter.value !== 'all' && !items.value.some((item) => topKind(item.kind) === kindFilter.value)) {
@@ -95,7 +99,11 @@ async function loadMore() {
     const incoming = (res.items || []).filter((item: Item) => !existing.has(item.id))
     items.value = [...items.value, ...incoming]
     total.value = Math.max(res.total ?? 0, items.value.length)
-    if (!incoming.length) total.value = items.value.length
+    serverHasMore.value = typeof res.hasMore === 'boolean' ? res.hasMore : null
+    if (!incoming.length) {
+      total.value = items.value.length
+      serverHasMore.value = false
+    }
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -129,7 +137,12 @@ const visible = computed(() =>
   kindFilter.value === 'all' ? items.value : items.value.filter((item) => topKind(item.kind) === kindFilter.value),
 )
 const queryText = computed(() => (typeof route.query.q === 'string' ? route.query.q.trim() : ''))
-const hasMore = computed(() => !aiMode.value && items.value.length < total.value && items.value.length < 1000)
+const hasMore = computed(
+  () =>
+    !aiMode.value &&
+    (serverHasMore.value ?? items.value.length < total.value) &&
+    items.value.length < 1000,
+)
 
 function labelFor(kind: string): string {
   return kind === 'all' ? t('全部') : t(KIND_LABEL_FALLBACK[kind] || kind)

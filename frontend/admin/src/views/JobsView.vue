@@ -15,6 +15,7 @@ const type = ref<string | null>(null)
 const jobTypes = ref<string[]>(['scan.library'])
 const loading = ref(true)
 const error = ref('')
+const refreshError = ref('')
 const actionBusy = ref('')
 let pollTimer: number | undefined
 let loadSeq = 0
@@ -46,11 +47,13 @@ async function load(silent = false) {
     items.value = res.items
     total.value = res.total
     error.value = ''
+    refreshError.value = ''
     if (Array.isArray(res.types) && res.types.length) jobTypes.value = res.types
   } catch (e) {
     if (seq !== loadSeq) return
     const text = errorText(e)
-    if (!silent && !items.value.length) error.value = text
+    if (!items.value.length) error.value = text
+    else refreshError.value = text
     if (!silent) message.error(text)
   } finally {
     if (seq === loadSeq) loading.value = false
@@ -234,6 +237,11 @@ const columns = computed<DataTableColumns<any>>(() => [
         <span class="muted" style="font-size: 12.5px; margin-left: auto">{{ t('共 {total} 个任务', { total }) }}</span>
       </div>
 
+      <div v-if="refreshError" class="refresh-warning" role="status">
+        <span>{{ t('刷新失败：{error}', { error: refreshError }) }}</span>
+        <button class="link-btn" type="button" @click="load()">{{ t('重试') }}</button>
+      </div>
+
       <div class="panel" style="padding: 8px 6px 12px">
         <n-data-table :columns="columns" :data="items" :loading="loading" :bordered="false" :row-key="(row: any) => row.id" :scroll-x="1080" />
         <div class="pager">
@@ -247,6 +255,26 @@ const columns = computed<DataTableColumns<any>>(() => [
 </template>
 
 <style scoped>
+.refresh-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 9px 14px;
+  border-radius: 13px;
+  font-size: 12.5px;
+  color: #ffd98f;
+  background: rgba(246, 182, 75, 0.08);
+  border: 1px solid rgba(246, 182, 75, 0.24);
+}
+.link-btn {
+  border: 0;
+  background: none;
+  color: var(--sol-gold-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+}
 .filters {
   display: flex;
   flex-wrap: wrap;

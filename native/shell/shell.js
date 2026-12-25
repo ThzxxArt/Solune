@@ -3,7 +3,7 @@
 
   const STORAGE_KEY = 'solune.serverUrl'
   const PROBE_TIMEOUT_MS = 8000
-  const VERSION = '0.1.7'
+  const VERSION = '0.1.8'
 
   const form = document.getElementById('connect-form')
   const input = document.getElementById('server-url')

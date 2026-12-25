@@ -6,6 +6,7 @@ import { api } from '@/lib/api'
 import { DanmakuRenderer } from '@/lib/danmaku'
 import { useAuthStore } from '@/stores/auth'
 import { usePartyStore } from '@/stores/party'
+import { usePlayerStore } from '@/stores/player'
 import { useUiStore } from '@/stores/ui'
 import type { Item, PlaybackDecision, SkipMarks, User } from '@/lib/types'
 import { freshPinia, makeTestRouter, touchEvent } from '../helpers'
@@ -497,9 +498,60 @@ describe('PlayerView', () => {
     await second.wrapper.findAll('.player-state__actions button')[1].trigger('click')
     expect(second.back).toHaveBeenCalled()
 
-    // detail fetch failure also shows error state
+    // detail fetch failure also shows error state and cleans up the created session
     const itemFail = await mountPlayer({ api: { itemError: new Error('详情失败') } })
     expect(itemFail.wrapper.find('.player-state p').text()).toBe('详情失败')
+    expect(mockedApi).toHaveBeenCalledWith('/playback/sessions/pb1/stop', { method: 'POST' })
+  })
+
+  it('pauses background music on mount and keeps playing when party join throws', async () => {
+    const music = usePlayerStore(pinia)
+    const pauseSpy = vi.spyOn(music, 'pause')
+    const joined = await mountPlayer({
+      path: '/play/it1?party=room1',
+      beforeMount: ({ party }) => {
+        vi.spyOn(party, 'join').mockRejectedValue(new Error('ticket failed'))
+      },
+    })
+    expect(pauseSpy).toHaveBeenCalled()
+    expect(joined.wrapper.find('.player-stage').exists()).toBe(true)
+    expect(joined.wrapper.find('.player-state').exists()).toBe(false)
+    expect(
+      useUiStore(pinia).toasts.some((toast) => toast.message === 'ticket failed' && toast.tone === 'error'),
+    ).toBe(true)
+  })
+
+  it('shows a retryable error state when the video element fails', async () => {
+    const { wrapper } = await mountPlayer()
+    const art = lastArt()
+    const ctl = controlVideo(art)
+    art.emit('ready')
+    ctl.video.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(wrapper.find('.player-state h2').text()).toBe('无法播放')
+    expect(wrapper.find('.player-state p').text()).toContain('视频加载失败')
+  })
+
+  it('resumes the previous position after a quality switch', async () => {
+    const { wrapper } = await mountPlayer({
+      api: { decision: () => makeDecision({ progress: null }) },
+    })
+    const first = lastArt()
+    controlVideo(first)
+    first.emit('ready')
+    first.currentTime = 42
+    const infoBtn = wrapper
+      .findAll('.player-top__actions .player-pill')
+      .find((b) => b.text().includes('播放信息'))!
+    await infoBtn.trigger('click')
+    await wrapper.find('.player-info__quality select').setValue('720p')
+    await flushPromises()
+    await flushPromises()
+    expect(artState.FakeArt.instances.length).toBeGreaterThanOrEqual(2)
+    const second = lastArt()
+    controlVideo(second)
+    second.emit('ready')
+    expect(second.currentTime).toBe(42)
   })
 
   it('handles subtitles menu, subtitle switching and empty subtitle state', async () => {
@@ -1779,6 +1831,17 @@ describe('PlayerView', () => {
     await errorBtn.trigger('click')
     expect(errored.wrapper.find('.danmaku-menu .player-menu__label').text()).toContain('弹幕 · 0 条')
     expect(errored.wrapper.find('.danmaku-menu .player-menu__empty').text()).toContain('暂无弹幕')
+    const retry = errored.wrapper.find('.danmaku-retry')
+    expect(retry.exists()).toBe(true)
+    mockedApi.mockResolvedValueOnce({
+      comments: [{ time: 1, mode: 1, color: 0xffffff, text: '恢复弹幕' }],
+      count: 1,
+    })
+    await retry.trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(errored.wrapper.find('.danmaku-menu .player-menu__label').text()).toContain('弹幕 · 1 条')
+    expect(errored.wrapper.find('.danmaku-retry').exists()).toBe(false)
   })
 
   it('shows suggested skip marks, skips via suggestions and adopts recommendations', async () => {

@@ -332,6 +332,11 @@ export const usePlayerStore = defineStore('player', () => {
     else el.pause()
   }
 
+  /** Pause music playback (used when a video player/short takes over the audio session). */
+  function pause() {
+    if (audio && !audio.paused) audio.pause()
+  }
+
   async function next() {
     const nextIndex = pickNextIndex(false)
     if (nextIndex !== null) await startTrack(nextIndex, true)
@@ -431,6 +436,7 @@ export const usePlayerStore = defineStore('player', () => {
     playQueue,
     playSingle,
     toggle,
+    pause,
     next,
     prev,
     seekRatio,

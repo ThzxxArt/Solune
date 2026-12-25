@@ -96,6 +96,25 @@ describe('StoragesView.vue', () => {
     expect(wrapper.findAll('.storage-card')).toHaveLength(0)
   })
 
+  it('keeps storage cards with a refresh warning when a manual refresh fails', async () => {
+    mockApi.mockResolvedValueOnce({ items: [local, webdav], availablePlugins: plugins })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.storage-card')).toHaveLength(2)
+
+    mockApi.mockRejectedValueOnce(new Error('刷新失败'))
+    await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.storage-card')).toHaveLength(2)
+    expect(wrapper.find('.refresh-warning').text()).toContain('刷新失败：刷新失败')
+
+    mockApi.mockResolvedValueOnce({ items: [local], availablePlugins: plugins })
+    await buttonWithText(wrapper.find('.refresh-warning'), '重试').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.refresh-warning').exists()).toBe(false)
+    expect(wrapper.findAll('.storage-card')).toHaveLength(1)
+  })
+
   it('creates a WebDAV storage with dynamic fields and validates required inputs', async () => {
     mockApi.mockImplementation(async (path: string, options: any = {}) => {
       if (path === '/admin/storages' && (!options.method || options.method === 'GET')) {

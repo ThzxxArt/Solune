@@ -156,6 +156,25 @@ describe('JobsView.vue', () => {
     expect(wrapper.find('.n-data-table').exists()).toBe(false)
   })
 
+  it('shows a refresh warning after a silent poll fails while keeping rows', async () => {
+    mockApi.mockResolvedValueOnce({ items: jobs, total: 6 })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(6)
+
+    mockApi.mockRejectedValueOnce(new Error('后台刷新失败'))
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(message.error).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(6)
+    expect(wrapper.find('.refresh-warning').text()).toContain('刷新失败：后台刷新失败')
+
+    mockApi.mockResolvedValueOnce({ items: jobs, total: 6 })
+    await buttonWithText(wrapper.find('.refresh-warning'), '重试').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.refresh-warning').exists()).toBe(false)
+  })
+
   it('polls every two seconds silently and refreshes manually', async () => {
     mockApi.mockResolvedValue({ items: jobs, total: 6 })
     const wrapper = mountView()

@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-kinds-extra"
-version = "0.1.7"
+version = "0.1.8"
 description = "Variety shows, short dramas & short videos for Solune (declarative capability plugin)"
 requires-python = ">=3.13"
 license = "MIT"

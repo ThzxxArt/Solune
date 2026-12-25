@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { NAlert, NButton, NForm, NFormItem, NInput, NSpin } from 'naive-ui'
 import { api, errorText } from '@/lib/api'
@@ -18,7 +18,12 @@ const submitting = ref(false)
 const error = ref('')
 const form = reactive({ username: '', displayName: '', password: '', confirm: '' })
 
+function onSessionRestored() {
+  if (auth.user?.role === 'admin') void router.push('/')
+}
+
 onMounted(async () => {
+  window.addEventListener('solune:admin-session-restored', onSessionRestored)
   try {
     const status = await api('/auth/status', { auth: false })
     setupRequired.value = !!status.setupRequired
@@ -29,12 +34,14 @@ onMounted(async () => {
     checking.value = false
   }
 })
+onBeforeUnmount(() => window.removeEventListener('solune:admin-session-restored', onSessionRestored))
 
 function switchLanguage() {
   setLocale(locale.value === 'en' ? 'zh-CN' : 'en')
 }
 
 async function submit() {
+  if (submitting.value) return
   error.value = ''
   const username = form.username.trim()
   if (!username || !form.password) {

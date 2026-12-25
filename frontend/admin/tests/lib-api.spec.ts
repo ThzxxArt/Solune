@@ -124,6 +124,25 @@ describe('lib/api', () => {
       expect(r1).toEqual({ accessToken: 'shared' })
       expect(tokenStore.get()).toBe('shared')
     })
+
+    it('reuses a token rotated by another admin tab through Web Locks', async () => {
+      tokenStore.set('before-tab')
+      const request = vi.fn(async (_name: string, callback: () => Promise<any>) => {
+        tokenStore.set('other-tab-token')
+        return callback()
+      })
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } })
+      try {
+        const data = await refreshSession()
+        expect(data).toEqual({ accessToken: 'other-tab-token' })
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(request).toHaveBeenCalledWith('solune-admin-auth-refresh', expect.any(Function))
+        expect(tokenStore.get()).toBe('other-tab-token')
+      } finally {
+        tokenStore.clear()
+        delete (navigator as any).locks
+      }
+    })
   })
 
   describe('api', () => {

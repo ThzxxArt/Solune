@@ -48,6 +48,8 @@
 | GET / POST | `/auth/me/api-keys` | 登录 | 列出 / 创建个人 API Key（密钥仅创建时返回一次；名称去除首尾空白后不能为空，否则 422 `invalid_name`） |
 | DELETE | `/auth/me/api-keys/{id}` | 登录 | 删除 API Key |
 
+请求字段限制：登录 `username` ≤ 64、`password` ≤ 128、`deviceName` ≤ 120；修改密码 `currentPassword` ≤ 128、`newPassword` 8–128；初始化/管理员创建用户沿用用户名 3–32、密码 8–128。超限返回 `422 validation_error`。
+
 ## 3. 浏览与条目
 
 | 方法 | 路径 | 说明 |
@@ -64,7 +66,7 @@
 | GET | `/me/favorites` | 我的收藏（分页） |
 | GET | `/items/{id}/share-poster?template=classic\|cinema\|minimal\|aurora&accent=%23RRGGBB` | 生成 1080×1440 分享海报（JPEG，支持 `?token=` 以便 `<img>` / `<a download>`；`template` 与 `accent` 可自定义模板与强调色） |
 | GET | `/posters/templates` | 海报模板列表 `{ items: [{ id, label, description }] }` |
-| GET | `/items/{id}/danmaku?refresh=` | 聚合弹幕提供方返回 `{ itemId, comments: [{ time, mode, color, text }], count, providers, cached }`（按条目缓存 10 分钟） |
+| GET | `/items/{id}/danmaku?refresh=` | 聚合弹幕提供方返回 `{ itemId, comments: [{ time, mode, color, text }], count, providers, cached }`（按条目与提供方集合缓存 10 分钟；全部提供方故障时不缓存空结果，若已有可用快照则继续返回快照） |
 
 `Item` 关键字段：`id, kind, title, originalTitle, year, poster, backdrop, rating, ratings, genres, tags, overview, durationMs, libraryId, seriesId, parentId, seasonNumber, episodeNumber, airDate, extra, externalIds, status, progress, favorite, playable, files, cast, children, childrenTotal, library, series, season`。`externalIds` 为归一化后的外部 ID 映射（`imdb` / `tvdb` / `tmdb` / `nfo` 等 provider 键）。
 
@@ -127,11 +129,11 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/search?q=&kind=&limit=&offset=` | 统一搜索（标题、别名、简介、类型、标签、演员/导演；支持拼音全拼/首字母与繁体） |
-| GET | `/search/suggest?q=&limit=` | 搜索联想（仅顶层条目） |
-| POST | `/search/assistant` | 自然语言搜索 `{ q, limit? }` → `{ query, interpretation: { provider, keywords, kinds, genres, yearFrom, yearTo, explanation }, items, total }`；已启用 AI 插件（`search.assistant`）时由模型解析，否则使用内置本地关键词/类型/年份启发式 |
+| GET | `/search?q=&kind=&limit=&offset=` | 统一搜索（标题、别名、简介、类型、标签、演员/导演；支持拼音全拼/首字母与繁体）→ `{ query, items, total, limit, offset, hasMore }`；先按访问权限过滤再填充结果配额，候选窗口按需扩大 |
+| GET | `/search/suggest?q=&limit=` | 搜索联想（仅顶层条目，同样在过滤后补足可见结果） |
+| POST | `/search/assistant` | 自然语言搜索 `{ q, limit? }` → `{ query, interpretation: { provider, keywords, kinds, genres, yearFrom, yearTo, explanation }, items, total }`；已启用 AI 插件（`search.assistant`）时由模型解析，否则使用内置本地关键词/类型/年份启发式；解析出的类型/类型标签/年份与访问权限在检索阶段共同应用 |
 
-检索实现：SQLite 下使用 FTS5（`media_fts` 存 jieba 搜索模式分词，`media_fts_py` 以 trigram 存全拼与首字母）；PostgreSQL 下自动启用适配层（普通表 + `to_tsvector('simple', text)` GIN 索引 + `to_tsquery` 排序，拼音列前缀索引），`ensure_fts` 按方言选择 DDL；统一再以 `LIKE` 子串兜底与 OpenCC `t2s` 繁简归一。
+检索实现：SQLite 下使用 FTS5（`media_fts` 存 jieba 搜索模式分词，`media_fts_py` 以 trigram 存全拼与首字母）；PostgreSQL 下自动启用适配层（普通表 + `to_tsvector('simple', text)` GIN 索引 + `to_tsquery` 排序，拼音列前缀索引），`ensure_fts` 按方言选择 DDL；统一再以 `LIKE` 子串兜底与 OpenCC `t2s` 繁简归一。受限媒体库与家长分级隐藏的条目不会占用可见结果名额，`hasMore` 表示扫描窗口内是否仍有更多已索引匹配。
 
 ## 5. 播放
 
@@ -185,7 +187,7 @@
 
 | 条件 | `mode` | 实际行为 |
 |---|---|---|
-| 容器、视频编码、音频编码均被客户端支持且分辨率不超限 | `direct` | 直链 `GET /media/files/{id}/stream?token=…`（HTTP Range） |
+| 容器、视频编码、音频编码均被客户端支持且分辨率不超限（同时校验客户端 `maxWidth` 与 `maxHeight`） | `direct` | 直链 `GET /media/files/{id}/stream?token=…`（HTTP Range） |
 | 视频编码兼容但容器或音频不兼容 | `remux` | ffmpeg `-c:v copy`（音频不兼容时 `-c:a aac`）输出 fMP4 HLS |
 | 视频编码不兼容或分辨率超限 | `transcode` | 优先使用探测到的硬件编码器（NVENC / QSV / AMF / VAAPI / VideoToolbox），失败或不可用时自动回退 `libx264` + AAC，输出 fMP4 HLS 并按档位限高限码率 |
 
@@ -259,7 +261,7 @@ WebSocket 消息（JSON 文本帧）：
 
 ## 8. 插件与前端扩展
 
-> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.7" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
+> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.8" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|

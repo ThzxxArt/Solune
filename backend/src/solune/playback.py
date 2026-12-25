@@ -206,6 +206,7 @@ def decide_playback(
     vcodec = normalize_codec(file.video_codec)
     acodec = normalize_codec(file.audio_codec)
     max_height = int(caps.get("maxHeight") or 2160)
+    max_width = int(caps.get("maxWidth") or 3840)
     supports_hls = bool(caps.get("hls", True))
 
     reasons: list[dict[str, str]] = []
@@ -232,7 +233,7 @@ def decide_playback(
         video_ok = vcodec in caps_video
         audio_ok = (not acodec) or acodec in caps_audio
         container_ok = container in caps_containers
-        resolution_ok = int(file.height or 0) <= max_height
+        resolution_ok = int(file.height or 0) <= max_height and int(file.width or 0) <= max_width
         if not video_ok:
             mode = "transcode"
             reasons.append(
@@ -259,7 +260,9 @@ def decide_playback(
             reasons.append(
                 {
                     "code": "resolution_limit",
-                    "detail": f"源分辨率 {file.width}×{file.height} 超过客户端上限 {max_height}p",
+                    "detail": (
+                        f"源分辨率 {file.width}×{file.height} 超过客户端上限 {max_width}×{max_height}"
+                    ),
                 }
             )
         else:
@@ -828,17 +831,25 @@ class TranscodeManager:
         deadline = time.monotonic() + timeout_s
         playlist = hls_dir / "index.m3u8"
         init_file = hls_dir / "init.mp4"
-        while time.monotonic() < deadline:
-            if playlist.exists() and init_file.exists():
-                segment = False
-                for candidate in hls_dir.glob("seg_*.m4s"):
+
+        def ready() -> bool:
+            if not (playlist.exists() and init_file.exists()):
+                return False
+            for candidate in hls_dir.glob("seg_*.m4s"):
+                try:
                     if candidate.stat().st_size > 0:
-                        segment = True
-                        break
-                if segment:
-                    return True
+                        return True
+                except OSError:
+                    continue
+            return False
+
+        while time.monotonic() < deadline:
+            if ready():
+                return True
             if proc.returncode is not None:
-                return playlist.exists() and init_file.exists()
+                # A process that exits with only an empty playlist/init segment did not produce
+                # playable media; treat it as a failed start so hardware fallback can run.
+                return ready()
             await asyncio.sleep(0.1)
         return False
 

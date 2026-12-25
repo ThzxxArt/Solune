@@ -45,6 +45,7 @@ const status = ref<string | null>(null)
 const loading = ref(true)
 const error = ref('')
 const busy = ref('')
+let loadSeq = 0
 
 const editOpen = ref(false)
 const editing = ref<any>(null)
@@ -69,6 +70,7 @@ const statusOptions = computed(() => [
 ])
 
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
@@ -80,14 +82,16 @@ async function load() {
         page_size: pageSize.value,
       },
     })
+    if (seq !== loadSeq) return
     items.value = res.items
     total.value = res.total
   } catch (e) {
+    if (seq !== loadSeq) return
     const text = errorText(e)
     if (!items.value.length) error.value = text
     message.error(text)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

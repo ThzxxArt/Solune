@@ -17,6 +17,7 @@ const loading = ref(false)
 const active = ref(0)
 const inputEl = ref<HTMLInputElement | null>(null)
 let debounce: number | undefined
+let querySeq = 0
 
 const HINTS = ['让子弹飞', 'rzdf', '漫长的季节', 'qyn', '讓子彈飛']
 
@@ -34,8 +35,11 @@ watch(
 watch(query, (value) => {
   window.clearTimeout(debounce)
   const text = value.trim()
+  const seq = ++querySeq
+  // Never leave suggestions for the previous query clickable while a new search is pending.
+  items.value = []
+  active.value = 0
   if (!text) {
-    items.value = []
     loading.value = false
     return
   }
@@ -43,13 +47,13 @@ watch(query, (value) => {
   debounce = window.setTimeout(async () => {
     try {
       const data = await api('/search/suggest', { query: { q: text, limit: 8 } })
-      if (query.value.trim() !== text) return
+      if (seq !== querySeq || query.value.trim() !== text) return
       items.value = data.items || []
       active.value = 0
     } catch {
-      items.value = []
+      if (seq === querySeq && query.value.trim() === text) items.value = []
     } finally {
-      loading.value = false
+      if (seq === querySeq && query.value.trim() === text) loading.value = false
     }
   }, 160)
 })

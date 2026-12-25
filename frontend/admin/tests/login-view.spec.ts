@@ -7,6 +7,7 @@ vi.mock('@/lib/api', () => import('./helpers/api-mock'))
 vi.mock('vue-router', () => import('./helpers/router-mock'))
 
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth'
 import { push, resetRouterMock } from './helpers/router-mock'
 import LoginView from '@/views/LoginView.vue'
 
@@ -253,6 +254,39 @@ describe('LoginView.vue', () => {
       accessToken: 'tok',
       user: { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' },
     })
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith('/')
+  })
+
+  it('ignores repeated submit clicks while a login request is pending', async () => {
+    let resolveLogin!: (value: any) => void
+    mockApi
+      .mockResolvedValueOnce({ setupRequired: false })
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveLogin = resolve)))
+    const wrapper = mountLogin()
+    await flushPromises()
+
+    await inputAt(wrapper, 0).setValue('root')
+    await inputAt(wrapper, 1).setValue('secret')
+    await wrapper.find('button.n-button').trigger('click')
+    await wrapper.find('button.n-button').trigger('click')
+    expect(mockApi).toHaveBeenCalledTimes(2)
+
+    resolveLogin({
+      accessToken: 'tok',
+      user: { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' },
+    })
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith('/')
+  })
+
+  it('redirects to the dashboard when an online retry restores the admin session', async () => {
+    mockApi.mockResolvedValueOnce({ setupRequired: false })
+    mountLogin()
+    await flushPromises()
+    const auth = useAuthStore()
+    auth.user = { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' }
+    window.dispatchEvent(new Event('solune:admin-session-restored'))
     await flushPromises()
     expect(push).toHaveBeenCalledWith('/')
   })

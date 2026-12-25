@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..access import item_accessible
 from ..models import MediaItem
@@ -16,11 +18,86 @@ from .deps import CtxDep, CurrentUser, DbDep
 router = APIRouter(prefix="/search", tags=["search"])
 
 _NON_TOP_SUFFIXES = (".season", ".episode", ".track", ".image")
+_MAX_SEARCH_SCAN = 5000
+_ROW_BATCH = 400
 
 
 class AssistantRequest(BaseModel):
     q: str = Field(min_length=1, max_length=300)
     limit: int = Field(default=20, ge=1, le=50)
+
+
+async def _rows_by_id(db: AsyncSession, ids: list[str]) -> dict[str, MediaItem]:
+    rows: dict[str, MediaItem] = {}
+    for start in range(0, len(ids), _ROW_BATCH):
+        chunk = ids[start : start + _ROW_BATCH]
+        result = (
+            (
+                await db.execute(
+                    select(MediaItem).where(
+                        MediaItem.id.in_(chunk),
+                        MediaItem.deleted_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in result:
+            rows[row.id] = row
+    return rows
+
+
+async def _search_visible(
+    ctx: CtxDep,
+    db: AsyncSession,
+    query: str,
+    user: Any,
+    *,
+    limit: int,
+    kind: str | None = None,
+    top_only: bool = False,
+    accept: Callable[[MediaItem], bool] | None = None,
+) -> tuple[list[MediaItem], bool]:
+    """Collect up to ``limit`` accessible matches, expanding the candidate window.
+
+    Hidden items (restricted libraries, parental ratings, deleted rows) must not consume the
+    result quota of the search index. The second tuple value reports whether the candidate
+    window was full when we stopped, i.e. more indexed matches may exist beyond the scan cap.
+    """
+
+    if limit <= 0:
+        return [], False
+    window = min(_MAX_SEARCH_SCAN, max(120, limit + 40))
+    while True:
+        ids = await ctx.search.search_ids(db, query, limit=window)
+        rows_by_id = await _rows_by_id(db, ids)
+        visible: list[MediaItem] = []
+        for item_id in ids:
+            row = rows_by_id.get(item_id)
+            if row is None:
+                continue
+            row_kind = row.kind or ""
+            if row_kind.endswith(".season"):
+                continue
+            if top_only and (row_kind.endswith(_NON_TOP_SUFFIXES) or row.parent_id is not None):
+                continue
+            if kind and row_kind != kind and not row_kind.startswith(kind + "."):
+                continue
+            if accept is not None and not accept(row):
+                continue
+            if not await item_accessible(db, row, user):
+                continue
+            visible.append(row)
+            if len(visible) >= limit:
+                return visible, len(ids) >= window
+        full_window = len(ids) >= window
+        if not full_window or window >= _MAX_SEARCH_SCAN:
+            return visible, full_window
+        next_window = min(_MAX_SEARCH_SCAN, window * 2)
+        if next_window <= window:
+            return visible, full_window
+        window = next_window
 
 
 @router.post("/assistant")
@@ -30,64 +107,55 @@ async def assistant_search(
     """Natural-language search: an AI plugin (or local heuristics) interprets the query."""
 
     interpretation = await ctx.assistant.interpret(body.q)
-    ordered_ids: list[str] = []
-    seen: set[str] = set()
-
-    def add(values: list[str]) -> None:
-        for value in values:
-            if value not in seen:
-                seen.add(value)
-                ordered_ids.append(value)
-
-    for keyword in interpretation.get("keywords") or []:
-        add(await ctx.search.search_ids(db, keyword, limit=30))
-        if len(ordered_ids) >= 60:
-            break
-    if not ordered_ids:
-        add(await ctx.search.search_ids(db, body.q, limit=60))
-
-    rows_by_id: dict[str, MediaItem] = {}
-    if ordered_ids:
-        result = (
-            (
-                await db.execute(
-                    select(MediaItem).where(MediaItem.id.in_(ordered_ids), MediaItem.deleted_at.is_(None))
-                )
-            )
-            .scalars()
-            .all()
-        )
-        rows_by_id = {row.id: row for row in result}
-
-    kinds = [kind for kind in (interpretation.get("kinds") or []) if isinstance(kind, str)]
-    genres = [genre for genre in (interpretation.get("genres") or []) if isinstance(genre, str)]
+    raw_kinds = interpretation.get("kinds") or []
+    raw_genres = interpretation.get("genres") or []
+    kinds = [kind for kind in raw_kinds if isinstance(kind, str) and kind]
+    genres = [genre for genre in raw_genres if isinstance(genre, str) and genre]
     year_from = interpretation.get("yearFrom")
     year_to = interpretation.get("yearTo")
-    items: list[dict[str, Any]] = []
-    for item_id in ordered_ids:
-        row = rows_by_id.get(item_id)
-        if row is None:
-            continue
-        if (row.kind or "").endswith(_NON_TOP_SUFFIXES) or row.parent_id is not None:
-            continue
+
+    def accept(row: MediaItem) -> bool:
         if kinds and not any(row.kind == kind or (row.kind or "").startswith(kind + ".") for kind in kinds):
-            continue
+            return False
         if genres and not set(genres) & set(row.genres or []):
-            continue
+            return False
         if isinstance(year_from, int) and (row.year is None or row.year < year_from):
-            continue
-        if isinstance(year_to, int) and (row.year is None or row.year > year_to):
-            continue
-        if not await item_accessible(db, row, user):
-            continue
-        items.append(item_brief(row))
-        if len(items) >= body.limit:
+            return False
+        return not (isinstance(year_to, int) and (row.year is None or row.year > year_to))
+
+    selected: list[MediaItem] = []
+    seen: set[str] = set()
+
+    async def collect(query: str, limit: int) -> None:
+        rows, _truncated = await _search_visible(
+            ctx,
+            db,
+            query,
+            user,
+            limit=limit,
+            top_only=True,
+            accept=accept,
+        )
+        for row in rows:
+            if row.id in seen:
+                continue
+            seen.add(row.id)
+            selected.append(row)
+            if len(selected) >= 60:
+                return
+
+    for keyword in interpretation.get("keywords") or []:
+        await collect(str(keyword), 30)
+        if len(selected) >= 60:
             break
+    if not selected:
+        await collect(body.q, max(body.limit, 20))
+
     return {
         "query": body.q,
         "interpretation": interpretation,
-        "items": items,
-        "total": len(items),
+        "items": [item_brief(row) for row in selected[: body.limit]],
+        "total": min(len(selected), body.limit),
     }
 
 
@@ -101,34 +169,24 @@ async def search_items(
     limit: int = Query(default=40, ge=1, le=100),
     offset: int = Query(default=0, ge=0, le=1000),
 ) -> dict[str, Any]:
-    ids = await ctx.search.search_ids(db, q, limit=offset + limit + 40)
-    rows: list[MediaItem] = []
-    if ids:
-        result = (
-            (await db.execute(select(MediaItem).where(MediaItem.id.in_(ids), MediaItem.deleted_at.is_(None))))
-            .scalars()
-            .all()
-        )
-        by_id = {row.id: row for row in result}
-        for item_id in ids:
-            row = by_id.get(item_id)
-            if row is None:
-                continue
-            if (row.kind or "").endswith(".season"):
-                continue
-            if kind and row.kind != kind and not (row.kind or "").startswith(kind + "."):
-                continue
-            if not await item_accessible(db, row, user):
-                continue
-            rows.append(row)
-    total = len(rows)
+    scan_limit = offset + limit + 40
+    rows, truncated = await _search_visible(
+        ctx,
+        db,
+        q,
+        user,
+        limit=scan_limit,
+        kind=kind,
+    )
     page = rows[offset : offset + limit]
+    has_more = len(rows) > offset + limit or (truncated and len(rows) <= offset + limit)
     return {
         "query": q,
         "items": [item_brief(row) for row in page],
-        "total": total,
+        "total": len(rows),
         "limit": limit,
         "offset": offset,
+        "hasMore": has_more,
     }
 
 
@@ -140,26 +198,16 @@ async def suggest(
     q: str = Query(min_length=1, max_length=100),
     limit: int = Query(default=8, ge=1, le=20),
 ) -> dict[str, Any]:
-    ids = await ctx.search.search_ids(db, q, limit=24)
-    if not ids:
-        return {"items": []}
-    rows = (
-        (await db.execute(select(MediaItem).where(MediaItem.id.in_(ids), MediaItem.deleted_at.is_(None))))
-        .scalars()
-        .all()
+    rows, _truncated = await _search_visible(
+        ctx,
+        db,
+        q,
+        user,
+        limit=limit,
+        top_only=True,
     )
-    by_id = {row.id: row for row in rows}
-    items: list[dict[str, Any]] = []
-    seen_libraries: set[str] = set()
-    for item_id in ids:
-        row = by_id.get(item_id)
-        if row is None or (row.kind or "").endswith(_NON_TOP_SUFFIXES):
-            continue
-        if row.parent_id is not None:
-            continue
-        if not await item_accessible(db, row, user):
-            continue
-        items.append(
+    return {
+        "items": [
             {
                 "id": row.id,
                 "title": row.title,
@@ -168,8 +216,6 @@ async def suggest(
                 "year": row.year,
                 "rating": round(row.rating_value, 1) if row.rating_value else None,
             }
-        )
-        _ = seen_libraries
-        if len(items) >= limit:
-            break
-    return {"items": items}
+            for row in rows
+        ]
+    }

@@ -625,7 +625,6 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
                     PlaybackState.position_ms > 3000,
                 )
                 .order_by(PlaybackState.updated_at.desc())
-                .limit(60)
             )
         )
         .scalars()
@@ -660,7 +659,6 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
                 select(Favorite.item_id)
                 .where(Favorite.user_id == user.id)
                 .order_by(Favorite.created_at.desc())
-                .limit(40)
             )
         )
         .scalars()

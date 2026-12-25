@@ -23,9 +23,12 @@ const items = ref<any[]>([])
 const extensions = ref<any[]>([])
 const kernelApi = ref('')
 const loading = ref(true)
+const error = ref('')
+const refreshError = ref('')
 const toggling = ref('')
 const search = ref('')
 const statusFilter = ref('all')
+let loadSeq = 0
 
 const filteredPlugins = computed(() => {
   const needle = search.value.trim().toLowerCase()
@@ -85,35 +88,50 @@ function typeLabel(type: string): string {
 }
 
 async function load(silent = false) {
+  const seq = ++loadSeq
   if (!silent) loading.value = true
   try {
     const res = await api('/admin/plugins')
+    if (seq !== loadSeq) return
     items.value = res.items
     extensions.value = res.extensions
     kernelApi.value = res.kernelApi
+    error.value = ''
+    refreshError.value = ''
   } catch (e) {
-    message.error(errorText(e))
+    if (seq !== loadSeq) return
+    const text = errorText(e)
+    if (items.value.length) refreshError.value = text
+    else error.value = text
+    message.error(text)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 onMounted(() => void load())
 
 async function reloadPlugins() {
+  if (loading.value || toggling.value) return
   loading.value = true
   try {
     const res = await api('/admin/plugins/reload', { method: 'POST' })
     items.value = res.items
     extensions.value = res.extensions
+    error.value = ''
+    refreshError.value = ''
     message.success(t('已重新扫描插件源'))
   } catch (e) {
-    message.error(errorText(e))
+    const text = errorText(e)
+    if (items.value.length) refreshError.value = text
+    else error.value = text
+    message.error(text)
   } finally {
     loading.value = false
   }
 }
 
 async function toggle(plugin: any) {
+  if (toggling.value) return
   toggling.value = plugin.id
   try {
     const action = plugin.enabled ? 'disable' : 'enable'
@@ -129,6 +147,7 @@ async function toggle(plugin: any) {
 }
 
 async function restart(plugin: any) {
+  if (toggling.value) return
   toggling.value = plugin.id
   try {
     const res = await api(`/admin/plugins/${plugin.id}/restart`, { method: 'POST' })
@@ -264,6 +283,16 @@ const extColumns = computed<DataTableColumns<any>>(() => [
       </div>
     </div>
 
+    <div v-if="error && !items.length" class="panel plugins-error">
+      <p>{{ t('加载失败：{error}', { error }) }}</p>
+      <n-button type="primary" @click="load()">{{ t('重试') }}</n-button>
+    </div>
+
+    <div v-if="refreshError" class="refresh-warning" role="status">
+      <span>{{ t('刷新失败：{error}', { error: refreshError }) }}</span>
+      <button class="link-btn" type="button" @click="load()">{{ t('重试') }}</button>
+    </div>
+
     <div class="filters panel">
       <n-input
         v-model:value="search"
@@ -300,6 +329,7 @@ const extColumns = computed<DataTableColumns<any>>(() => [
           <n-switch
             :value="plugin.enabled"
             :loading="toggling === plugin.id"
+            :disabled="!!toggling && toggling !== plugin.id"
             :aria-label="t('插件开关：{name}', { name: plugin.name })"
             size="small"
             @update:value="toggle(plugin)"
@@ -325,7 +355,7 @@ const extColumns = computed<DataTableColumns<any>>(() => [
 
         <footer class="plugin-card__foot">
           <n-button size="small" secondary @click="openConfig(plugin)"><template #icon><Puzzle :size="14" /></template>{{ t('配置') }}</n-button>
-          <n-button size="small" quaternary :disabled="!plugin.enabled" :loading="toggling === plugin.id" @click="restart(plugin)">{{ t('重启') }}</n-button>
+          <n-button size="small" quaternary :disabled="!plugin.enabled || (!!toggling && toggling !== plugin.id)" :loading="toggling === plugin.id" @click="restart(plugin)">{{ t('重启') }}</n-button>
           <span class="plugin-card__authors">{{ (plugin.authors || []).join(', ') }} · {{ plugin.license }}</span>
         </footer>
       </article>
@@ -395,6 +425,32 @@ const extColumns = computed<DataTableColumns<any>>(() => [
 </template>
 
 <style scoped>
+.plugins-error {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 30px 20px;
+  text-align: center;
+}
+.refresh-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  border-radius: 13px;
+  font-size: 12.5px;
+  color: #ffd98f;
+  background: rgba(246, 182, 75, 0.08);
+  border: 1px solid rgba(246, 182, 75, 0.24);
+}
+.link-btn {
+  border: 0;
+  background: none;
+  color: var(--sol-gold-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+}
 .filters {
   display: flex;
   flex-wrap: wrap;

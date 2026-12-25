@@ -79,6 +79,7 @@ const items = ref<StorageItem[]>([])
 const availablePlugins = ref<PluginOption[]>([])
 const loading = ref(true)
 const error = ref('')
+const refreshError = ref('')
 const modalOpen = ref(false)
 const editingId = ref<string | null>(null)
 const editingBuiltin = ref(false)
@@ -127,17 +128,25 @@ function configSummary(item: StorageItem): string {
   return keys.length ? keys.join(', ') : t('无配置项')
 }
 
+let loadSeq = 0
+
 async function load(silent = false) {
+  const seq = ++loadSeq
   if (!silent) loading.value = true
-  error.value = ''
   try {
     const res = await api('/admin/storages')
+    if (seq !== loadSeq) return
     items.value = res.items || []
     availablePlugins.value = res.availablePlugins || []
+    error.value = ''
+    refreshError.value = ''
   } catch (e) {
-    error.value = errorText(e)
+    if (seq !== loadSeq) return
+    const text = errorText(e)
+    if (items.value.length) refreshError.value = text
+    else error.value = text
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -285,6 +294,11 @@ async function remove(item: StorageItem) {
       </div>
     </div>
 
+    <div v-if="refreshError" class="refresh-warning" role="status">
+      <span>{{ t('刷新失败：{error}', { error: refreshError }) }}</span>
+      <button class="link-btn" type="button" @click="load()">{{ t('重试') }}</button>
+    </div>
+
     <div v-if="error" class="panel" style="text-align: center">
       <p style="margin-bottom: 10px">{{ error }}</p>
       <n-button @click="load()">{{ t('重试') }}</n-button>
@@ -407,6 +421,26 @@ async function remove(item: StorageItem) {
 </template>
 
 <style scoped>
+.refresh-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 9px 14px;
+  border-radius: 13px;
+  font-size: 12.5px;
+  color: #ffd98f;
+  background: rgba(246, 182, 75, 0.08);
+  border: 1px solid rgba(246, 182, 75, 0.24);
+}
+.link-btn {
+  border: 0;
+  background: none;
+  color: var(--sol-gold-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+}
 .storage-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));

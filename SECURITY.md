@@ -4,7 +4,7 @@
 
 | 版本 | 是否接收安全更新 |
 |---|---|
-| 0.1.x | ✅（当前 0.1.7） |
+| 0.1.x | ✅（当前 0.1.8） |
 
 ## 报告漏洞
 
@@ -22,7 +22,7 @@
 - **进程内插件是受信任代码**：官方插件随仓库维护；第三方进程内插件能够执行任意 Python 代码，请在启用前审阅来源与权限声明。落盘插件可声明 `runtime = "process"` 在独立子进程 + JSON-RPC 中运行，支持 bubblewrap 命名空间沙箱（不可用时回退 POSIX rlimits + `no_new_privs` + 最小环境）。
 - **权限声明**用于审阅与运行时兜底：插件出站 HTTP 受 `[permissions].net.outbound` 域名白名单限制（重定向逐跳校验，跨主机剥离凭据；`net.outbound_config` 仅放行管理员显式配置的 `http(s)` 主机）；插件数据库访问被限制在 `px_<plugin>_<hash>__` 前缀的命名空间内（哈希避免插件 ID 中 `.`/`-`/`_` 映射碰撞），词法校验会忽略字符串/注释并拒绝 `PRAGMA` / `ATTACH` / 多语句 / 括号表引用 / 跨命名空间 `RENAME` 等绕过。
 - **令牌**：access token 为短时效 JWT（默认 12 小时）；refresh token 仅存哈希、单次使用并轮换，签发新令牌时清理已撤销 / 过期记录，浏览器通过 `HttpOnly` Cookie 保存；个人 API Key 仅存 SHA-256 哈希并记录最近使用时间。
-- **密码**：Argon2id 哈希；登录端点内置按账号 + 对端地址的失败限流（5 次/5 分钟），初始化接口串行执行；公网部署仍建议在反向代理层启用额外限流并强制 HTTPS。
+- **密码**：Argon2id 哈希；登录端点内置按账号 + 对端地址的失败限流（5 次/5 分钟，失败跟踪表最多保留 512 个 key 并按最近失败时间清理过期项），登录/改密请求限制字段长度，初始化接口串行执行；公网部署仍建议在反向代理层启用额外限流并强制 HTTPS。
 - **安全响应头**：全局响应携带 `X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`、`Permissions-Policy`（禁用摄像头 / 麦克风 / 定位）与 `Referrer-Policy`；生产环境仍建议在反向代理层启用 HTTPS / HSTS 与额外限流。
 - **媒体文件**永远只读；管理侧删除媒体库不会触碰磁盘上的原始文件；公开分享页仅匿名开放公开库且无年龄限制（≤6）条目的图片 / 照片，受限与超龄内容始终要求登录与访问权限。
 - **原生壳**：Tauri 桌面壳进入设置页后仅锁定首次连接的服务器 origin，外部链接交给系统浏览器、同源新窗口留在应用内，远程页面不授予 Tauri IPC capability，设置页 CSP 为 `script-src 'self'`；初始化脚本只注入平台标识与受控的重配置动作 `window.__SOLUNE_SHELL__`，远程页面仍无法直接导航到本地 shell；Android 壳配置的服务 origin 与本地 `localhost` 可留在 WebView（`allowBackup=false`），其他外部链接交给系统浏览器，`SoluneNative` 桥的 `connect` / `clearLastUrl` / `getLastUrl` 仅接受本地设置或错误页调用，`openSetup` / `openExternal` / `saveFile` 仅接受当前服务器或本地页调用，服务器地址拒绝查询串 / 片段 / 非法端口与凭据并归一化，`saveFile` 限制文件名与 32 MiB 大小；iOS 壳因允许用户填写自托管局域网地址而放开 ATS，公网部署强烈建议 HTTPS，外部链接通过系统浏览器 / `SFSafariViewController` 打开，`SoluneFilePlugin` 仅通过系统文件导出面板保存数据。原生壳探测使用的 `/healthz` 仅返回 `status` 与 `version`，带 `Access-Control-Allow-Origin: *` 与 `Cache-Control: no-store`。

@@ -110,11 +110,17 @@ export function setMediaPosition(state: MediaPositionState | null): void {
   }
 }
 
-/** Register OS media-key handlers; returns a cleanup function that unregisters them. */
+interface InstalledEntry {
+  actions: Map<string, (details?: unknown) => void>
+}
+
+const handlerStacks = new WeakMap<object, InstalledEntry[]>()
+
+/** Register OS media-key handlers; returns a cleanup function that restores the previous owner. */
 export function installMediaActions(handlers: MediaActionHandlers): () => void {
   const session = mediaSession()
   if (!session || typeof session.setActionHandler !== 'function') return () => undefined
-  const installed: string[] = []
+  const entry: InstalledEntry = { actions: new Map() }
   for (const action of Object.keys(handlers) as Array<keyof MediaActionHandlers>) {
     const handler = handlers[action]
     if (typeof handler !== 'function') continue
@@ -127,18 +133,39 @@ export function installMediaActions(handlers: MediaActionHandlers): () => void {
     }
     try {
       session.setActionHandler(action, wrapped)
-      installed.push(action)
+      entry.actions.set(action, wrapped)
     } catch {
       /* the browser may not support every action */
     }
   }
+  if (!entry.actions.size) return () => undefined
+  let stack = handlerStacks.get(session)
+  if (!stack) {
+    stack = []
+    handlerStacks.set(session, stack)
+  }
+  stack.push(entry)
+  let disposed = false
   return () => {
-    for (const action of installed) {
+    if (disposed) return
+    disposed = true
+    const index = stack!.indexOf(entry)
+    if (index >= 0) stack!.splice(index, 1)
+    for (const action of entry.actions.keys()) {
+      let restore: ((details?: unknown) => void) | null = null
+      for (let i = stack!.length - 1; i >= 0; i -= 1) {
+        const previous = stack![i].actions.get(action)
+        if (previous) {
+          restore = previous
+          break
+        }
+      }
       try {
-        session.setActionHandler(action, null)
+        session.setActionHandler(action, restore)
       } catch {
         /* ignore */
       }
     }
+    if (!stack!.length) handlerStacks.delete(session)
   }
 }

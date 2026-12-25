@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -160,6 +161,7 @@ class MarketplaceService:
         self._index: dict[str, Any] | None = None
         self._index_source = ""
         self._fetched_at = 0.0
+        self._mutate_lock = asyncio.Lock()
 
     def _index_sources(self) -> list[str]:
         return [*self.ctx.settings.market_urls, *self.ctx.settings.market_mirrors]
@@ -355,41 +357,44 @@ class MarketplaceService:
         }
 
     async def install(self, plugin_id: str, version: str | None = None) -> dict[str, Any]:
-        index = await self.fetch_index()
-        entry = self._pick_entry(index.get("plugins", []), plugin_id, version)
-        self._check_signature(entry)
-        state = self.ctx.runtime.states.get(plugin_id)
-        if state is not None and state.source != "data-dir":
-            raise MarketError("内置插件不可被市场包覆盖")
-        return await self._install_entry(entry)
+        async with self._mutate_lock:
+            index = await self.fetch_index()
+            entry = self._pick_entry(index.get("plugins", []), plugin_id, version)
+            self._check_signature(entry)
+            state = self.ctx.runtime.states.get(plugin_id)
+            if state is not None and state.source != "data-dir":
+                raise MarketError("内置插件不可被市场包覆盖")
+            return await self._install_entry(entry)
 
     async def update(self, plugin_id: str) -> dict[str, Any]:
-        state = self.ctx.runtime.states.get(plugin_id)
-        if state is None:
-            raise MarketError("插件尚未安装")
-        if state.source != "data-dir":
-            raise MarketError("内置插件通过 Solune 版本更新，不支持市场更新")
-        index = await self.fetch_index()
-        entry = self._pick_entry(index.get("plugins", []), plugin_id, None)
-        if parse_semver(str(entry.get("version"))) <= parse_semver(state.record.version):
-            raise MarketError("已是最新版本")
-        self._check_signature(entry)
-        return await self._install_entry(entry)
+        async with self._mutate_lock:
+            state = self.ctx.runtime.states.get(plugin_id)
+            if state is None:
+                raise MarketError("插件尚未安装")
+            if state.source != "data-dir":
+                raise MarketError("内置插件通过 Solune 版本更新，不支持市场更新")
+            index = await self.fetch_index()
+            entry = self._pick_entry(index.get("plugins", []), plugin_id, None)
+            if parse_semver(str(entry.get("version"))) <= parse_semver(state.record.version):
+                raise MarketError("已是最新版本")
+            self._check_signature(entry)
+            return await self._install_entry(entry)
 
     async def uninstall(self, plugin_id: str) -> dict[str, Any]:
-        state = self.ctx.runtime.states.get(plugin_id)
-        if state is None:
-            raise MarketError("插件尚未安装")
-        if state.source != "data-dir":
-            raise MarketError("内置插件不可卸载")
-        path = Path(state.record.path) if state.record.path else None
-        await self.ctx.runtime.uninstall(plugin_id)
-        plugins_dir = self.ctx.settings.plugins_dir.resolve()
-        if path is not None:
-            resolved = path.resolve()
-            if resolved.parent == plugins_dir and resolved.exists():
-                shutil.rmtree(resolved, ignore_errors=True)
-        return {"ok": True, "pluginId": plugin_id}
+        async with self._mutate_lock:
+            state = self.ctx.runtime.states.get(plugin_id)
+            if state is None:
+                raise MarketError("插件尚未安装")
+            if state.source != "data-dir":
+                raise MarketError("内置插件不可卸载")
+            path = Path(state.record.path) if state.record.path else None
+            await self.ctx.runtime.uninstall(plugin_id)
+            plugins_dir = self.ctx.settings.plugins_dir.resolve()
+            if path is not None:
+                resolved = path.resolve()
+                if resolved.parent == plugins_dir and resolved.exists():
+                    shutil.rmtree(resolved, ignore_errors=True)
+            return {"ok": True, "pluginId": plugin_id}
 
     @staticmethod
     def sign_entry(entry: dict[str, Any], private_key: Any) -> dict[str, Any]:

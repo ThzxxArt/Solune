@@ -1076,6 +1076,11 @@ async def admin_delete_user(
     )
     for session_id in active_ids:
         await ctx.transcode.stop_session(str(session_id), mark_db=False)
+    # JSON allow-lists are not covered by database cascades; drop the deleted account id.
+    for library in (await db.execute(select(Library))).scalars().all():
+        allowed = [str(uid) for uid in (library.allowed_user_ids or [])]
+        if user.id in allowed:
+            library.allowed_user_ids = [uid for uid in allowed if uid != user.id]
     await db.execute(delete(Favorite).where(Favorite.user_id == user.id))
     await db.execute(delete(PlaybackState).where(PlaybackState.user_id == user.id))
     await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))

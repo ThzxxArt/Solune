@@ -52,23 +52,41 @@ function buildQuery(query?: Query): string {
 
 let refreshPromise: Promise<any | null> | null = null
 
+async function requestRefresh(): Promise<any | null> {
+  try {
+    const res = await fetch(`${API_BASE}/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: '{}',
+    })
+    if (!res.ok) return null
+    const data = await res.json()
+    if (data?.accessToken) tokenStore.set(data.accessToken)
+    return data
+  } catch {
+    return null
+  }
+}
+
 export async function refreshSession(): Promise<any | null> {
   if (!refreshPromise) {
+    const beforeToken = tokenStore.get()
     refreshPromise = (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/auth/refresh`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: '{}',
-        })
-        if (!res.ok) return null
-        const data = await res.json()
-        if (data?.accessToken) tokenStore.set(data.accessToken)
-        return data
-      } catch {
-        return null
+      const locks = typeof navigator !== 'undefined' ? (navigator as any).locks : null
+      if (locks?.request) {
+        try {
+          return await locks.request('solune-admin-auth-refresh', async () => {
+            // Another admin tab may already have rotated the cookie/token while this tab waited.
+            const current = tokenStore.get()
+            if (current && current !== beforeToken) return { accessToken: current }
+            return requestRefresh()
+          })
+        } catch {
+          /* Web Locks unavailable or rejected: fall back to a direct refresh. */
+        }
       }
+      return requestRefresh()
     })().finally(() => {
       refreshPromise = null
     })

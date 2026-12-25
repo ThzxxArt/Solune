@@ -90,6 +90,23 @@ describe('SearchView', () => {
     expect(wrapper.find('.search-more').exists()).toBe(false)
   })
 
+  it('honours backend hasMore even when total equals the loaded count', async () => {
+    const { wrapper } = await mountView('/search?q=more', async (path, options) => {
+      if (path === '/search' && options?.query?.offset === undefined) {
+        return { items: [mixedItems[0]], total: 1, hasMore: true }
+      }
+      if (path === '/search') {
+        return { items: [mixedItems[1]], total: 2, hasMore: false }
+      }
+      return {}
+    })
+    expect(wrapper.find('.search-more').exists()).toBe(true)
+    await wrapper.find('.search-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.pcard')).toHaveLength(2)
+    expect(wrapper.find('.search-more').exists()).toBe(false)
+  })
+
   it('ignores a stale load-more response after the query changes', async () => {
     let resolveMore!: (v: any) => void
     let searchCalls = 0

@@ -335,6 +335,19 @@ describe('ShortsView', () => {
     expect(wrapper.find('.shorts-title').text()).toBe('短视频一')
   })
 
+  it('shows the retry overlay when the video element reports an error', async () => {
+    const { wrapper } = await mountView()
+    await flushPromises()
+    await flushPromises()
+    await wrapper.find('video').trigger('error')
+    expect(wrapper.find('.shorts-play-error').exists()).toBe(true)
+    expect(wrapper.find('.shorts-play-error').text()).toContain('视频加载失败')
+    await wrapper.find('.shorts-play-error button').trigger('click')
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('.shorts-play-error').exists()).toBe(false)
+  })
+
   it('ignores duplicate favorite requests while a toggle is pending', async () => {
     let resolveFavorite!: (v: any) => void
     let calls = 0

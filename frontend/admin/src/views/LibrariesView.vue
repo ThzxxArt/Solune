@@ -26,6 +26,7 @@ const storages = ref<{ id: string; pluginId: string; name: string; enabled: bool
 const users = ref<{ id: string; username: string; displayName?: string; role?: string }[]>([])
 const loading = ref(true)
 const error = ref('')
+const refreshError = ref('')
 const modalOpen = ref(false)
 const editingId = ref<string | null>(null)
 const saving = ref(false)
@@ -87,18 +88,26 @@ function splitPatterns(text: string): string[] {
     .filter(Boolean)
 }
 
+let loadSeq = 0
+
 async function load(silent = false) {
+  const seq = ++loadSeq
   if (!silent) loading.value = true
   try {
     const res = await api('/admin/libraries')
+    if (seq !== loadSeq) return
     items.value = res.items
     kinds.value = res.kinds
     storages.value = res.storages || []
     error.value = ''
+    refreshError.value = ''
   } catch (e) {
-    if (!silent || !items.value.length) error.value = errorText(e)
+    if (seq !== loadSeq) return
+    const text = errorText(e)
+    if (!silent || !items.value.length) error.value = text
+    else refreshError.value = text
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -229,6 +238,11 @@ function scanPercent(job: any): number {
         <n-button secondary :loading="loading" @click="load()"><template #icon><RefreshCw :size="15" /></template>{{ t('刷新') }}</n-button>
         <n-button type="primary" @click="openCreate"><template #icon><FolderPlus :size="16" /></template>{{ t('新建媒体库') }}</n-button>
       </div>
+    </div>
+
+    <div v-if="refreshError" class="refresh-warning" role="status">
+      <span>{{ t('自动刷新失败：{error}', { error: refreshError }) }}</span>
+      <button class="link-btn" type="button" @click="load(true)">{{ t('重试') }}</button>
     </div>
 
     <div v-if="error" class="panel" style="text-align: center">
@@ -379,6 +393,26 @@ function scanPercent(job: any): number {
 </template>
 
 <style scoped>
+.refresh-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 9px 14px;
+  border-radius: 13px;
+  font-size: 12.5px;
+  color: #ffd98f;
+  background: rgba(246, 182, 75, 0.08);
+  border: 1px solid rgba(246, 182, 75, 0.24);
+}
+.link-btn {
+  border: 0;
+  background: none;
+  color: var(--sol-gold-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+}
 .empty-libs {
   display: flex;
   flex-direction: column;

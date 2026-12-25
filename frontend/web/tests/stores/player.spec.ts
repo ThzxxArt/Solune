@@ -437,6 +437,21 @@ describe('usePlayerStore', () => {
     expect(audio.play).toHaveBeenCalled()
   })
 
+  it('pauses music only when audio playback is active', async () => {
+    const player = usePlayerStore(pinia)
+    player.pause()
+    expect(MockAudio.instances).toHaveLength(0)
+
+    await player.playQueue([t1], 0)
+    const audio = lastAudio()
+    audio.paused = false
+    player.pause()
+    expect(audio.pause).toHaveBeenCalledTimes(1)
+    audio.paused = true
+    player.pause()
+    expect(audio.pause).toHaveBeenCalledTimes(1)
+  })
+
   it('navigates next/prev with wrap, restart threshold and empty queue', async () => {
     const player = usePlayerStore(pinia)
     await player.prev()

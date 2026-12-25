@@ -30,19 +30,24 @@ const failed = ref('')
 const refreshError = ref('')
 const stopping = ref('')
 let timer: number | undefined
+let loadSeq = 0
 
 async function load(silent = false) {
+  const seq = ++loadSeq
   if (!silent) loading.value = true
   try {
-    data.value = await api('/admin/overview')
+    const data_ = await api('/admin/overview')
+    if (seq !== loadSeq) return
+    data.value = data_
     failed.value = ''
     refreshError.value = ''
   } catch (e) {
+    if (seq !== loadSeq) return
     const text = e instanceof Error ? e.message : t('加载失败')
     if (silent && data.value) refreshError.value = text
     else failed.value = text
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

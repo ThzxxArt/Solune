@@ -1,7 +1,7 @@
 {
   "name": "solune-frontend",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Solune (拾光) frontends — user web app & admin console",
   "packageManager": "pnpm@10.0.0",
   "pnpm": {

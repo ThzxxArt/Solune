@@ -56,6 +56,8 @@ const password = reactive({ current: '', next: '', confirm: '' })
 const savingPassword = ref(false)
 
 const apiKeys = ref<any[]>([])
+const keysLoading = ref(false)
+const keysError = ref('')
 const newKeyName = ref('')
 const createdKey = ref('')
 const creatingKey = ref(false)
@@ -153,6 +155,7 @@ async function chooseLocale(next: 'zh-CN' | 'en') {
 }
 
 async function saveName() {
+  if (savingName.value) return
   const value = nameDraft.value.trim()
   if (!value) {
     ui.toast(t('昵称不能为空'), 'info')
@@ -170,6 +173,7 @@ async function saveName() {
 }
 
 async function changePassword() {
+  if (savingPassword.value) return
   if (!password.current || !password.next) {
     ui.toast(t('请填写当前密码与新密码'), 'info')
     return
@@ -201,15 +205,21 @@ async function changePassword() {
 }
 
 async function loadKeys() {
+  if (keysLoading.value) return
+  keysLoading.value = true
+  keysError.value = ''
   try {
     const res = await api('/auth/me/api-keys')
     apiKeys.value = res.items || []
-  } catch {
-    /* API keys are optional */
+  } catch (e) {
+    keysError.value = errorMessage(e)
+  } finally {
+    keysLoading.value = false
   }
 }
 
 async function createKey() {
+  if (creatingKey.value) return
   const name = newKeyName.value.trim()
   if (!name) {
     ui.toast(t('请为密钥起一个名字'), 'info')
@@ -490,7 +500,13 @@ async function restartOnboarding() {
         <button class="btn btn-ghost" type="submit" :disabled="creatingKey"><KeyRound :size="16" /> {{ t('创建密钥') }}</button>
       </form>
 
-      <ul v-if="apiKeys.length" class="key-list">
+      <p v-if="keysError" class="keys-error" role="alert">
+        <span>{{ t('密钥加载失败：{error}', { error: keysError }) }}</span>
+        <button class="btn btn-ghost btn-sm" type="button" :disabled="keysLoading" @click="loadKeys">
+          {{ keysLoading ? t('加载中…') : t('重试') }}
+        </button>
+      </p>
+      <ul v-else-if="apiKeys.length" class="key-list">
         <li v-for="key in apiKeys" :key="key.id" class="key-item">
           <span class="key-item__icon"><KeyRound :size="16" /></span>
           <div class="key-item__text">
@@ -974,6 +990,20 @@ async function restartOnboarding() {
   display: grid;
   gap: 8px;
   margin-top: 16px;
+}
+.keys-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  color: #ffb3b3;
+  background: rgba(242, 109, 109, 0.1);
+  border: 1px solid rgba(242, 109, 109, 0.28);
 }
 .key-item {
   display: flex;

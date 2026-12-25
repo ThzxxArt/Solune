@@ -156,6 +156,26 @@ describe('media session wrapper', () => {
     for (const action of actions) expect(session.handlers.get(action)).toBeNull()
   })
 
+  it('restores the previous owner handlers when a newer player detaches', () => {
+    const session = installFakeSession()
+    const firstPlay = vi.fn()
+    const secondPlay = vi.fn()
+    const disposeFirst = installMediaActions({ play: firstPlay })
+    const disposeSecond = installMediaActions({ play: secondPlay })
+
+    session.handlers.get('play')!({})
+    expect(secondPlay).toHaveBeenCalledTimes(1)
+    expect(firstPlay).not.toHaveBeenCalled()
+
+    disposeSecond()
+    expect(session.handlers.get('play')).not.toBeNull()
+    session.handlers.get('play')!({})
+    expect(firstPlay).toHaveBeenCalledTimes(1)
+
+    disposeFirst()
+    expect(session.handlers.get('play')).toBeNull()
+  })
+
   it('ignores handler errors, non-function entries and unavailable action APIs', () => {
     const session = installFakeSession()
     const dispose = installMediaActions({
