@@ -7,6 +7,7 @@ prefix-indexed pinyin columns).
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -218,13 +219,18 @@ class SearchService:
         return found
 
     async def _like_ids(self, session: AsyncSession, query: str, limit: int) -> list[str]:
+        needle = query.lower()
+        like = like_contains(needle)
+        escaped_json = json.dumps(needle, ensure_ascii=True)[1:-1]
+        like_json = like_contains(escaped_json)
         rows = await session.execute(
             text(
                 "SELECT id FROM media_items WHERE deleted_at IS NULL AND ("
                 "lower(title) LIKE :like ESCAPE '!' OR lower(coalesce(original_title, '')) LIKE :like ESCAPE '!' "
-                "OR lower(coalesce(CAST(aliases AS TEXT), '')) LIKE :like ESCAPE '!') LIMIT :lim"
+                "OR lower(coalesce(CAST(aliases AS TEXT), '')) LIKE :like ESCAPE '!' "
+                "OR lower(coalesce(CAST(aliases AS TEXT), '')) LIKE :like_json ESCAPE '!') LIMIT :lim"
             ),
-            {"like": like_contains(query.lower()), "lim": limit},
+            {"like": like, "like_json": like_json, "lim": limit},
         )
         return [str(r[0]) for r in rows.all()]
 

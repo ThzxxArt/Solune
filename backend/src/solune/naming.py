@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass, field
 
@@ -12,6 +13,34 @@ from pypinyin import Style, lazy_pinyin
 from .plugins.registry import ExtensionRegistry
 
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+_T2S_CONVERTER = None
+_T2S_UNAVAILABLE = False
+_T2S_LOCK = threading.Lock()
+
+
+def _to_simplified(text: str) -> str:
+    """Convert Traditional Chinese titles to Simplified so scraping and sorting stay symmetric."""
+
+    global _T2S_CONVERTER, _T2S_UNAVAILABLE
+    if not text or _T2S_UNAVAILABLE:
+        return text
+    if _T2S_CONVERTER is None:
+        with _T2S_LOCK:
+            if _T2S_CONVERTER is None and not _T2S_UNAVAILABLE:
+                try:
+                    import opencc
+
+                    _T2S_CONVERTER = opencc.OpenCC("t2s")
+                except Exception:
+                    _T2S_UNAVAILABLE = True
+    if _T2S_CONVERTER is None:
+        return text
+    try:
+        return str(_T2S_CONVERTER.convert(text))
+    except Exception:
+        return text
+
+
 _UNIT_DIGITS = {
     "零": 0,
     "〇": 0,
@@ -28,10 +57,10 @@ _UNIT_DIGITS = {
 }
 _UNIT_VALUES = {"十": 10, "百": 100, "千": 1000}
 _RELEASE_TAG_RE = re.compile(
-    r"(?i)[.\s_\[\(【]+(?:1080p|2160p|720p|480p|4k|8k|uhd|bluray|blu-ray|bdrip|web-dl|webrip|web|hdtv|"
+    r"(?i)[.\s_\[\(【（]+(?:1080p|2160p|720p|480p|4k|8k|uhd|bluray|blu-ray|bdrip|web-dl|webrip|web|hdtv|"
     r"remux|hdrip|dvdrip|x264|x265|h\.?264|h\.?265|hevc|avc|av1|10bit|8bit|hdr|dv|dovi|aac|ac3|eac3|"
     r"dts(?:-hd)?|truehd|flac|mp3|proper|repack|internal|(?:19|20)\d{2}|国语|粤语|中字|中文字幕|中英双字|中英字幕|"
-    r"简繁|简繁日|简繁内封|简日|繁日|内封|外挂|双语|高清|超清|蓝光|国语中字)(?=[.\s_\-\[\]\(\)]|$)"
+    r"简繁|简繁日|简繁内封|简日|繁日|内封|外挂|双语|高清|超清|蓝光|国语中字)(?=[.\s_\-\[\]\(\)）】]|$)"
 )
 
 
@@ -84,7 +113,7 @@ def pinyin_index(text: str) -> tuple[str, str]:
     """Return ``(full_pinyin, initials)`` for search, ASCII lowercase only."""
 
     try:
-        syllables = lazy_pinyin(text, style=Style.NORMAL, errors="ignore")
+        syllables = lazy_pinyin(text, style=Style.NORMAL, errors="default")
     except Exception:
         return "", ""
     cleaned = [re.sub(r"[^a-z0-9]", "", s.lower()) for s in syllables]
@@ -93,7 +122,7 @@ def pinyin_index(text: str) -> tuple[str, str]:
 
 
 def normalize_title(title: str) -> str:
-    text = unicodedata.normalize("NFKC", title).lower()
+    text = _to_simplified(unicodedata.normalize("NFKC", str(title or ""))).lower()
     return re.sub(r"[\s\-_.·:：,，。/\\'\"!?！？()（）\[\]【】《》]+", "", text)
 
 
@@ -124,7 +153,9 @@ def parse_season_dir(name: str) -> int | None:
 
 
 def is_special_dir(name: str) -> bool:
-    return bool(re.match(r"(?i)^(specials?|extras?|ova|oad|花絮|特典|番外)$", name.strip()))
+    return bool(
+        re.match(r"(?i)^(specials?|extras?|sps?|ova|oad|花絮|特典|番外篇?|特别篇|特別篇)$", name.strip())
+    )
 
 
 def normalize_date(value: str) -> str | None:

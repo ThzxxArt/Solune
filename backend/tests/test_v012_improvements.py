@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from types import SimpleNamespace
 from typing import Any
@@ -185,7 +186,13 @@ def test_search_like_casts_json_aliases_for_both_dialects():
     ids = asyncio.run(SearchService()._like_ids(session, "让子弹飞", 10))
     assert ids == ["item-like"]
     sql, params = session.calls[0]
-    assert "CAST(aliases AS TEXT)" in sql and params == {"like": "%让子弹飞%", "lim": 10}
+    escaped_json = json.dumps("让子弹飞", ensure_ascii=True)[1:-1]
+    assert "CAST(aliases AS TEXT)" in sql
+    assert params == {
+        "like": "%让子弹飞%",
+        "like_json": f"%{escaped_json}%",
+        "lim": 10,
+    }
 
 
 def test_external_ids_normalized_and_used_for_movie_subtitle_search(admin_client, movie_library):

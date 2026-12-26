@@ -71,11 +71,13 @@ class BarkChannel:
                 return False
             try:
                 data = response.json()
-                code = (
-                    int(data.get("code")) if isinstance(data, dict) and data.get("code") is not None else 200
-                )
+                if not isinstance(data, dict) or data.get("code") is None:
+                    raise ValueError("missing bark code")
+                code = int(data["code"])
             except Exception:
-                code = 200
+                self.deliveries += 1
+                self.ctx.logger.warning("bark delivery returned an invalid response")
+                return False
             self.deliveries += 1
             if code not in (0, 200):
                 self.ctx.logger.warning("bark delivery rejected", code=code)

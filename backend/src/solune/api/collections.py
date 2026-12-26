@@ -315,7 +315,7 @@ async def add_collection_item(
             {
                 "collection_id": collection.id,
                 "item_id": item.id,
-                "position": int(max_position or -1) + 1,
+                "position": int(max_position) + 1,
                 "added_at": utcnow(),
             },
             index_elements=[CollectionItem.collection_id, CollectionItem.item_id],

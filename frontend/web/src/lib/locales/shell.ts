@@ -101,6 +101,7 @@ const dict: Record<string, string> = {
   // API & media helpers
   '无法连接到 Solune 服务，请确认服务已启动': 'Unable to reach the Solune service. Please make sure it is running.',
   '请求失败（{status}）': 'Request failed ({status})',
+  '服务器返回了无法解析的响应': 'The server returned a response that could not be parsed',
   '发生了未知错误': 'An unknown error occurred',
   '{hours} 小时 {minutes} 分钟': '{hours} hr {minutes} min',
   '{hours} 小时': '{hours} hr',

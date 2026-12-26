@@ -73,9 +73,11 @@ class WecomChannel:
             except Exception:
                 data = None
             self.deliveries += 1
-            if isinstance(data, dict) and data.get("errcode") not in (None, 0):
+            if not isinstance(data, dict) or data.get("errcode") not in {0, "0"}:
                 self.ctx.logger.warning(
-                    "wecom delivery rejected", errcode=data.get("errcode"), errmsg=data.get("errmsg")
+                    "wecom delivery rejected",
+                    errcode=data.get("errcode") if isinstance(data, dict) else None,
+                    errmsg=data.get("errmsg") if isinstance(data, dict) else None,
                 )
                 return False
             return True

@@ -15,7 +15,7 @@ from solune_plugin_sdk import (
     PluginContext,
 )
 
-USER_AGENT = "Solune/0.1.14 (https://github.com/ThzxxArt/Solune)"
+USER_AGENT = "Solune/0.1.15 (https://github.com/ThzxxArt/Solune)"
 SUBJECT_TYPE_ANIME = 2
 SUBJECT_TYPE_LIVE_ACTION = 6
 SUBJECT_TYPES_BY_KIND = {

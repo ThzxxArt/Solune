@@ -47,6 +47,30 @@ def _origin(parsed: Any) -> tuple[str, str, int | None]:
     return scheme, host, port
 
 
+def _normalized_url_path(path: str) -> str:
+    """Decode and collapse a URL path while rejecting traversal segments."""
+
+    raw = str(path or "")
+    if any(ch in raw for ch in "\x00\r\n\\"):
+        raise ValueError("WebDAV 路径包含非法字符")
+    decoded = raw
+    for _ in range(3):
+        next_decoded = unquote(decoded)
+        if next_decoded == decoded:
+            break
+        decoded = next_decoded
+    if any(ch in decoded for ch in "\x00\r\n\\"):
+        raise ValueError("WebDAV 路径包含非法字符")
+    parts: list[str] = []
+    for part in decoded.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError("WebDAV 路径不允许包含 ..")
+        parts.append(part)
+    return "/" + "/".join(parts)
+
+
 def _safe_rel_path(value: str) -> str | None:
     if not value or "\x00" in value or "\r" in value or "\n" in value:
         return None
@@ -71,9 +95,12 @@ def parse_multistatus(
         raise ValueError(f"WebDAV 返回了无效的 XML：{exc}") from exc
     base_parsed = urlparse(base_url)
     base_origin = _origin(base_parsed)
-    root_prefix = (
-        unquote(urlparse(root_path).path).rstrip("/") if "://" in root_path else root_path.rstrip("/")
-    )
+    if "://" in root_path:
+        root_prefix = _normalized_url_path(urlparse(root_path).path)
+    else:
+        root_prefix = _normalized_url_path("/" + root_path.lstrip("/"))
+    if root_prefix == "/":
+        root_prefix = ""
     out: list[tuple[str, str, bool, int, float]] = []
     seen_rels: set[str] = set()
     for response in root.iter():
@@ -140,9 +167,12 @@ class WebdavBackend(RemoteCacheBackend):
         parsed_url = urlparse(url)
         if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
             raise ValueError("WebDAV 存储 url 必须是有效的 http(s) 地址")
+        if parsed_url.query or parsed_url.fragment:
+            raise ValueError("WebDAV 存储 url 不能包含查询或片段")
         self.url = url
         self.base_url = url + "/"
         self._origin = _origin(parsed_url)
+        self.base_path = _normalized_url_path(parsed_url.path)
         if client is not None:
             self.client = client
         else:
@@ -169,19 +199,20 @@ class WebdavBackend(RemoteCacheBackend):
         raw = root_path.strip()
         if any(ch in raw for ch in "?#\x00\r\n\\"):
             raise ValueError("WebDAV 路径包含非法字符")
-        base_path = urlparse(self.url).path.rstrip("/")
+        base_path = self.base_path.rstrip("/")
         if raw.startswith("http://") or raw.startswith("https://"):
             parsed = urlparse(raw)
             if _origin(parsed) != self._origin:
                 raise ValueError("WebDAV 路径不能指向其它主机")
-            parsed_path = parsed.path.rstrip("/") or "/"
+            if parsed.query or parsed.fragment:
+                raise ValueError("WebDAV 路径不能包含查询或片段")
+            parsed_path = _normalized_url_path(parsed.path)
             if base_path and parsed_path != base_path and not parsed_path.startswith(base_path + "/"):
                 raise ValueError("WebDAV 路径必须位于配置的根目录内")
             return raw.rstrip("/") + "/"
-        parts = [part for part in raw.split("/") if part not in ("", ".")]
-        if any(part == ".." for part in parts):
-            raise ValueError("WebDAV 路径不允许包含 ..")
-        return f"{self.url}/{'/'.join(parts)}" if parts else f"{self.url}/"
+        normalized = _normalized_url_path("/" + raw.lstrip("/"))
+        relative = normalized.lstrip("/")
+        return f"{self.url}/{relative}" if relative else f"{self.url}/"
 
     def _propfind(self, url: str, *, depth: str = "1") -> Any:
         return self.client.request(
@@ -233,10 +264,17 @@ class WebdavBackend(RemoteCacheBackend):
         parsed = urlparse(remote_id)
         if parsed.scheme not in {"http", "https"} or _origin(parsed) != self._origin:
             raise RuntimeError("WebDAV 下载地址不在当前服务器范围内")
-        base_path = urlparse(self.url).path.rstrip("/")
-        remote_path = parsed.path.rstrip("/") or "/"
+        if parsed.query or parsed.fragment:
+            raise RuntimeError("WebDAV 下载地址包含非法查询或片段")
+        base_path = self.base_path.rstrip("/")
+        try:
+            remote_path = _normalized_url_path(parsed.path)
+        except ValueError as exc:
+            raise RuntimeError(f"WebDAV 下载地址不合法：{exc}") from exc
         if base_path and remote_path != base_path and not remote_path.startswith(base_path + "/"):
             raise RuntimeError("WebDAV 下载地址不在配置的根目录内")
+        if remote_path == base_path:
+            raise RuntimeError("WebDAV 下载地址不能指向根目录")
         with self.client.stream("GET", remote_id) as response:
             if response.status_code != 200:
                 raise RuntimeError(f"WebDAV 下载失败（HTTP {response.status_code}）")

@@ -85,7 +85,7 @@ async function refreshSessionWithStatus(): Promise<RefreshOutcome> {
       const locks = typeof navigator !== 'undefined' ? (navigator as any).locks : null
       if (locks?.request) {
         try {
-          return await locks.request('solune-admin-auth-refresh', async (): Promise<RefreshOutcome> => {
+          return await locks.request('solune-auth-refresh', async (): Promise<RefreshOutcome> => {
             // Another admin tab may already have rotated the cookie/token while this tab waited.
             const current = tokenStore.get()
             if (current && current !== beforeToken) {

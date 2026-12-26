@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import secrets
 from pathlib import Path
@@ -134,17 +135,45 @@ class Settings(BaseSettings):
 
     # ---- secret -------------------------------------------------------------
 
+    def _read_secret(self) -> str:
+        try:
+            return self.secret_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
     def resolve_secret(self) -> str:
         """Return the signing secret, generating and persisting one on first run."""
 
         if self.secret_key:
             return self.secret_key
-        if self.secret_file.exists():
-            value = self.secret_file.read_text(encoding="utf-8").strip()
-            if value:
-                return value
+        existing = self._read_secret()
+        if existing:
+            return existing
+        self.secret_file.parent.mkdir(parents=True, exist_ok=True)
         value = secrets.token_urlsafe(48)
-        self.secret_file.write_text(value, encoding="utf-8")
-        with contextlib.suppress(OSError):
-            self.secret_file.chmod(0o600)
-        return value
+        tmp = self.secret_file.with_name(f".{self.secret_file.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(value)
+                handle.flush()
+                with contextlib.suppress(OSError):
+                    os.fsync(handle.fileno())
+            try:
+                # Atomic exclusive publish: concurrent first starts read the same winning secret.
+                os.link(tmp, self.secret_file)
+            except FileExistsError:
+                winner = self._read_secret()
+                if winner:
+                    return winner
+                with contextlib.suppress(OSError):
+                    self.secret_file.unlink()
+                with contextlib.suppress(OSError):
+                    os.link(tmp, self.secret_file)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.replace(tmp, self.secret_file)
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+        return self._read_secret() or value

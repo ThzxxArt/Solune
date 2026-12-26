@@ -120,11 +120,16 @@ def test_plugin_db_guard_blocks_comma_joins_and_temp_triggers():
     assert db._prepare("SELECT a.id, b.id FROM {p}a a, {p}b b WHERE a.id = b.id")
     assert db._prepare("SELECT * FROM {p}notes WHERE id IN (SELECT id FROM {p}notes)")
     assert db._prepare("CREATE TEMP TABLE {p}scratch (id INTEGER PRIMARY KEY)")
-    assert db._prepare("CREATE UNIQUE INDEX idx_unique_title ON {p}notes (title)")
+    assert db._prepare("CREATE UNIQUE INDEX {p}idx_unique_title ON {p}notes (title)")
     for statement in (
         "SELECT * FROM {p}notes, users",
         "SELECT * FROM {p}notes n, main.libraries l",
         'SELECT * FROM {p}notes, "users"',
+        "SELECT * FROM ({p}notes, users)",
+        "SELECT * FROM ({p}notes, main.libraries)",
+        "SELECT * FROM (({p}notes, users))",
+        "CREATE UNIQUE INDEX idx_unique_title ON {p}notes (title)",
+        "DROP INDEX ix_items_library_kind",
         "CREATE TEMP TRIGGER evil AFTER INSERT ON {p}notes BEGIN DELETE FROM users; END",
         "CREATE TEMP VIEW evil AS SELECT * FROM {p}notes",
         "CREATE TEMP TABLE stolen AS SELECT * FROM users",

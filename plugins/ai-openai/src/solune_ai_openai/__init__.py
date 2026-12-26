@@ -12,7 +12,7 @@ from solune_plugin_sdk import Plugin, PluginContext
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 ALLOWED_KINDS = ["movie", "series", "variety", "short_drama", "short_video", "music", "photo"]
-MAX_CHUNK_CHARS = 120_000
+MAX_CHUNK_CHARS = 30_000
 INTERPRET_CACHE_TTL = 7 * 86400
 SEARCH_SYSTEM_PROMPT = (
     "你是 Solune 媒体库的搜索助手。把用户的中文自然语言需求转换成严格的 JSON 对象，不要输出解释或 Markdown。"
@@ -149,11 +149,11 @@ def merge_vtt_chunks(chunks: list[str]) -> str:
     """Combine translated WebVTT chunks into one document without duplicate headers."""
 
     parts: list[str] = []
-    for index, chunk in enumerate(chunks):
+    for chunk in chunks:
         cleaned = ensure_webvtt(chunk)
         if not cleaned:
             continue
-        if index == 0:
+        if not parts:
             parts.append(cleaned)
             continue
         lines = cleaned.split("\n")

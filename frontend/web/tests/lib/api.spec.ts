@@ -177,6 +177,15 @@ describe('api()', () => {
     await expect(api('/value')).resolves.toEqual({ value: 42 })
   })
 
+  it('wraps non-JSON success responses in an ApiError', async () => {
+    fetchMock.mockResolvedValueOnce(mockResponse({ status: 200, text: '<html>proxy page</html>' }))
+    await expect(api('/value')).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 200,
+      code: 'invalid_response',
+    })
+  })
+
   it('throws network_error ApiError when fetch rejects', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     await expect(api('/x')).rejects.toMatchObject({

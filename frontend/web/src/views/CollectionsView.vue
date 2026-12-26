@@ -22,16 +22,26 @@ const saving = ref(false)
 const importing = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
 
+let loadSeq = 0
+
+function invalidateLoad() {
+  // Any still-pending initial list response must not overwrite a newer local mutation.
+  loadSeq += 1
+  loading.value = false
+}
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
     const res = await api<{ items: Collection[] }>('/me/collections')
+    if (seq !== loadSeq) return
     items.value = res.items || []
   } catch (e) {
-    error.value = errorMessage(e)
+    if (seq === loadSeq) error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -49,6 +59,7 @@ async function create() {
       method: 'POST',
       body: { name, description: newDesc.value.trim() },
     })
+    invalidateLoad()
     items.value = [res.collection, ...items.value]
     newName.value = ''
     newDesc.value = ''
@@ -65,6 +76,7 @@ async function remove(collection: Collection) {
   if (!window.confirm(t('确定删除片单「{name}」吗？（不会删除作品本身）', { name: collection.name }))) return
   try {
     await api(`/me/collections/${collection.id}`, { method: 'DELETE' })
+    invalidateLoad()
     items.value = items.value.filter((entry) => entry.id !== collection.id)
     ui.toast(t('片单已删除'), 'success')
   } catch (e) {
@@ -114,6 +126,7 @@ async function onImportFile(event: Event) {
         items: payload.items || [],
       },
     })
+    invalidateLoad()
     items.value = [res.collection, ...items.value]
     ui.toast(
       t('已导入片单「{name}」，匹配 {matched}/{total} 部作品', {

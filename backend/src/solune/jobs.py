@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, datetime, timedelta
+from enum import Enum
+from pathlib import PurePath
 from typing import Any
 
 import structlog
@@ -19,6 +22,43 @@ from .models import Job, utcnow
 logger = structlog.get_logger("solune.jobs")
 
 JobHandler = Callable[[dict[str, Any], "JobContext"], Awaitable[dict[str, Any] | None]]
+MAX_ERROR_CHARS = 2000
+
+
+def _json_safe(value: Any, depth: int = 0) -> Any:
+    """Convert handler results into bounded JSON-compatible values before persisting."""
+
+    if depth > 6:
+        return str(value)[:500]
+    if value is None or isinstance(value, (str, int, bool)):
+        return value[:2000] if isinstance(value, str) else value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Enum):
+        return _json_safe(value.value, depth + 1)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, PurePath):
+        return str(value)[:2000]
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for index, (key, item) in enumerate(value.items()):
+            if index >= 500:
+                break
+            out[str(key)[:256]] = _json_safe(item, depth + 1)
+        return out
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_json_safe(item, depth + 1) for item in list(value)[:500]]
+    return str(value)[:2000]
+
+
+def _safe_result(result: Any) -> dict[str, Any]:
+    if result is None:
+        return {}
+    if isinstance(result, dict):
+        safe = _json_safe(result)
+        return safe if isinstance(safe, dict) else {}
+    return {"value": _json_safe(result)}
 
 
 class JobCancelled(Exception):
@@ -372,6 +412,11 @@ class JobQueue:
                 semaphore = asyncio.Semaphore(max(1, int(spec.max_concurrent or 1)))
                 self._type_sems[spec.type] = semaphore
             async with semaphore:
+                if job.id in self._cancelled:
+                    # Cancelled while queued behind the per-type concurrency limit: never run it.
+                    self._cancelled.discard(job.id)
+                    await self.update_job(job.id, status="cancelled", message="已取消", finished_at=utcnow())
+                    return
                 result = await spec.handler(job.payload, ctx)
             if job.id in self._cancelled:
                 # Cancellation requested while running wins even when the handler ignored checkpoints.
@@ -385,7 +430,7 @@ class JobQueue:
                 message="",
                 finished_at=utcnow(),
                 error=None,
-                result=result or {},
+                result=_safe_result(result),
             )
             self._cancelled.discard(job.id)
         except JobCancelled:
@@ -396,7 +441,7 @@ class JobQueue:
             raise
         except Exception as exc:
             logger.exception("job failed", job_id=job.id, type=job.type)
-            error_text = f"{type(exc).__name__}: {exc}"
+            error_text = f"{type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS]
             if job.id in self._cancelled:
                 # A cancellation request wins over automatic retry: never reschedule a cancelled job.
                 self._cancelled.discard(job.id)

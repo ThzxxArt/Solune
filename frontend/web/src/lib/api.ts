@@ -163,7 +163,12 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
 
   if (res.status === 204) return undefined as T
   const text = await res.text()
-  return (text ? JSON.parse(text) : undefined) as T
+  if (!text) return undefined as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    throw new ApiError(res.status, 'invalid_response', t('服务器返回了无法解析的响应'))
+  }
 }
 
 export function errorMessage(error: unknown): string {

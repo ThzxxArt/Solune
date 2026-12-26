@@ -138,12 +138,12 @@ class PartyManager:
             return room
         if websocket is not None:
             tracked = websocket in member.sockets
+            if not tracked and member.websocket is not websocket:
+                # Ignore stale/unknown detach calls so they can never remove a live member.
+                return room
             member.sockets.discard(websocket)
             if member.websocket is websocket:
                 member.websocket = next(iter(member.sockets), None)
-            elif not tracked and member.websocket is not None and not member.sockets:
-                # Untracked legacy socket: only detach when it is the active one.
-                return room
             if member.sockets or member.websocket is not None:
                 room.updated_at = time.time()
                 return room
@@ -307,22 +307,25 @@ class PartyManager:
 
         target = str(user_id)
         closed = 0
-        updated: list[tuple[PartyRoom, list[Any]]] = []
+        to_close: list[Any] = []
+        remaining_rooms: list[PartyRoom] = []
         for room in list(self._rooms.values()):
             member = room.members.get(target)
             if member is None:
                 continue
             sockets = list(self._member_sockets(member))
             closed += len(sockets)
+            to_close.extend(sockets)
             member.sockets.clear()
             member.websocket = None
             remaining = self.detach(room.id, target)
             if remaining is not None:
-                updated.append((remaining, sockets))
-        for room, sockets in updated:
-            for websocket in sockets:
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(websocket.close(code=4401), timeout=1.0)
+                remaining_rooms.append(remaining)
+        # Close sockets even when the user was alone and detach() removed the room.
+        for websocket in to_close:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(websocket.close(code=4401), timeout=1.0)
+        for room in remaining_rooms:
             await self.broadcast_members(room)
             await self.broadcast(room, self.sync_payload(room))
         return closed

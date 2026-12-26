@@ -14,8 +14,8 @@ from pydantic import BaseModel, Field
 
 from ..access import item_accessible
 from ..models import MediaFile, MediaItem, MediaStream
-from ..storage import safe_join
 from .deps import CtxDep, CurrentUser, DbDep, RawToken, api_error
+from .media import resolve_external_subtitle_path
 
 router = APIRouter(tags=["subtitles"])
 
@@ -33,17 +33,14 @@ class SubtitleTranslateRequest(BaseModel):
     force: bool = False
 
 
-def _subtitle_source_stamp(stream: MediaStream, file: MediaFile) -> str:
+async def _subtitle_source_stamp(ctx: CtxDep, db: DbDep, stream: MediaStream, file: MediaFile) -> str:
     """Cheap fingerprint of the underlying subtitle text so updated tracks re-translate."""
 
     try:
         if stream.is_external and stream.path:
-            raw_path = Path(stream.path)
-            path = (
-                raw_path
-                if raw_path.is_absolute()
-                else safe_join(Path(file.root_path).expanduser(), stream.path)
-            )
+            path = await resolve_external_subtitle_path(ctx, file, stream, db)
+            if path is None:
+                return "missing"
             stat = path.stat()
             return f"{stat.st_size:x}-{stat.st_mtime_ns:x}"
         return f"{int(file.size or 0):x}-{int(float(file.mtime or 0) * 1_000_000):x}-{stream.idx}"
@@ -121,7 +118,7 @@ async def translate_subtitle(
     cache_dir = ctx.settings.cache_dir / "subtitles" / "translated"
     cache_dir.mkdir(parents=True, exist_ok=True)
     safe_lang = "".join(ch for ch in body.targetLanguage if ch.isalnum() or ch in "-_")[:24] or "zh"
-    stamp = _subtitle_source_stamp(stream, file)
+    stamp = await _subtitle_source_stamp(ctx, db, stream, file)
     cache_path: Path = cache_dir / f"{stream.id}_{safe_lang}_{stamp}.vtt"
     if cache_path.is_file() and not body.force:
         try:

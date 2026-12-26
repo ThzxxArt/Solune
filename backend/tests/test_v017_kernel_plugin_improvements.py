@@ -646,7 +646,7 @@ def test_translation_cache_invalidates_when_subtitle_content_changes(admin_clien
     ctx = tc.app.state.ctx
     item = tc.get(f"/api/v1/items/{movie_library['item']['id']}").json()["item"]
     file_id = item["files"][0]["id"]
-    subtitle = tc.tmp_path / "translated.srt"  # type: ignore[attr-defined]
+    subtitle = movie_library["folder"] / "translated.srt"
     subtitle.write_text("1\n00:00:00,100 --> 00:00:01,300\n你好\n", encoding="utf-8")
     stream_id = tc.portal.call(  # type: ignore[attr-defined]
         _create_stream,

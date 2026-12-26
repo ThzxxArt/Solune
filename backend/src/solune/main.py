@@ -326,13 +326,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Never echo raw ``input`` values: validation errors on login/password endpoints would leak secrets.
+        safe_errors = [
+            {
+                "type": item.get("type"),
+                "loc": item.get("loc"),
+                "msg": item.get("msg"),
+            }
+            for item in exc.errors()
+        ]
         return JSONResponse(
             status_code=422,
             content={
                 "error": {
                     "code": "validation_error",
                     "message": "请求参数不合法",
-                    "details": jsonable_encoder(exc.errors()),
+                    "details": jsonable_encoder(safe_errors),
                     "request_id": getattr(request.state, "request_id", None),
                 }
             },
@@ -341,14 +350,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         logger.exception("unhandled error", path=request.url.path, error=str(exc))
+        request_id = getattr(request.state, "request_id", None)
         return JSONResponse(
             status_code=500,
             content={
                 "error": {
                     "code": "internal_error",
                     "message": "服务器内部错误",
-                    "request_id": getattr(request.state, "request_id", None),
+                    "request_id": request_id,
                 }
+            },
+            headers={
+                "X-Request-Id": request_id or uuid.uuid4().hex[:16],
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "SAMEORIGIN",
+                "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
             },
         )
 

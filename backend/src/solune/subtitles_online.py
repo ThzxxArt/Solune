@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import re
 import secrets
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -14,7 +13,6 @@ from sqlalchemy import func, select
 
 from .metadata import normalize_external_provider
 from .models import ExternalId, MediaFile, MediaItem, MediaStream
-from .storage import safe_join
 from .subtitles import decode_subtitle_bytes, subtitle_to_vtt
 
 if TYPE_CHECKING:
@@ -253,15 +251,10 @@ class SubtitleSearchService:
         if file is None:
             return None
         if stream.is_external and stream.path:
-            raw_path = Path(stream.path)
-            if raw_path.is_absolute():
-                path = raw_path
-            else:
-                try:
-                    path = safe_join(Path(file.root_path).expanduser(), stream.path)
-                except ValueError:
-                    return None
-            if not path.is_file():
+            from .api.media import resolve_external_subtitle_path
+
+            path = await resolve_external_subtitle_path(self.ctx, file, stream, db)
+            if path is None or not path.is_file():
                 return None
             raw = await asyncio.to_thread(path.read_bytes)
             return subtitle_to_vtt(decode_subtitle_bytes(raw), stream.format or path.suffix.lstrip("."))
@@ -412,5 +405,12 @@ class AssistantService:
                     "yearTo": year_to,
                     "explanation": str(result.get("explanation") or "").strip()[:500],
                 }
-                return normalized
+                if (
+                    normalized["keywords"]
+                    or normalized["kinds"]
+                    or normalized["genres"]
+                    or year_from is not None
+                    or year_to is not None
+                ):
+                    return normalized
         return self.local_interpret(query)

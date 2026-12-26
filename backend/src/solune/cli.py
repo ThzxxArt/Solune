@@ -40,7 +40,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     create = sub.add_parser("create-admin", help="在数据库中创建管理员，或重置已有用户的密码并设为管理员")
     create.add_argument("--username", required=True)
-    create.add_argument("--password", default=None, help="密码（省略则交互输入）")
+    create.add_argument("--password", default=None, help="密码（省略则交互输入；会出现在进程参数中）")
+    create.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help="从标准输入读取密码（推荐；避免密码出现在进程列表中）",
+    )
     create.add_argument("--data-dir", default=None)
     create.add_argument("--db-url", default=None)
     return parser
@@ -122,12 +127,12 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 async def _create_admin(username: str, password: str, data_dir: str | None, db_url: str | None) -> int:
-    from sqlalchemy import func, select, update
+    from sqlalchemy import delete, func, select, update
 
     from .config import Settings
     from .db import create_engine, create_sessionmaker
     from .migrations_runner import run_migrations
-    from .models import RefreshToken, User
+    from .models import ApiKey, RefreshToken, User
     from .security import hash_password
 
     username = username.strip()
@@ -173,6 +178,7 @@ async def _create_admin(username: str, password: str, data_dir: str | None, db_u
                 await session.execute(
                     update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True)
                 )
+                await session.execute(delete(ApiKey).where(ApiKey.user_id == user.id))
                 print(f"已重置密码并设为管理员：{username}")
             await session.commit()
     finally:
@@ -187,7 +193,17 @@ def main(argv: list[str] | None = None) -> None:
         print(f"solune {__version__}")
         return
     if args.command == "create-admin":
-        password = args.password or getpass.getpass("新密码（至少 8 位）：")
+        if args.password_stdin:
+            if args.password is not None:
+                print("--password 与 --password-stdin 不能同时使用", file=sys.stderr)
+                raise SystemExit(2)
+            raw_password = sys.stdin.read(258)
+            if len(raw_password) > 257:
+                print("密码长度需为 8–128 位", file=sys.stderr)
+                raise SystemExit(2)
+            password = raw_password.rstrip("\r\n")
+        else:
+            password = args.password or getpass.getpass("新密码（至少 8 位）：")
         if not 8 <= len(password) <= 128:
             print("密码长度需为 8–128 位", file=sys.stderr)
             raise SystemExit(2)

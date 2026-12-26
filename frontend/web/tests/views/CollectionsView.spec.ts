@@ -266,6 +266,44 @@ describe('CollectionsView', () => {
     expect(mockedApi.mock.calls.length).toBe(callsBefore)
   })
 
+  it('ignores a stale initial list response that resolves after an import', async () => {
+    let resolveLoad!: (value: any) => void
+    mockedApi.mockImplementation((path: string, options?: any) => {
+      if (path === '/me/collections' && !options?.method) {
+        return new Promise((resolve) => {
+          resolveLoad = resolve
+        }) as any
+      }
+      if (path === '/me/collections/import' && options?.method === 'POST') {
+        return Promise.resolve({
+          collection: { ...colWithCover, id: 'c-stale', name: '导入片单', itemCount: 1 },
+          matched: 1,
+          itemsTotal: 1,
+        })
+      }
+      return Promise.resolve({})
+    })
+    const router = await makeTestRouter('/collections')
+    const wrapper = mount(CollectionsView, { global: { plugins: [pinia, router] } })
+    expect(wrapper.findAll('.collection-skeleton')).toHaveLength(4)
+
+    const input = wrapper.find('.import-input')
+    const inputEl = input.element as HTMLInputElement
+    Object.defineProperty(inputEl, 'files', {
+      configurable: true,
+      value: [{ name: 'import.json', text: vi.fn(async () => JSON.stringify({ name: '导入片单' })) }],
+    })
+    await input.trigger('change')
+    await flushPromises()
+    expect(wrapper.findAll('.collection-card')).toHaveLength(1)
+    expect(wrapper.find('.collection-card strong').text()).toBe('导入片单')
+
+    resolveLoad({ items: [colWithCover, colNoCover] })
+    await flushPromises()
+    expect(wrapper.findAll('.collection-card')).toHaveLength(1)
+    expect(wrapper.find('.collection-card strong').text()).toBe('导入片单')
+  })
+
   it('reports invalid JSON and import API failures', async () => {
     const { wrapper } = await mountView()
     await flushPromises()

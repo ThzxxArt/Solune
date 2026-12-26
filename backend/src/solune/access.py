@@ -105,6 +105,8 @@ async def item_accessible(
         return False
     if item.library_id:
         library = await db.get(Library, item.library_id)
+        if library is None:
+            return False
         if not can_access_library(library, user, public_only=public_only):
             return False
     effective = await effective_age_rating(db, item)

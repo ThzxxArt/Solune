@@ -41,18 +41,31 @@ RECONFIGURE="${SOLUNE_RECONFIGURE:-0}"
 UNINSTALL=0
 WAIT_SECONDS="${SOLUNE_WAIT_SECONDS:-90}"
 TMP_DIR=""
+TEMP_FILES=()
 COMPOSE_CMD=()
 UV_BIN=""
 INSTALLED_VERSION=""
 WHEEL_FILE=""
 PACKAGE_ARGS=()
+MANAGED_MARKER="# Solune installer managed file (do not remove this marker)"
+VERSION_SET=0
+IMAGE_SET=0
+EXPECTED_VERSION=""
 
 cleanup() {
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
     rm -rf "$TMP_DIR"
   fi
+  if [ "${#TEMP_FILES[@]}" -gt 0 ]; then
+    local file
+    for file in "${TEMP_FILES[@]}"; do
+      rm -f -- "$file" 2>/dev/null || true
+    done
+  fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 info() {
   printf '[solune] %s\n' "$*"
@@ -77,7 +90,7 @@ Solune (拾光) 一键在线安装脚本
   # PyPI + systemd 模式（裸机，自动安装 ffmpeg / uv / Python 3.13 / venv / systemd 服务）
   curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd
   # GitHub Release wheel + systemd（固定版本）
-  curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd --source release --version 0.1.14
+  curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd --source release --version 0.1.15
   curl -fsSL .../install.sh | sudo bash -s -- [选项]
 
 选项：
@@ -87,8 +100,9 @@ Solune (拾光) 一键在线安装脚本
   --index-url URL    systemd 模式使用 PyPI 镜像源（如 https://pypi.tuna.tsinghua.edu.cn/simple）
   --dir DIR          安装目录（默认 /opt/solune；systemd 模式存放 venv / python / app.env）
   --port PORT        Web 端口（默认 8000；systemd 模式以非 root 用户运行，需 1024-65535）
-  --version TAG      Docker 镜像标签或 systemd 包版本（默认最新；如 0.1.14）
-  --image IMAGE      仅 Docker 模式：完整镜像地址（默认 ghcr.io/thzxxart/solune:<version>）
+  --version TAG      Docker 镜像标签或 systemd 包版本（默认最新；如 0.1.15）
+  --image IMAGE      仅 Docker 模式：完整镜像地址（默认 ghcr.io/thzxxart/solune:<version>；
+                     重跑时官方镜像默认升级到 latest，自定义镜像地址会被保留）
   --data-dir DIR     数据目录（默认 <安装目录>/data）
   --media-dir DIR    媒体目录（默认 <安装目录>/media；Docker 只读挂载到 /media）
   --site-name NAME   站点名称（默认 拾光）
@@ -100,9 +114,10 @@ Solune (拾光) 一键在线安装脚本
 常用环境变量：
   SOLUNE_MODE / SOLUNE_SOURCE / SOLUNE_INDEX_URL / SOLUNE_PORT / SOLUNE_DATA_DIR / SOLUNE_MEDIA_DIR
   SOLUNE_VERSION / SOLUNE_IMAGE / SOLUNE_SITE_NAME / SOLUNE_BASE_PATH / SOLUNE_SECRET_KEY / SOLUNE_ALLOW_REGISTRATION
-  SOLUNE_ADMIN_USERNAME + SOLUNE_ADMIN_PASSWORD（可选：启动前自动创建管理员）
-  SOLUNE_RECONFIGURE=1 / SOLUNE_WAIT_SECONDS=90
-  其余 SOLUNE_* 环境变量在首次安装时写入 <安装目录>/app.env 并传入服务。
+  SOLUNE_ADMIN_USERNAME + SOLUNE_ADMIN_PASSWORD（可选：启动前自动创建管理员，密码通过 stdin 传递）
+  SOLUNE_RECONFIGURE=1 / SOLUNE_WAIT_SECONDS=90 / SOLUNE_INSTALL_DIR / SOLUNE_DRY_RUN
+  SOLUNE_INSTALL_SCRIPT_URL（卸载提示中显示的安装脚本地址）
+  其余 SOLUNE_* 环境变量在首次安装时写入 <安装目录>/app.env 并传入服务（拒绝换行符与结尾反斜杠）。
 EOF
 }
 
@@ -114,17 +129,169 @@ validate_port() {
 }
 
 validate_abs_dir() {
-  local label="$1" value="$2"
+  local label="$1" value="$2" trimmed="$2"
   case "$value" in
     /*) ;;
     *) die "${label} 必须是绝对路径：$value" ;;
   esac
-  if [ "$value" = "/" ]; then
-    die "${label} 不能是根目录 /"
-  fi
   case "$value" in
     *$'\n'*|*$'\r'*) die "${label} 不能包含换行符" ;;
   esac
+  while [ "${trimmed%/}" != "$trimmed" ]; do
+    trimmed="${trimmed%/}"
+  done
+  if [ -z "$trimmed" ]; then
+    die "${label} 不能是根目录 /"
+  fi
+  case "$trimmed" in
+    */./*|*/../*|*/.|*/..|*//*)
+      die "${label} 不能包含 .、.. 路径段或重复斜杠：$value"
+      ;;
+  esac
+}
+
+canonical_path() {
+  local value="$1" resolved=""
+  if command -v realpath >/dev/null 2>&1; then
+    resolved="$(realpath -m -- "$value" 2>/dev/null || true)"
+  fi
+  if [ -n "$resolved" ]; then
+    printf '%s' "$resolved"
+  else
+    printf '%s' "$value"
+  fi
+}
+
+file_is_managed() {
+  local file="$1" kind="$2"
+  [ -f "$file" ] || return 1
+  if grep -qF "$MANAGED_MARKER" "$file" 2>/dev/null; then
+    return 0
+  fi
+  case "$kind" in
+    host)
+      grep -qF '# Solune host configuration (managed by install.sh)' "$file" 2>/dev/null
+      ;;
+    app)
+      grep -qF '# Solune application environment' "$file" 2>/dev/null
+      ;;
+    compose)
+      grep -qF '# Managed by Solune install.sh' "$file" 2>/dev/null
+      ;;
+    unit)
+      grep -qF 'Description=Solune (拾光)' "$file" 2>/dev/null
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+require_managed_target() {
+  local file="$1" kind="$2" label="$3"
+  if [ -L "$file" ] || [ -d "$file" ]; then
+    die "检测到 ${label} 是符号链接或目录，拒绝覆盖：$file"
+  fi
+  if [ -e "$file" ] && ! file_is_managed "$file" "$kind"; then
+    die "检测到未被 Solune 安装器管理的 ${label}：$file；请先备份或移走后重试"
+  fi
+}
+
+validate_env_value() {
+  local label="$1" value="$2"
+  case "$value" in
+    *$'\n'*|*$'\r'*) die "${label} 不能包含换行符" ;;
+  esac
+  case "$value" in
+    *\\) die "${label} 不能以反斜杠结尾（会破坏 EnvironmentFile 解析）" ;;
+  esac
+}
+
+is_installer_env_key() {
+  case "$1" in
+    SOLUNE_INSTALL_DIR|SOLUNE_PORT|SOLUNE_DATA_DIR|SOLUNE_MEDIA_DIR|SOLUNE_VERSION|SOLUNE_IMAGE|SOLUNE_MODE|SOLUNE_SOURCE|SOLUNE_INDEX_URL|SOLUNE_DRY_RUN|SOLUNE_RECONFIGURE|SOLUNE_WAIT_SECONDS|SOLUNE_INSTALL_SCRIPT_URL|SOLUNE_ADMIN_USERNAME|SOLUNE_ADMIN_PASSWORD|SOLUNE_SITE_NAME|SOLUNE_ALLOW_REGISTRATION|SOLUNE_HWACCEL|SOLUNE_TRANSCODE_MAX_CONCURRENT|SOLUNE_CAST_ENABLED|SOLUNE_BASE_PATH)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+validate_app_env_inputs() {
+  local site="${SITE_NAME:-$DEFAULT_SITE_NAME}"
+  validate_env_value "SOLUNE_SITE_NAME" "$site"
+  validate_env_value "SOLUNE_ALLOW_REGISTRATION" "${SOLUNE_ALLOW_REGISTRATION:-false}"
+  validate_env_value "SOLUNE_HWACCEL" "${SOLUNE_HWACCEL:-auto}"
+  validate_env_value "SOLUNE_TRANSCODE_MAX_CONCURRENT" "${SOLUNE_TRANSCODE_MAX_CONCURRENT:-2}"
+  validate_env_value "SOLUNE_CAST_ENABLED" "${SOLUNE_CAST_ENABLED:-true}"
+  validate_env_value "SOLUNE_BASE_PATH" "${SOLUNE_BASE_PATH:-}"
+  case "${SOLUNE_BASE_PATH:-}" in
+    *[[:space:]]*) die "SOLUNE_BASE_PATH 不能包含空白字符" ;;
+  esac
+  local key value
+  for key in $(compgen -e | sort); do
+    case "$key" in
+      SOLUNE_*) ;;
+      *) continue ;;
+    esac
+    if is_installer_env_key "$key"; then
+      continue
+    fi
+    value="${!key}"
+    validate_env_value "$key" "$value"
+  done
+}
+
+validate_systemd_path_chars() {
+  local label="$1" value="$2"
+  if ! [[ "$value" =~ ^[A-Za-z0-9._/+@:~-]+$ ]]; then
+    die "${label}包含 systemd 单元不支持的字符：$value（仅支持字母、数字与 ._/+@:~-）"
+  fi
+}
+
+validate_directory_layout() {
+  local install_c data_c media_c path
+  local protected=(
+    "/" "/bin" "/boot" "/dev" "/etc" "/home" "/lib" "/lib32" "/lib64" "/libx32"
+    "/media" "/mnt" "/opt" "/proc" "/root" "/run" "/sbin" "/srv" "/sys" "/tmp"
+    "/usr" "/var"
+  )
+  install_c="$(canonical_path "$INSTALL_DIR")"
+  data_c="$(canonical_path "$DATA_DIR")"
+  media_c="$(canonical_path "$MEDIA_DIR")"
+  for path in "$install_c" "$data_c" "$media_c"; do
+    if [ -z "$path" ] || [ "$path" = "/" ]; then
+      die "安装 / 数据 / 媒体目录不能解析为根目录 /：$INSTALL_DIR / $DATA_DIR / $MEDIA_DIR"
+    fi
+  done
+  for path in "${protected[@]}"; do
+    if [ "$install_c" = "$path" ]; then die "安装目录不能是系统目录：$INSTALL_DIR"; fi
+    if [ "$data_c" = "$path" ]; then die "数据目录不能是系统目录：$DATA_DIR"; fi
+    if [ "$media_c" = "$path" ]; then die "媒体目录不能是系统目录：$MEDIA_DIR"; fi
+  done
+  if [ "$data_c" = "$install_c" ] || [[ "$install_c" == "$data_c/"* ]]; then
+    die "数据目录不能是安装目录或其上级目录：$DATA_DIR"
+  fi
+  if [ "$media_c" = "$install_c" ] || [[ "$install_c" == "$media_c/"* ]]; then
+    die "媒体目录不能是安装目录或其上级目录：$MEDIA_DIR"
+  fi
+  if [ "$data_c" = "$media_c" ] || [[ "$data_c" == "$media_c/"* ]] || [[ "$media_c" == "$data_c/"* ]]; then
+    die "数据目录与媒体目录不能相同或互相包含：$DATA_DIR / $MEDIA_DIR"
+  fi
+  if [ "$MODE" = "systemd" ]; then
+    local venv_c python_c
+    venv_c="$(canonical_path "$VENV_DIR")"
+    python_c="$(canonical_path "$PYTHON_DIR")"
+    if [ "$data_c" = "$venv_c" ] || [[ "$data_c" == "$venv_c/"* ]]; then
+      die "数据目录不能位于虚拟环境目录内：$DATA_DIR"
+    fi
+    if [ "$data_c" = "$python_c" ] || [[ "$data_c" == "$python_c/"* ]]; then
+      die "数据目录不能位于 Python 运行时目录内：$DATA_DIR"
+    fi
+    if [ "$media_c" = "$venv_c" ] || [[ "$media_c" == "$venv_c/"* ]] ||
+      [ "$media_c" = "$python_c" ] || [[ "$media_c" == "$python_c/"* ]]; then
+      die "媒体目录不能位于安装器运行时目录内：$MEDIA_DIR"
+    fi
+  fi
 }
 
 validate_image() {
@@ -151,7 +318,7 @@ validate_no_whitespace() {
 validate_systemd_version() {
   local value="$1"
   if [ -n "$value" ] && ! [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$ ]]; then
-    die "systemd 模式的版本号不合法：$value（示例：0.1.14）"
+    die "systemd 模式的版本号不合法：$value（示例：0.1.15）"
   fi
 }
 
@@ -164,7 +331,9 @@ validate_index_url() {
 
 read_env_value() {
   local file="$1" key="$2" value=""
-  [ -f "$file" ] || return 0
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    return 0
+  fi
   value="$(awk -v key="$key" '
     index($0, key "=") == 1 { value = substr($0, length(key) + 2) }
     END { printf "%s", value }
@@ -228,19 +397,23 @@ parse_args() {
       --version)
         [ "$#" -ge 2 ] || die "--version 需要一个参数"
         VERSION="$2"
+        VERSION_SET=1
         shift 2
         ;;
       --version=*)
         VERSION="${1#*=}"
+        VERSION_SET=1
         shift
         ;;
       --image)
         [ "$#" -ge 2 ] || die "--image 需要一个参数"
         IMAGE="$2"
+        IMAGE_SET=1
         shift 2
         ;;
       --image=*)
         IMAGE="${1#*=}"
+        IMAGE_SET=1
         shift
         ;;
       --data-dir)
@@ -298,7 +471,9 @@ resolve_install_paths() {
     INSTALL_DIR="${SOLUNE_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
   fi
   validate_abs_dir "安装目录" "$INSTALL_DIR"
-  INSTALL_DIR="${INSTALL_DIR%/}"
+  while [ "${INSTALL_DIR%/}" != "$INSTALL_DIR" ]; do
+    INSTALL_DIR="${INSTALL_DIR%/}"
+  done
   [ -n "$INSTALL_DIR" ] || die "安装目录不能是根目录 /"
   HOST_ENV="$INSTALL_DIR/.env"
   APP_ENV="$INSTALL_DIR/app.env"
@@ -307,16 +482,27 @@ resolve_install_paths() {
   PYTHON_DIR="$INSTALL_DIR/python"
   UNIT_PREVIEW="$INSTALL_DIR/solune.service"
 
-  local existing_mode existing_source existing_index existing_image
-  local existing_port existing_data existing_media
-  existing_mode="$(read_env_value "$HOST_ENV" SOLUNE_MODE)"
-  existing_source="$(read_env_value "$HOST_ENV" SOLUNE_SOURCE)"
-  existing_index="$(read_env_value "$HOST_ENV" SOLUNE_INDEX_URL)"
-  existing_image="$(read_env_value "$HOST_ENV" SOLUNE_IMAGE)"
-  existing_port="$(read_env_value "$HOST_ENV" SOLUNE_PORT)"
-  existing_data="$(read_env_value "$HOST_ENV" SOLUNE_DATA_DIR)"
-  existing_media="$(read_env_value "$HOST_ENV" SOLUNE_MEDIA_DIR)"
-  if [ -z "$existing_mode" ] && { [ -n "$existing_image" ] || [ -f "$COMPOSE_FILE" ]; }; then
+  local existing_mode="" existing_source="" existing_index="" existing_image=""
+  local existing_port="" existing_data="" existing_media=""
+  local compose_managed=0
+  if [ -f "$HOST_ENV" ]; then
+    if [ ! -r "$HOST_ENV" ]; then
+      die "无权读取已有配置：$HOST_ENV；请使用 sudo 运行"
+    fi
+    if file_is_managed "$HOST_ENV" host; then
+      existing_mode="$(read_env_value "$HOST_ENV" SOLUNE_MODE)"
+      existing_source="$(read_env_value "$HOST_ENV" SOLUNE_SOURCE)"
+      existing_index="$(read_env_value "$HOST_ENV" SOLUNE_INDEX_URL)"
+      existing_image="$(read_env_value "$HOST_ENV" SOLUNE_IMAGE)"
+      existing_port="$(read_env_value "$HOST_ENV" SOLUNE_PORT)"
+      existing_data="$(read_env_value "$HOST_ENV" SOLUNE_DATA_DIR)"
+      existing_media="$(read_env_value "$HOST_ENV" SOLUNE_MEDIA_DIR)"
+    fi
+  fi
+  if [ -f "$COMPOSE_FILE" ] && [ -r "$COMPOSE_FILE" ] && file_is_managed "$COMPOSE_FILE" compose; then
+    compose_managed=1
+  fi
+  if [ -z "$existing_mode" ] && { [ -n "$existing_image" ] || [ "$compose_managed" = "1" ]; }; then
     existing_mode="docker"
   fi
 
@@ -331,7 +517,12 @@ resolve_install_paths() {
     *) die "不支持的安装模式：$MODE（可选 docker / systemd）" ;;
   esac
   if [ -n "$existing_mode" ] && [ "$existing_mode" != "$MODE" ]; then
-    die "检测到已有 ${existing_mode} 模式安装（$HOST_ENV），不能直接切换为 ${MODE}；请先使用 --uninstall 卸载后再安装"
+    if [ "$UNINSTALL" = "1" ]; then
+      warn "检测到已有 ${existing_mode} 模式安装，卸载时忽略 --mode ${MODE}，按现有模式处理"
+      MODE="$existing_mode"
+    else
+      die "检测到已有 ${existing_mode} 模式安装（$HOST_ENV），不能直接切换为 ${MODE}；请先使用 --uninstall 卸载后再安装"
+    fi
   fi
 
   if [ -z "$SOURCE" ]; then
@@ -364,9 +555,15 @@ resolve_install_paths() {
   fi
   if [ -z "$VERSION" ]; then
     VERSION="${SOLUNE_VERSION:-}"
+    if [ -n "$VERSION" ]; then
+      VERSION_SET=1
+    fi
   fi
   if [ -z "$IMAGE" ]; then
     IMAGE="${SOLUNE_IMAGE:-}"
+    if [ -n "$IMAGE" ]; then
+      IMAGE_SET=1
+    fi
   fi
   if [ -z "$SITE_NAME" ]; then
     SITE_NAME="${SOLUNE_SITE_NAME:-}"
@@ -376,8 +573,12 @@ resolve_install_paths() {
   validate_abs_dir "数据目录" "$DATA_DIR"
   validate_abs_dir "媒体目录" "$MEDIA_DIR"
   validate_single_line "站点名称" "$SITE_NAME"
-  DATA_DIR="${DATA_DIR%/}"
-  MEDIA_DIR="${MEDIA_DIR%/}"
+  while [ "${DATA_DIR%/}" != "$DATA_DIR" ]; do
+    DATA_DIR="${DATA_DIR%/}"
+  done
+  while [ "${MEDIA_DIR%/}" != "$MEDIA_DIR" ]; do
+    MEDIA_DIR="${MEDIA_DIR%/}"
+  done
   if [ -z "$DATA_DIR" ] || [ -z "$MEDIA_DIR" ]; then
     die "数据目录与媒体目录不能是根目录 /"
   fi
@@ -395,27 +596,86 @@ resolve_install_paths() {
     if [ -n "$INDEX_URL" ]; then
       die "--index-url 仅适用于 systemd 模式"
     fi
-    if [ -z "$IMAGE" ]; then
-      if [ -n "$VERSION" ]; then
-        IMAGE="${DEFAULT_IMAGE_REPO}:${VERSION}"
-      else
-        IMAGE="${DEFAULT_IMAGE_REPO}:latest"
+    if [ "$IMAGE_SET" = "1" ]; then
+      if [ -z "$IMAGE" ]; then
+        die "--image 不能为空"
       fi
+    elif [ "$VERSION_SET" = "1" ]; then
+      if [ -z "$VERSION" ]; then
+        die "--version 不能为空"
+      fi
+      IMAGE="${DEFAULT_IMAGE_REPO}:${VERSION}"
+      if [ "$VERSION" != "latest" ]; then
+        EXPECTED_VERSION="$VERSION"
+      fi
+    elif [ -n "$existing_image" ]; then
+      case "$existing_image" in
+        "${DEFAULT_IMAGE_REPO}:"*)
+          # Official pinned images follow ``latest`` when re-running without an explicit version;
+          # custom registry images are preserved.
+          IMAGE="${DEFAULT_IMAGE_REPO}:latest"
+          ;;
+        *)
+          IMAGE="$existing_image"
+          ;;
+      esac
+    else
+      IMAGE="${DEFAULT_IMAGE_REPO}:latest"
     fi
     validate_image "$IMAGE"
   else
-    if [ -n "$IMAGE" ]; then
+    if [ -n "$IMAGE" ] || [ "$IMAGE_SET" = "1" ]; then
       die "--image 仅适用于 Docker 模式（systemd 模式使用 --source / --version）"
     fi
     if [ "$VERSION" = "latest" ]; then
       VERSION=""
     fi
     validate_systemd_version "$VERSION"
+    if [ -n "$VERSION" ]; then
+      EXPECTED_VERSION="$VERSION"
+    fi
     if [ "$PORT" -lt 1024 ]; then
       die "systemd 模式以非 root 用户 ${SERVICE_USER} 运行，端口需在 1024-65535 之间（低端口请用反向代理转发）：$PORT"
     fi
     validate_no_whitespace "安装目录" "$INSTALL_DIR"
     validate_no_whitespace "数据目录" "$DATA_DIR"
+    validate_systemd_path_chars "安装目录" "$INSTALL_DIR"
+    validate_systemd_path_chars "数据目录" "$DATA_DIR"
+  fi
+  validate_directory_layout
+}
+
+validate_write_targets() {
+  require_managed_target "$HOST_ENV" host "宿主机配置" || true
+  require_managed_target "$APP_ENV" app "应用配置" || true
+  if [ "$MODE" = "docker" ]; then
+    require_managed_target "$COMPOSE_FILE" compose "Compose 配置" || true
+  elif [ "$DRY_RUN" = "1" ]; then
+    require_managed_target "$UNIT_PREVIEW" unit "systemd 单元预览" || true
+  else
+    require_managed_target "$SYSTEMD_UNIT_FILE" unit "systemd 单元" || true
+  fi
+}
+
+validate_managed_config_presence() {
+  local unmanaged=0
+  if [ -e "$HOST_ENV" ] || [ -L "$HOST_ENV" ]; then
+    if [ -L "$HOST_ENV" ] || ! file_is_managed "$HOST_ENV" host; then
+      unmanaged=1
+    fi
+  fi
+  if [ -e "$APP_ENV" ] || [ -L "$APP_ENV" ]; then
+    if [ -L "$APP_ENV" ] || ! file_is_managed "$APP_ENV" app; then
+      unmanaged=1
+    fi
+  fi
+  if [ "$MODE" = "docker" ] && { [ -e "$COMPOSE_FILE" ] || [ -L "$COMPOSE_FILE" ]; }; then
+    if [ -L "$COMPOSE_FILE" ] || ! file_is_managed "$COMPOSE_FILE" compose; then
+      unmanaged=1
+    fi
+  fi
+  if [ "$unmanaged" = "1" ]; then
+    die "目录中存在未由 Solune 安装器管理的配置文件，拒绝卸载：$INSTALL_DIR"
   fi
 }
 
@@ -449,9 +709,9 @@ install_packages() {
   elif command -v yum >/dev/null 2>&1; then
     yum install -y -q "$@"
   elif command -v pacman >/dev/null 2>&1; then
-    pacman -Sy --noconfirm --needed "$@"
+    pacman -Syu --noconfirm --needed "$@"
   elif command -v zypper >/dev/null 2>&1; then
-    zypper --non-interactive install -y "$@"
+    zypper --non-interactive --gpg-auto-import-keys install -y "$@"
   elif command -v apk >/dev/null 2>&1; then
     apk add --no-cache "$@"
   else
@@ -483,9 +743,9 @@ install_docker_from_distro() {
   elif command -v yum >/dev/null 2>&1; then
     yum install -y -q docker || yum install -y -q docker-ce
   elif command -v pacman >/dev/null 2>&1; then
-    pacman -Sy --noconfirm --needed docker
+    pacman -Syu --noconfirm --needed docker
   elif command -v zypper >/dev/null 2>&1; then
-    zypper --non-interactive install -y docker
+    zypper --non-interactive --gpg-auto-import-keys install -y docker
   elif command -v apk >/dev/null 2>&1; then
     apk add --no-cache docker
   else
@@ -497,7 +757,7 @@ install_docker() {
   info "未检测到 Docker，正在自动安装 Docker Engine（官方脚本）…"
   TMP_DIR="$(mktemp -d)"
   local installed=0
-  if curl -fsSL --connect-timeout 20 --max-time 120 https://get.docker.com -o "$TMP_DIR/get-docker.sh"; then
+  if curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 120 https://get.docker.com -o "$TMP_DIR/get-docker.sh"; then
     if sh "$TMP_DIR/get-docker.sh"; then
       installed=1
     else
@@ -549,12 +809,17 @@ install_compose_binary() {
   local plugin_dir="/usr/local/lib/docker/cli-plugins"
   mkdir -p "$plugin_dir"
   info "正在下载 Docker Compose v2 插件…"
-  if ! curl -fsSL --connect-timeout 20 --max-time 180 \
+  local tmp
+  tmp="$(mktemp "${plugin_dir}/.docker-compose.XXXXXX")" || return 1
+  TEMP_FILES+=("$tmp")
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 180 \
     "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-${arch}" \
-    -o "$plugin_dir/docker-compose"; then
-    rm -f "$plugin_dir/docker-compose"
+    -o "$tmp"; then
+    rm -f "$tmp"
     return 1
   fi
+  chmod 755 "$tmp"
+  mv -f "$tmp" "$plugin_dir/docker-compose"
   chmod +x "$plugin_dir/docker-compose"
 }
 
@@ -599,8 +864,12 @@ ensure_docker() {
 }
 
 write_host_env() {
-  local tmp="${HOST_ENV}.tmp"
+  local tmp
+  tmp="$(mktemp "${HOST_ENV}.tmp.XXXXXX")" || die "无法在 ${INSTALL_DIR} 创建临时配置文件"
+  TEMP_FILES+=("$tmp")
+  chmod 600 "$tmp"
   {
+    echo "$MANAGED_MARKER"
     echo "# Solune host configuration (managed by install.sh)"
     echo "SOLUNE_MODE=${MODE}"
     if [ "$MODE" = "docker" ]; then
@@ -618,7 +887,8 @@ write_host_env() {
     echo "SOLUNE_DATA_DIR=${DATA_DIR}"
     echo "SOLUNE_MEDIA_DIR=${MEDIA_DIR}"
   } >"$tmp"
-  mv "$tmp" "$HOST_ENV"
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$HOST_ENV"
   chmod 600 "$HOST_ENV"
 }
 
@@ -629,6 +899,7 @@ emit_env() {
     value="$fallback"
   fi
   if [ -n "$value" ]; then
+    validate_env_value "$key" "$value"
     printf '%s=%s\n' "$key" "$value"
   fi
 }
@@ -638,13 +909,18 @@ write_app_env() {
     info "保留现有应用配置：$APP_ENV"
     return 0
   fi
-  local tmp="${APP_ENV}.tmp"
+  local tmp
+  tmp="$(mktemp "${APP_ENV}.tmp.XXXXXX")" || die "无法在 ${INSTALL_DIR} 创建临时应用配置"
+  TEMP_FILES+=("$tmp")
+  chmod 600 "$tmp"
   {
+    echo "$MANAGED_MARKER"
     if [ "$MODE" = "systemd" ]; then
       echo "# Solune application environment (edit then run: sudo systemctl restart solune)"
     else
       echo "# Solune application environment (edit then run: docker compose up -d)"
     fi
+    validate_env_value "SOLUNE_SITE_NAME" "${SITE_NAME:-$DEFAULT_SITE_NAME}"
     printf 'SOLUNE_SITE_NAME=%s\n' "${SITE_NAME:-$DEFAULT_SITE_NAME}"
     emit_env SOLUNE_ALLOW_REGISTRATION "false"
     emit_env SOLUNE_HWACCEL "auto"
@@ -659,26 +935,25 @@ write_app_env() {
           ;;
         SOLUNE_*)
           local value="${!key}"
-          case "$value" in
-            *$'\n'*|*$'\r'*)
-              warn "跳过包含换行符的环境变量：$key"
-              ;;
-            *)
-              printf '%s=%s\n' "$key" "$value"
-              ;;
-          esac
+          validate_env_value "$key" "$value"
+          printf '%s=%s\n' "$key" "$value"
           ;;
       esac
     done < <(compgen -e | sort)
   } >"$tmp"
-  mv "$tmp" "$APP_ENV"
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$APP_ENV"
   chmod 600 "$APP_ENV"
   info "已生成应用配置：$APP_ENV"
 }
 
 write_compose_file() {
-  local tmp="${COMPOSE_FILE}.tmp"
+  local tmp
+  tmp="$(mktemp "${COMPOSE_FILE}.tmp.XXXXXX")" || die "无法在 ${INSTALL_DIR} 创建临时 Compose 配置"
+  TEMP_FILES+=("$tmp")
+  chmod 600 "$tmp"
   cat >"$tmp" <<'EOF'
+# Solune installer managed file (do not remove this marker)
 # Managed by Solune install.sh. Put host-specific overrides (GPU devices, extra mounts, ...)
 # in compose.override.yaml; the installer never touches that file.
 services:
@@ -702,16 +977,23 @@ services:
         max-size: "10m"
         max-file: "3"
 EOF
-  mv "$tmp" "$COMPOSE_FILE"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$COMPOSE_FILE"
   chmod 644 "$COMPOSE_FILE"
 }
 
 prepare_directories() {
   mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$MEDIA_DIR"
+  chmod 755 "$INSTALL_DIR" "$DATA_DIR" "$MEDIA_DIR" 2>/dev/null || true
   if [ "$DRY_RUN" = "1" ]; then
     return 0
   fi
   if [ "$MODE" = "docker" ] && [ "$(id -u)" -eq 0 ]; then
+    local data_c
+    data_c="$(canonical_path "$DATA_DIR")"
+    if [ -z "$data_c" ] || [ "$data_c" = "/" ]; then
+      die "拒绝修改不安全的数据目录所有者：$DATA_DIR"
+    fi
     if ! chown -R "${CONTAINER_UID}:${CONTAINER_GID}" "$DATA_DIR" 2>/dev/null; then
       warn "无法将数据目录所有者设为 ${CONTAINER_UID}:${CONTAINER_GID}；若容器无法写入，请手动执行：chown -R ${CONTAINER_UID}:${CONTAINER_GID} ${DATA_DIR}"
     fi
@@ -725,8 +1007,12 @@ ensure_tmp_dir() {
 }
 
 write_systemd_unit() {
-  local target="$1" tmp="${1}.tmp"
+  local target="$1" tmp
+  tmp="$(mktemp "${target}.tmp.XXXXXX")" || die "无法在 $(dirname "$target") 创建 systemd 单元临时文件"
+  TEMP_FILES+=("$tmp")
+  chmod 600 "$tmp"
   cat >"$tmp" <<EOF
+# Solune installer managed unit (do not remove this marker)
 [Unit]
 Description=Solune (拾光) — self-hosted media center
 Documentation=https://github.com/ThzxxArt/Solune
@@ -759,7 +1045,8 @@ LockPersonality=true
 [Install]
 WantedBy=multi-user.target
 EOF
-  mv "$tmp" "$target"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$target"
   chmod 644 "$target"
 }
 
@@ -794,7 +1081,7 @@ ensure_uv() {
   fi
   info "未检测到 uv，正在自动安装（用于提供 Python 3.13 运行时与虚拟环境）…"
   ensure_tmp_dir
-  if ! curl -fsSL --connect-timeout 20 --max-time 120 https://astral.sh/uv/install.sh -o "$TMP_DIR/get-uv.sh"; then
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 120 https://astral.sh/uv/install.sh -o "$TMP_DIR/get-uv.sh"; then
     die "无法下载 uv 安装脚本（网络受限？）；可预先安装 uv 后重试"
   fi
   if ! env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh "$TMP_DIR/get-uv.sh"; then
@@ -820,6 +1107,11 @@ ensure_service_user() {
     useradd --system --gid "$SERVICE_GROUP" --home-dir "$DATA_DIR" --shell "$nologin" "$SERVICE_USER" ||
       die "无法创建系统用户：${SERVICE_USER}"
   fi
+  local data_c
+  data_c="$(canonical_path "$DATA_DIR")"
+  if [ -z "$data_c" ] || [ "$data_c" = "/" ]; then
+    die "拒绝修改不安全的数据目录所有者：$DATA_DIR"
+  fi
   if ! chown -R "${SERVICE_USER}:${SERVICE_GROUP}" "$DATA_DIR" 2>/dev/null; then
     die "无法将数据目录所有者设为 ${SERVICE_USER}:${SERVICE_GROUP}：$DATA_DIR"
   fi
@@ -832,7 +1124,12 @@ prepare_systemd_venv() {
   if ! UV_PYTHON_INSTALL_DIR="$PYTHON_DIR" "$UV_BIN" python install --no-bin 3.13; then
     die "无法安装 Python 3.13 运行时（请检查网络后重试）"
   fi
-  if [ ! -x "$VENV_DIR/bin/python" ]; then
+  local venv_ok=0
+  if [ -x "$VENV_DIR/bin/python" ] &&
+    "$VENV_DIR/bin/python" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 13) else 1)' >/dev/null 2>&1; then
+    venv_ok=1
+  fi
+  if [ "$venv_ok" != "1" ]; then
     info "正在创建虚拟环境：$VENV_DIR"
     if ! UV_PYTHON_INSTALL_DIR="$PYTHON_DIR" "$UV_BIN" venv --clear --python 3.13 --python-preference only-managed "$VENV_DIR"; then
       die "创建 Python 虚拟环境失败"
@@ -871,7 +1168,7 @@ download_release_wheel() {
   if ! curl -fsSL --connect-timeout 20 --max-time 60 "${base_url}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; then
     die "无法下载 Release 校验文件：${base_url}/SHA256SUMS.txt"
   fi
-  expected="$(awk -v f="$wheel_name" '$2 == f { print $1; exit }' "${TMP_DIR}/SHA256SUMS.txt")"
+  expected="$(awk -v f="$wheel_name" '{ name = $2; sub(/^\*/, "", name); if (name == f) { print $1; exit } }' "${TMP_DIR}/SHA256SUMS.txt")"
   if [ -z "$expected" ]; then
     die "SHA256SUMS.txt 中未找到 ${wheel_name}"
   fi
@@ -886,10 +1183,12 @@ prepare_systemd_package() {
   PACKAGE_ARGS=()
   if [ "$SOURCE" = "release" ]; then
     resolve_release_version
+    EXPECTED_VERSION="$VERSION"
     download_release_wheel
     PACKAGE_ARGS=(--upgrade "$WHEEL_FILE")
   else
     if [ -n "$VERSION" ]; then
+      EXPECTED_VERSION="$VERSION"
       PACKAGE_ARGS=(--upgrade "solune==${VERSION}")
     else
       PACKAGE_ARGS=(--upgrade solune)
@@ -931,16 +1230,25 @@ create_systemd_admin() {
   fi
   info "正在自动创建管理员账号：${SOLUNE_ADMIN_USERNAME}"
   if command -v systemd-run >/dev/null 2>&1 &&
-    systemd-run --quiet --wait --pipe --collect --uid="$SERVICE_USER" --gid="$SERVICE_GROUP" \
+    printf '%s' "$SOLUNE_ADMIN_PASSWORD" | systemd-run --quiet --wait --pipe --collect \
+      --uid="$SERVICE_USER" --gid="$SERVICE_GROUP" \
       --property=WorkingDirectory="$DATA_DIR" --property=EnvironmentFile="$APP_ENV" \
       "$VENV_DIR/bin/solune" create-admin --username "$SOLUNE_ADMIN_USERNAME" \
-      --password "$SOLUNE_ADMIN_PASSWORD" --data-dir "$DATA_DIR"; then
+      --password-stdin --data-dir "$DATA_DIR"; then
     ADMIN_CREATED=1
     return 0
   fi
-  warn "systemd-run 不可用或执行失败，回退 runuser 创建管理员（不会加载 app.env 中的 SOLUNE_DB_URL 等配置）"
-  if runuser -u "$SERVICE_USER" -- "$VENV_DIR/bin/solune" create-admin \
-    --username "$SOLUNE_ADMIN_USERNAME" --password "$SOLUNE_ADMIN_PASSWORD" --data-dir "$DATA_DIR"; then
+  local app_db_url=""
+  app_db_url="$(read_env_value "$APP_ENV" SOLUNE_DB_URL)"
+  warn "systemd-run 不可用或执行失败，回退 runuser 创建管理员（从 app.env 读取 SOLUNE_DB_URL）"
+  if (
+    if [ -n "$app_db_url" ]; then
+      export SOLUNE_DB_URL="$app_db_url"
+    fi
+    printf '%s' "$SOLUNE_ADMIN_PASSWORD" | runuser -u "$SERVICE_USER" -- \
+      "$VENV_DIR/bin/solune" create-admin --username "$SOLUNE_ADMIN_USERNAME" \
+      --password-stdin --data-dir "$DATA_DIR"
+  ); then
     ADMIN_CREATED=1
   else
     warn "自动创建管理员失败；可启动后在网页初始化，或手动执行 create-admin"
@@ -989,8 +1297,16 @@ run_systemd_install() {
 }
 
 compose() {
-  "${COMPOSE_CMD[@]}" --project-name solune --env-file "$HOST_ENV" \
-    --project-directory "$INSTALL_DIR" -f "$COMPOSE_FILE" "$@"
+  local args=(
+    --project-name solune --env-file "$HOST_ENV"
+    --project-directory "$INSTALL_DIR" -f "$COMPOSE_FILE"
+  )
+  if [ -f "$INSTALL_DIR/compose.override.yaml" ]; then
+    args+=(-f "$INSTALL_DIR/compose.override.yaml")
+  elif [ -f "$INSTALL_DIR/compose.override.yml" ]; then
+    args+=(-f "$INSTALL_DIR/compose.override.yml")
+  fi
+  "${COMPOSE_CMD[@]}" "${args[@]}" "$@"
 }
 
 wait_for_health() {
@@ -1000,6 +1316,10 @@ wait_for_health() {
   while [ "$SECONDS" -lt "$deadline" ]; do
     if body="$(curl -fsS --max-time 3 "$url" 2>/dev/null)"; then
       if printf '%s' "$body" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+        if [ -n "${EXPECTED_VERSION:-}" ] && ! printf '%s' "$body" | grep -q "\"version\"[[:space:]]*:[[:space:]]*\"${EXPECTED_VERSION}\""; then
+          sleep 2
+          continue
+        fi
         HEALTH_BODY="$body"
         return 0
       fi
@@ -1011,9 +1331,11 @@ wait_for_health() {
 
 detect_lan_ip() {
   local ip=""
-  ip="$(hostname -I 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {print $i; exit}}' || true)"
-  if [ -z "$ip" ] && command -v ip >/dev/null 2>&1; then
+  if command -v ip >/dev/null 2>&1; then
     ip="$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i == "src") {print $(i+1); exit}}' || true)"
+  fi
+  if [ -z "$ip" ]; then
+    ip="$(hostname -I 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i !~ /^169\.254\./ && $i !~ /^172\.(1[6-9]|2[0-9]|3[01])\./) {print $i; exit}}' || true)"
   fi
   if [ -z "$ip" ]; then
     ip="127.0.0.1"
@@ -1077,7 +1399,50 @@ print_summary() {
   print_firewall_hint
 }
 
+systemd_unit_matches_install() {
+  local file="$1"
+  [ -f "$file" ] || return 1
+  file_is_managed "$file" unit || return 1
+  grep -qF "ExecStart=${VENV_DIR}/bin/solune serve" "$file" 2>/dev/null || return 1
+  grep -qF "WorkingDirectory=${DATA_DIR}" "$file" 2>/dev/null || return 1
+}
+
 uninstall_solune() {
+  validate_managed_config_presence
+  local has_host=0 has_app=0 has_compose=0 has_unit=0 has_preview=0
+  if [ -f "$HOST_ENV" ] && file_is_managed "$HOST_ENV" host; then
+    has_host=1
+  fi
+  if [ -f "$APP_ENV" ] && file_is_managed "$APP_ENV" app; then
+    has_app=1
+  fi
+  if [ "$MODE" = "docker" ]; then
+    if [ -f "$COMPOSE_FILE" ] && file_is_managed "$COMPOSE_FILE" compose; then
+      has_compose=1
+    fi
+  else
+    if [ -e "$UNIT_PREVIEW" ] || [ -L "$UNIT_PREVIEW" ]; then
+      if [ -L "$UNIT_PREVIEW" ] || ! file_is_managed "$UNIT_PREVIEW" unit; then
+        die "检测到未被安装器管理的 systemd 预览文件：$UNIT_PREVIEW；拒绝卸载"
+      fi
+      has_preview=1
+    fi
+    if systemd_unit_matches_install "$SYSTEMD_UNIT_FILE"; then
+      has_unit=1
+    elif [ -e "$SYSTEMD_UNIT_FILE" ] || [ -L "$SYSTEMD_UNIT_FILE" ]; then
+      warn "检测到 $SYSTEMD_UNIT_FILE 不属于当前安装目录，卸载时将保留该系统单元"
+    fi
+  fi
+  if [ "$MODE" = "systemd" ]; then
+    if [ "$has_host" = "0" ] && [ "$has_app" = "0" ] && [ "$has_unit" = "0" ] && [ "$has_preview" = "0" ]; then
+      info "未发现由安装器管理的 Solune 安装：$INSTALL_DIR"
+      return 0
+    fi
+  elif [ "$has_host" = "0" ] && [ "$has_app" = "0" ] && [ "$has_compose" = "0" ]; then
+    info "未发现由安装器管理的 Solune 安装：$INSTALL_DIR"
+    return 0
+  fi
+
   if [ "$DRY_RUN" = "1" ]; then
     if [ "$MODE" = "systemd" ]; then
       info "dry-run：将停止并禁用 ${SERVICE_NAME}.service，并删除 $SYSTEMD_UNIT_FILE、$HOST_ENV、$APP_ENV、$VENV_DIR、$PYTHON_DIR"
@@ -1090,17 +1455,26 @@ uninstall_solune() {
   fi
 
   if [ "$MODE" = "systemd" ]; then
-    info "正在停止并禁用 Solune systemd 服务…"
-    if command -v systemctl >/dev/null 2>&1; then
-      systemctl disable --now "${SERVICE_NAME}.service" >/dev/null 2>&1 || true
-      systemctl stop "${SERVICE_NAME}.service" >/dev/null 2>&1 || true
+    if [ "$has_unit" = "1" ]; then
+      info "正在停止并禁用 Solune systemd 服务…"
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable --now "${SERVICE_NAME}.service" >/dev/null 2>&1 || true
+        systemctl stop "${SERVICE_NAME}.service" >/dev/null 2>&1 || true
+      fi
+      rm -f "$SYSTEMD_UNIT_FILE"
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl reset-failed "${SERVICE_NAME}.service" >/dev/null 2>&1 || true
+      fi
+    elif [ "$has_host" = "1" ] || [ "$has_app" = "1" ]; then
+      info "未找到归属于当前安装目录的 ${SYSTEMD_UNIT_FILE}，跳过 systemd 服务操作"
     fi
-    rm -f "$SYSTEMD_UNIT_FILE" "$UNIT_PREVIEW"
-    if command -v systemctl >/dev/null 2>&1; then
-      systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ "$has_preview" = "1" ]; then
+      rm -f "$UNIT_PREVIEW"
     fi
     rm -rf "$VENV_DIR" "$PYTHON_DIR"
-    rm -f "$HOST_ENV" "$APP_ENV"
+    if [ "$has_host" = "1" ]; then rm -f "$HOST_ENV"; fi
+    if [ "$has_app" = "1" ]; then rm -f "$APP_ENV"; fi
     info "Solune systemd 服务与安装器运行时已移除"
     info "已保留数据目录：$DATA_DIR"
     info "已保留媒体目录：$MEDIA_DIR"
@@ -1108,20 +1482,34 @@ uninstall_solune() {
     return 0
   fi
 
-  if command -v docker >/dev/null 2>&1; then
+  if command -v docker >/dev/null 2>&1 && [ "$has_compose" = "1" ] && [ "$has_host" = "1" ]; then
     info "正在停止并移除 Solune 容器…"
-    if [ -f "$COMPOSE_FILE" ] && [ -f "$HOST_ENV" ]; then
-      if docker compose version >/dev/null 2>&1; then
-        docker compose --project-name solune --env-file "$HOST_ENV" \
-          --project-directory "$INSTALL_DIR" -f "$COMPOSE_FILE" down --remove-orphans >/dev/null 2>&1 || true
-      elif command -v docker-compose >/dev/null 2>&1; then
-        docker-compose --project-name solune --env-file "$HOST_ENV" \
-          --project-directory "$INSTALL_DIR" -f "$COMPOSE_FILE" down --remove-orphans >/dev/null 2>&1 || true
-      fi
+    local down_args=()
+    local compose_ready=0
+    if docker compose version >/dev/null 2>&1; then
+      down_args=(docker compose)
+      compose_ready=1
+    elif command -v docker-compose >/dev/null 2>&1; then
+      down_args=(docker-compose)
+      compose_ready=1
     fi
-    docker rm -f solune >/dev/null 2>&1 || true
+    if [ "$compose_ready" = "1" ]; then
+      down_args+=(--project-name solune --env-file "$HOST_ENV" --project-directory "$INSTALL_DIR" -f "$COMPOSE_FILE")
+      if [ -f "$INSTALL_DIR/compose.override.yaml" ]; then
+        down_args+=(-f "$INSTALL_DIR/compose.override.yaml")
+      elif [ -f "$INSTALL_DIR/compose.override.yml" ]; then
+        down_args+=(-f "$INSTALL_DIR/compose.override.yml")
+      fi
+      "${down_args[@]}" down --remove-orphans >/dev/null 2>&1 || true
+    else
+      warn "未找到 Docker Compose v2，无法自动停止容器；请手动移除 solune 容器"
+    fi
+  elif [ "$has_compose" = "1" ]; then
+    warn "未找到 Docker 命令或宿主机配置，跳过容器停止操作"
   fi
-  rm -f "$COMPOSE_FILE" "$HOST_ENV" "$APP_ENV"
+  if [ "$has_compose" = "1" ]; then rm -f "$COMPOSE_FILE"; fi
+  if [ "$has_host" = "1" ]; then rm -f "$HOST_ENV"; fi
+  if [ "$has_app" = "1" ]; then rm -f "$APP_ENV"; fi
   info "Solune 容器与安装器配置已移除"
   info "已保留数据目录：$DATA_DIR"
   info "已保留媒体目录：$MEDIA_DIR"
@@ -1136,20 +1524,6 @@ run_docker_install() {
     die "镜像拉取失败：$IMAGE。请检查网络或使用 --image 指定可访问的镜像源/自建镜像"
   fi
 
-  if [ -n "${SOLUNE_ADMIN_USERNAME:-}" ] || [ -n "${SOLUNE_ADMIN_PASSWORD:-}" ]; then
-    if [ -n "${SOLUNE_ADMIN_USERNAME:-}" ] && [ -n "${SOLUNE_ADMIN_PASSWORD:-}" ]; then
-      info "正在自动创建管理员账号：${SOLUNE_ADMIN_USERNAME}"
-      if ! compose run --rm --no-deps -T solune /app/.venv/bin/solune create-admin \
-        --username "$SOLUNE_ADMIN_USERNAME" --password "$SOLUNE_ADMIN_PASSWORD" --data-dir /data; then
-        warn "自动创建管理员失败；可启动后在网页初始化，或进入容器手动执行 create-admin"
-      else
-        ADMIN_CREATED=1
-      fi
-    else
-      warn "SOLUNE_ADMIN_USERNAME 与 SOLUNE_ADMIN_PASSWORD 需同时提供，已跳过自动创建管理员"
-    fi
-  fi
-
   info "正在启动 Solune 容器…"
   if ! compose up -d --remove-orphans; then
     die "容器启动失败；请检查 Docker 状态、端口 ${PORT} 是否被占用，或是否存在同名 solune 容器（docker rm -f solune）"
@@ -1161,18 +1535,38 @@ run_docker_install() {
     compose logs --tail=80 solune || true
     die "Solune 未能在预期时间内就绪；请检查上方日志或执行：cd ${INSTALL_DIR} && sudo docker compose logs -f solune"
   fi
+
+  if [ -n "${SOLUNE_ADMIN_USERNAME:-}" ] || [ -n "${SOLUNE_ADMIN_PASSWORD:-}" ]; then
+    if [ -n "${SOLUNE_ADMIN_USERNAME:-}" ] && [ -n "${SOLUNE_ADMIN_PASSWORD:-}" ]; then
+      info "正在自动创建管理员账号：${SOLUNE_ADMIN_USERNAME}"
+      if ! printf '%s' "$SOLUNE_ADMIN_PASSWORD" | compose run --rm --no-deps -T solune \
+        /app/.venv/bin/solune create-admin --username "$SOLUNE_ADMIN_USERNAME" \
+        --password-stdin --data-dir /data; then
+        warn "自动创建管理员失败；可启动后在网页初始化，或进入容器手动执行 create-admin"
+      else
+        ADMIN_CREATED=1
+      fi
+    else
+      warn "SOLUNE_ADMIN_USERNAME 与 SOLUNE_ADMIN_PASSWORD 需同时提供，已跳过自动创建管理员"
+    fi
+  fi
   print_summary
 }
 
 main() {
   parse_args "$@"
-  resolve_install_paths
   require_root
+  resolve_install_paths
   if [ "$UNINSTALL" = "1" ]; then
     uninstall_solune
     exit 0
   fi
   detect_os
+  validate_app_env_inputs
+  validate_write_targets
+  if [ "$MODE" = "systemd" ] && [ "$DRY_RUN" != "1" ]; then
+    ensure_systemd
+  fi
   prepare_directories
   write_host_env
   write_app_env

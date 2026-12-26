@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import io
 import json
+import secrets
 import shutil
 import tarfile
 import tempfile
@@ -156,8 +157,8 @@ def extract_plugin_archive(data: bytes, filename: str, target_dir: Path) -> Path
                         write_member(rel, extracted.read)
     except MarketError:
         raise
-    except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError, ValueError) as exc:
-        raise MarketError("插件包损坏或无法解压") from exc
+    except Exception as exc:
+        raise MarketError(f"插件包损坏或无法解压：{type(exc).__name__}") from exc
 
     roots = [target_dir]
     children = [entry for entry in target_dir.iterdir() if entry.is_dir() and not entry.name.startswith(".")]
@@ -345,48 +346,86 @@ class MarketplaceService:
         plugins_dir = self.ctx.settings.plugins_dir
         plugins_dir.mkdir(parents=True, exist_ok=True)
         temp_dir = Path(tempfile.mkdtemp(prefix=".market-", dir=str(plugins_dir)))
+        target = plugins_dir / plugin_id
+        backup: Path | None = None
         try:
-            root = extract_plugin_archive(
-                data, str(entry.get("filename") or entry.get("download_url") or "plugin.zip"), temp_dir
-            )
-            manifest = load_manifest(root / "solune-plugin.toml")
-            validate_manifest(manifest)
+            try:
+                root = extract_plugin_archive(
+                    data, str(entry.get("filename") or entry.get("download_url") or "plugin.zip"), temp_dir
+                )
+                manifest = load_manifest(root / "solune-plugin.toml")
+                validate_manifest(manifest)
+            except MarketError:
+                raise
+            except (ValueError, OSError, RuntimeError) as exc:
+                raise MarketError(f"插件清单无效：{exc}") from exc
             if str(manifest["plugin"]["id"]) != plugin_id:
                 raise MarketError("插件清单中的 id 与市场条目不一致")
             if str(manifest["plugin"].get("version")) != str(entry.get("version")):
                 raise MarketError("插件清单中的版本与市场条目不一致")
-            # Use the raw plugin id (validated by load_manifest to ``[a-z0-9._-]``) instead of
-            # replacing dots with dashes: that mapping collides for ids like ``a.b`` / ``a-b``.
-            target = plugins_dir / plugin_id
             existing_state = self.ctx.runtime.states.get(plugin_id)
-            if existing_state is not None:
-                if existing_state.source != "data-dir":
-                    raise MarketError("内置插件不可被市场包覆盖")
-                old_path = Path(existing_state.record.path) if existing_state.record.path else None
-                await self.ctx.runtime.uninstall(plugin_id, keep_config=True)
-                if old_path is not None and old_path.parent == plugins_dir and old_path.exists():
-                    shutil.rmtree(old_path, ignore_errors=True)
-            if target.exists():
-                shutil.rmtree(target, ignore_errors=True)
-            shutil.move(str(root), str(target))
+            if existing_state is not None and existing_state.source != "data-dir":
+                raise MarketError("内置插件不可被市场包覆盖")
+            # Swap old -> backup -> new -> reload; restore the old directory on failure.
+            try:
+                if target.exists() or target.is_symlink():
+                    backup = plugins_dir / f".market-backup-{plugin_id}-{secrets.token_hex(4)}"
+                    target.replace(backup)
+                root.replace(target)
+                await self.ctx.runtime.reload()
+            except Exception as exc:
+                if target.exists() or target.is_symlink():
+                    with contextlib.suppress(OSError):
+                        shutil.rmtree(target, ignore_errors=True)
+                if backup is not None and backup.exists():
+                    with contextlib.suppress(OSError):
+                        backup.replace(target)
+                    backup = None
+                with contextlib.suppress(Exception):
+                    await self.ctx.runtime.reload()
+                if isinstance(exc, MarketError):
+                    raise
+                raise MarketError(f"插件安装后加载失败：{exc}") from exc
+            state = self.ctx.runtime.states.get(plugin_id)
+            if state is None:
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                if backup is not None and backup.exists():
+                    backup.replace(target)
+                    backup = None
+                with contextlib.suppress(Exception):
+                    await self.ctx.runtime.reload()
+                raise MarketError("插件安装后未被运行时发现")
+            try:
+                state = await self.ctx.runtime.enable(plugin_id)
+            except Exception as exc:  # enable records start errors itself; unexpected failures roll back
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(target, ignore_errors=True)
+                if backup is not None and backup.exists():
+                    with contextlib.suppress(OSError):
+                        backup.replace(target)
+                    backup = None
+                    with contextlib.suppress(Exception):
+                        await self.ctx.runtime.reload()
+                raise MarketError(f"插件启用失败：{exc}") from exc
+            if backup is not None:
+                shutil.rmtree(backup, ignore_errors=True)
+                backup = None
+            return {
+                "ok": state.status == "running",
+                "pluginId": plugin_id,
+                "version": str(entry.get("version")),
+                "status": state.status,
+                "error": state.error,
+            }
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
-
-        await self.ctx.runtime.reload()
-        state = self.ctx.runtime.states.get(plugin_id)
-        if state is None:
-            raise MarketError("插件安装后未被运行时发现")
-        try:
-            state = await self.ctx.runtime.enable(plugin_id)
-        except Exception as exc:  # enable records the error state itself
-            logger.warning("installed plugin failed to start", plugin=plugin_id, error=str(exc))
-        return {
-            "ok": state.status == "running",
-            "pluginId": plugin_id,
-            "version": str(entry.get("version")),
-            "status": state.status,
-            "error": state.error,
-        }
+            if backup is not None and backup.exists():
+                if not (target.exists() or target.is_symlink()):
+                    with contextlib.suppress(OSError):
+                        backup.replace(target)
+                else:
+                    shutil.rmtree(backup, ignore_errors=True)
 
     async def install(self, plugin_id: str, version: str | None = None) -> dict[str, Any]:
         async with self._mutate_lock:

@@ -121,7 +121,8 @@ def classify_chapter_title(title: str) -> str | None:
         return "intro"
     if re.match(r"^(?:ed|nced)\s*\d+$", low):
         return "outro"
-    for kind, keywords in _CHAPTER_KEYWORDS.items():
+    for kind in ("outro", "intro"):
+        keywords = _CHAPTER_KEYWORDS[kind]
         for keyword in keywords:
             if keyword in {"op", "ed", "end"}:
                 if low == keyword or low.startswith(keyword + " ") or low.startswith(keyword + "."):
@@ -542,6 +543,9 @@ class IntroDetectionService:
             )
             if not rows:
                 rows = [target]
+            regular = [row for row in rows if (row.season_number or 0) != 0]
+            if regular:
+                rows = regular
         rows = rows[:MAX_EPISODES]
         out: list[tuple[str, Any, int]] = []
         for episode in rows:

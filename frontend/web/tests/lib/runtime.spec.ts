@@ -13,6 +13,10 @@ describe('runtime base path helpers', () => {
     expect(runtime.BASE_PATH).toBe('/solune')
     expect(runtime.ADMIN_PATH).toBe('/solune/admin/')
     expect(runtime.withBase('/api/v1')).toBe('/solune/api/v1')
+    expect(runtime.withBase('/solune/api/v1/plugins/x/ui/entry.js')).toBe(
+      '/solune/api/v1/plugins/x/ui/entry.js',
+    )
+    expect(runtime.withBase('/solune')).toBe('/solune')
     expect(runtime.withBase('play/1')).toBe('/solune/play/1')
     expect(runtime.withBase('https://example.test/x')).toBe('https://example.test/x')
     expect(runtime.withBase('//cdn.example.test/x')).toBe('//cdn.example.test/x')
@@ -46,6 +50,6 @@ describe('runtime base path helpers', () => {
   it('falls back to the bundled app version when version is not injected', async () => {
     vi.resetModules()
     const runtime = await import('@/lib/runtime')
-    expect(runtime.APP_VERSION).toBe('0.1.14')
+    expect(runtime.APP_VERSION).toBe('0.1.15')
   })
 })

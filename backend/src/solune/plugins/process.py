@@ -162,6 +162,7 @@ class ProcessRpc:
         self._stderr_task: asyncio.Task[None] | None = None
         self._write_lock = asyncio.Lock()
         self._failed_reason: str | None = None
+        self._config: dict[str, Any] = {}
 
     async def _teardown_launch(self) -> None:
         process = self.process
@@ -209,9 +210,12 @@ class ProcessRpc:
             logger.info("plugin process sandbox active", plugin=self.plugin_id, backend=backend)
         self._reader_task = asyncio.create_task(self._read_loop())
         self._stderr_task = asyncio.create_task(self._stderr_loop())
-        await self.call("ping", {}, timeout=8.0)
+        # Hand the (already merged) plugin configuration to the worker during the startup handshake;
+        # this is the only channel through which config-reliant out-of-process plugins can see it.
+        await self.call("ping", {"config": self._config}, timeout=8.0)
 
-    async def start(self) -> None:
+    async def start(self, *, config: dict[str, Any] | None = None) -> None:
+        self._config = dict(config or {})
         try:
             await self._launch_and_ping()
         except Exception:
@@ -309,9 +313,10 @@ class ProcessRpc:
             raise RuntimeError("插件进程未运行")
         self._next_id += 1
         request_id = self._next_id
+        # Serialize before registering the pending future so an unserializable param cannot leak it.
+        payload = json.dumps({"id": request_id, "method": method, "params": params}, ensure_ascii=False)
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
-        payload = json.dumps({"id": request_id, "method": method, "params": params}, ensure_ascii=False)
         try:
             async with self._write_lock:
                 process.stdin.write((payload + "\n").encode("utf-8"))
@@ -468,7 +473,7 @@ class ProcessPlugin(Plugin):
             plugin_id=ctx.plugin_id, manifest=manifest, cwd=cwd, command=command
         )
         rpc = ProcessRpc(ctx.plugin_id, cwd, command, sandbox=sandbox)
-        await rpc.start()
+        await rpc.start(config=ctx.config)
         self._rpc = rpc
         self._ctx = ctx
         try:

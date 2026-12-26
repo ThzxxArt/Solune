@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 from pathlib import Path
 from typing import Any
@@ -67,12 +68,18 @@ class SmbBackend(RemoteCacheBackend):
         return unc_join(self.share_root, root, rel) if rel else unc_join(self.share_root, root)
 
     def remote_exists(self, root_path: str) -> bool:
+        entries = None
         try:
             entries = self.fs.scandir(self._unc(root_path), port=self.port)
             next(iter(entries), None)
             return True
         except Exception:
             return False
+        finally:
+            close = getattr(entries, "close", None)
+            if callable(close):
+                with contextlib.suppress(Exception):
+                    close()
 
     def list_remote(self, root_path: str) -> list[RemoteFile]:
         collected: list[RemoteFile] = []
@@ -85,32 +92,47 @@ class SmbBackend(RemoteCacheBackend):
             if len(visited) >= 2000:
                 raise RuntimeError("SMB 目录数量超过 2000 上限，已中止遍历以免误标缺失")
             visited.add(directory)
-            for entry in self.fs.scandir(directory, port=self.port):
-                name = str(entry.name)
-                if name in (".", ".."):
-                    continue
-                rel = f"{prefix}/{name}" if prefix else name
-                try:
-                    is_dir = bool(entry.is_dir())
-                except Exception:
-                    is_dir = False
-                if is_dir:
-                    stack.append((unc_join(directory, name), rel))
-                    continue
-                try:
-                    stat = entry.stat()
-                    size = int(getattr(stat, "st_size", 0) or 0)
-                    mtime = float(getattr(stat, "st_mtime", 0) or 0)
-                except Exception:
-                    size, mtime = 0, 0.0
-                collected.append(
-                    RemoteFile(rel_path=rel, remote_id=unc_join(directory, name), size=size, mtime=mtime)
-                )
+            entries = self.fs.scandir(directory, port=self.port)
+            try:
+                for entry in entries:
+                    name = str(entry.name)
+                    if name in (".", ".."):
+                        continue
+                    rel = f"{prefix}/{name}" if prefix else name
+                    try:
+                        is_dir = bool(entry.is_dir())
+                    except Exception:
+                        is_dir = False
+                    if is_dir:
+                        stack.append((unc_join(directory, name), rel))
+                        continue
+                    try:
+                        stat = entry.stat()
+                        size = int(getattr(stat, "st_size", 0) or 0)
+                        mtime = float(getattr(stat, "st_mtime", 0) or 0)
+                    except Exception:
+                        size, mtime = 0, 0.0
+                    collected.append(
+                        RemoteFile(rel_path=rel, remote_id=unc_join(directory, name), size=size, mtime=mtime)
+                    )
+            finally:
+                close = getattr(entries, "close", None)
+                if callable(close):
+                    with contextlib.suppress(Exception):
+                        close()
         return collected
 
     def download_remote(self, remote_id: str, root_path: str, rel_path: str, local_path: Path) -> None:
+        normalized = str(remote_id or "").replace("/", "\\")
+        if not normalized.startswith("\\\\"):
+            raise RuntimeError("SMB 下载地址不合法")
+        if any(part == ".." for part in normalized.split("\\")):
+            raise RuntimeError("SMB 下载地址不允许包含 ..")
+        base = self._unc(root_path).replace("/", "\\").rstrip("\\")
+        if not normalized.casefold().startswith(base.casefold() + "\\"):
+            raise RuntimeError("SMB 下载地址不在配置的共享路径内")
         with (
-            self.fs.open_file(remote_id, mode="rb", port=self.port) as source,
+            self.fs.open_file(normalized, mode="rb", port=self.port) as source,
             Path(local_path).open("wb") as output,
         ):
             while chunk := source.read(65536):

@@ -19,6 +19,7 @@ from solune_plugin_sdk import API_VERSION
 from .. import __version__
 from ..kinds import all_kinds, kind_for_library
 from ..models import (
+    ApiKey,
     AuditLog,
     Favorite,
     Job,
@@ -920,6 +921,16 @@ async def admin_match_item(
     )
     await db.commit()
     await db.refresh(item)
+    if outcome == "applied":
+        ctx.events.publish(
+            "item.metadata.updated",
+            {
+                "itemId": item.id,
+                "libraryId": item.library_id,
+                "title": item.title,
+                "outcome": outcome,
+            },
+        )
     return {"outcome": outcome, "item": item_brief(item)}
 
 
@@ -947,6 +958,16 @@ async def admin_enrich_item(
     _audit(db, admin, "item.enrich", item.title, {"outcome": outcome}, request)
     await db.commit()
     await db.refresh(item)
+    if outcome == "applied":
+        ctx.events.publish(
+            "item.metadata.updated",
+            {
+                "itemId": item.id,
+                "libraryId": item.library_id,
+                "title": item.title,
+                "outcome": outcome,
+            },
+        )
     return {"outcome": outcome, "item": item_brief(item)}
 
 
@@ -1113,52 +1134,59 @@ async def _stop_user_sessions(ctx: CtxDep, user_id: str) -> None:
 async def admin_update_user(
     user_id: str, body: UserUpdateRequest, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
 ) -> dict[str, Any]:
-    user = await db.get(User, user_id)
-    if user is None:
-        raise api_error(404, "not_found", "用户不存在")
-    changes: dict[str, Any] = {}
-    if body.displayName is not None and body.displayName.strip():
-        user.display_name = body.displayName.strip()[:64]
-        changes["displayName"] = user.display_name
-    if body.role is not None:
-        if body.role not in {"admin", "user"}:
-            raise api_error(422, "invalid_role", "角色只能是 admin 或 user")
-        if user.role == "admin" and body.role != "admin" and await _admin_count(db) <= 1:
-            raise api_error(422, "last_admin", "不能降级最后一个管理员")
-        if user.id == admin.id and body.role != "admin":
-            raise api_error(422, "cannot_demote_self", "不能降级当前登录的管理员账号")
-        changes["role"] = body.role
-        user.role = body.role
-    if body.disabled is not None:
-        if body.disabled and user.id == admin.id:
-            raise api_error(422, "cannot_disable_self", "不能禁用当前登录的账号")
-        if body.disabled and user.role == "admin" and await _admin_count(db) <= 1:
-            raise api_error(422, "last_admin", "不能禁用最后一个管理员")
-        user.disabled = body.disabled
-        if body.disabled:
-            # Disabling an account must also revoke long-lived refresh tokens so
-            # re-enabling it later cannot silently resurrect old sessions.
+    async with ctx.admin_lock:
+        user = await db.get(User, user_id)
+        if user is None:
+            raise api_error(404, "not_found", "用户不存在")
+        changes: dict[str, Any] = {}
+        was_active_admin = user.role == "admin" and not user.disabled
+        active_admins = await _admin_count(db) if was_active_admin else 0
+        if body.displayName is not None and body.displayName.strip():
+            user.display_name = body.displayName.strip()[:64]
+            changes["displayName"] = user.display_name
+        if body.role is not None:
+            if body.role not in {"admin", "user"}:
+                raise api_error(422, "invalid_role", "角色只能是 admin 或 user")
+            if body.role != "admin" and was_active_admin and active_admins <= 1:
+                raise api_error(422, "last_admin", "不能降级最后一个管理员")
+            if user.id == admin.id and body.role != "admin":
+                raise api_error(422, "cannot_demote_self", "不能降级当前登录的管理员账号")
+            changes["role"] = body.role
+            user.role = body.role
+        if body.disabled is not None:
+            if body.disabled and user.id == admin.id:
+                raise api_error(422, "cannot_disable_self", "不能禁用当前登录的账号")
+            if body.disabled and was_active_admin and active_admins <= 1:
+                raise api_error(422, "last_admin", "不能禁用最后一个管理员")
+            user.disabled = body.disabled
+            if body.disabled:
+                # Disabling an account must also revoke long-lived refresh tokens and API keys so
+                # re-enabling it later cannot silently resurrect old sessions.
+                await db.execute(
+                    update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True)
+                )
+                await db.execute(delete(ApiKey).where(ApiKey.user_id == user.id))
+            changes["disabled"] = body.disabled
+        if body.password:
+            user.password_hash = await asyncio.to_thread(hash_password, body.password)
             await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
-        changes["disabled"] = body.disabled
-    if body.password:
-        user.password_hash = await asyncio.to_thread(hash_password, body.password)
-        await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
-        changes["password"] = "reset"
-    if body.preferences is not None:
-        merged = dict(user.preferences or {})
-        merged.update(sanitize_preferences(body.preferences))
-        user.preferences = merged
-        changes["preferences"] = True
-    _audit(db, admin, "user.update", user.username, changes, request)
-    await db.commit()
-    if body.disabled is True or changes.get("password"):
-        await _stop_user_sessions(ctx, user.id)
-    if "role" in changes or changes.get("password") or body.disabled is True:
-        # Access tokens remain stateless, but live realtime sockets must not retain old
-        # admin/visibility privileges or stay connected to a disabled/reset account.
-        await ctx.ws.disconnect_user(user.id)
-        await ctx.party.disconnect_user(user.id)
-    await db.refresh(user)
+            await db.execute(delete(ApiKey).where(ApiKey.user_id == user.id))
+            changes["password"] = "reset"
+        if body.preferences is not None:
+            merged = dict(user.preferences or {})
+            merged.update(sanitize_preferences(body.preferences))
+            user.preferences = merged
+            changes["preferences"] = True
+        _audit(db, admin, "user.update", user.username, changes, request)
+        await db.commit()
+        if body.disabled is True or changes.get("password"):
+            await _stop_user_sessions(ctx, user.id)
+        if "role" in changes or changes.get("password") or body.disabled is True:
+            # Access tokens remain stateless, but live realtime sockets must not retain old
+            # admin/visibility privileges or stay connected to a disabled/reset account.
+            await ctx.ws.disconnect_user(user.id)
+            await ctx.party.disconnect_user(user.id)
+        await db.refresh(user)
     return {"user": user_public(user)}
 
 
@@ -1166,41 +1194,43 @@ async def admin_update_user(
 async def admin_delete_user(
     user_id: str, request: Request, ctx: CtxDep, db: DbDep, admin: AdminUser
 ) -> dict[str, Any]:
-    user = await db.get(User, user_id)
-    if user is None:
-        raise api_error(404, "not_found", "用户不存在")
-    if user.id == admin.id:
-        raise api_error(422, "cannot_delete_self", "不能删除当前登录的账号")
-    if user.role == "admin" and await _admin_count(db) <= 1:
-        raise api_error(422, "last_admin", "不能删除最后一个管理员")
-    username = user.username
-    active_ids = (
-        (
-            await db.execute(
-                select(PlaybackSession.id).where(
-                    PlaybackSession.user_id == user.id, PlaybackSession.status == "active"
+    async with ctx.admin_lock:
+        user = await db.get(User, user_id)
+        if user is None:
+            raise api_error(404, "not_found", "用户不存在")
+        if user.id == admin.id:
+            raise api_error(422, "cannot_delete_self", "不能删除当前登录的账号")
+        if user.role == "admin" and not user.disabled and await _admin_count(db) <= 1:
+            raise api_error(422, "last_admin", "不能删除最后一个管理员")
+        username = user.username
+        active_ids = (
+            (
+                await db.execute(
+                    select(PlaybackSession.id).where(
+                        PlaybackSession.user_id == user.id, PlaybackSession.status == "active"
+                    )
                 )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
-    for session_id in active_ids:
-        await ctx.transcode.stop_session(str(session_id), mark_db=False)
-    # JSON allow-lists are not covered by database cascades; drop the deleted account id.
-    for library in (await db.execute(select(Library))).scalars().all():
-        allowed = [str(uid) for uid in (library.allowed_user_ids or [])]
-        if user.id in allowed:
-            library.allowed_user_ids = [uid for uid in allowed if uid != user.id]
-    await db.execute(delete(Favorite).where(Favorite.user_id == user.id))
-    await db.execute(delete(PlaybackState).where(PlaybackState.user_id == user.id))
-    await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
-    await db.execute(delete(PlaybackSession).where(PlaybackSession.user_id == user.id))
-    await db.delete(user)
-    _audit(db, admin, "user.delete", username, {}, request)
-    await db.commit()
-    await ctx.ws.disconnect_user(user_id)
-    await ctx.party.disconnect_user(user_id)
+        for session_id in active_ids:
+            await ctx.transcode.stop_session(str(session_id), mark_db=False)
+        # JSON allow-lists are not covered by database cascades; drop the deleted account id.
+        for library in (await db.execute(select(Library))).scalars().all():
+            allowed = [str(uid) for uid in (library.allowed_user_ids or [])]
+            if user.id in allowed:
+                library.allowed_user_ids = [uid for uid in allowed if uid != user.id]
+        await db.execute(delete(Favorite).where(Favorite.user_id == user.id))
+        await db.execute(delete(PlaybackState).where(PlaybackState.user_id == user.id))
+        await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
+        await db.execute(delete(ApiKey).where(ApiKey.user_id == user.id))
+        await db.execute(delete(PlaybackSession).where(PlaybackSession.user_id == user.id))
+        await db.delete(user)
+        _audit(db, admin, "user.delete", username, {}, request)
+        await db.commit()
+        await ctx.ws.disconnect_user(user_id)
+        await ctx.party.disconnect_user(user_id)
     return {"ok": True}
 
 

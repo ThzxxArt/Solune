@@ -407,6 +407,7 @@ async def change_password(
         raise api_error(400, "invalid_password", "当前密码不正确")
     user.password_hash = await asyncio.to_thread(hash_password, body.newPassword)
     await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
+    await db.execute(delete(ApiKey).where(ApiKey.user_id == user.id))
     await db.commit()
     # Other devices must lose live realtime/party sockets in addition to refresh tokens.
     await ctx.ws.disconnect_user(user.id)

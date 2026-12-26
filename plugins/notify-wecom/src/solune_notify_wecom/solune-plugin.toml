@@ -1,7 +1,7 @@
 [plugin]
 id = "notify.wecom"
 name = "通知渠道 · 企业微信群机器人"
-version = "0.1.14"
+version = "0.1.15"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 description = "通过企业微信群机器人 Webhook 推送 Markdown 通知（追更更新、新作品入库、扫描完成等）。"

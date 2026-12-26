@@ -27,7 +27,7 @@ FORWARD_EVENTS = {
 
 
 class WsHub:
-    ADMIN_EVENTS = {"job.updated"}
+    ADMIN_EVENTS = {"job.updated", "library.scanned", "item.imported"}
     MAX_TICKETS = 1024
 
     def __init__(self) -> None:

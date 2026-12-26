@@ -36,11 +36,13 @@ function resolveAdminPath(value: string | undefined, basePath: string): string {
 export const ADMIN_PATH = resolveAdminPath(runtimeConfig().adminPath, BASE_PATH)
 
 /** Injected server version; kept as a fallback for isolated frontend builds/tests. */
-export const APP_VERSION = String(runtimeConfig().version || '0.1.14')
+export const APP_VERSION = String(runtimeConfig().version || '0.1.15')
 
 export function withBase(path: string): string {
   if (!path) return path
   if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('//') || path.startsWith('#')) return path
   const clean = path.startsWith('/') ? path : `/${path}`
-  return BASE_PATH ? `${BASE_PATH}${clean}` : clean
+  if (!BASE_PATH) return clean
+  if (clean === BASE_PATH || clean.startsWith(`${BASE_PATH}/`)) return clean
+  return `${BASE_PATH}${clean}`
 }

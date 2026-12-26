@@ -43,6 +43,11 @@ logger = structlog.get_logger("solune.metadata")
 
 REVIEW_THRESHOLD = 0.45
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_OVERVIEW_CHARS = 50_000
+MAX_EXTRA_STRING_CHARS = 2000
+MAX_EXTRA_ITEMS = 100
+PROVIDER_TIMEOUT_SECONDS = 30.0
+_DROP = object()
 _RATING_PRIORITY = ("nfo", "douban", "tmdb", "bangumi", "imdb")
 _EXTERNAL_ID_ALIASES = {
     "imdb": "imdb",
@@ -62,6 +67,41 @@ def normalize_external_provider(provider: str) -> str:
 
     low = str(provider or "").strip().lower()
     return _EXTERNAL_ID_ALIASES.get(low, low)
+
+
+def _safe_extra_value(value: Any, depth: int = 0) -> Any:
+    """Coerce plugin-provided extra fields into bounded, JSON-safe values."""
+
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return value[:MAX_EXTRA_STRING_CHARS]
+    if depth >= 4:
+        return str(value)[:500]
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for index, (key, item) in enumerate(value.items()):
+            if index >= MAX_EXTRA_ITEMS:
+                break
+            cleaned = _safe_extra_value(item, depth + 1)
+            if cleaned is not _DROP:
+                out[str(key)[:128]] = cleaned
+        return out
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items: list[Any] = []
+        for item in list(value)[:MAX_EXTRA_ITEMS]:
+            cleaned = _safe_extra_value(item, depth + 1)
+            if cleaned is not _DROP:
+                items.append(cleaned)
+        return items
+    try:
+        return str(value)[:MAX_EXTRA_STRING_CHARS]
+    except Exception:
+        return _DROP
 
 
 def _safe_int(value: Any) -> int | None:
@@ -201,7 +241,7 @@ class MetadataService:
         collected: list[MetadataCandidate] = []
         for name, impl in self.providers_for(query.kind):
             try:
-                raw_list = await impl.search(query)
+                raw_list = await asyncio.wait_for(impl.search(query), timeout=PROVIDER_TIMEOUT_SECONDS)
             except Exception:
                 logger.exception("metadata provider search failed", provider=name, title=query.title)
                 continue
@@ -331,7 +371,7 @@ class MetadataService:
         persisted = False
         for name, impl in providers:
             try:
-                raw_list = await impl.search(query)
+                raw_list = await asyncio.wait_for(impl.search(query), timeout=PROVIDER_TIMEOUT_SECONDS)
             except Exception:
                 logger.exception("metadata provider search failed", provider=name, item=item.title)
                 continue
@@ -363,7 +403,7 @@ class MetadataService:
                 failures.append(outcome)
             # A provider whose fetch failed must not hide a working lower-priority provider.
 
-        if not persisted:
+        if not persisted and collected:
             await self._replace_candidates(session, item.id, collected)
         top = sorted(collected, key=lambda c: c.score, reverse=True)[:8]
         if not top:
@@ -387,7 +427,7 @@ class MetadataService:
         # write to their namespaced KV cache using a separate session (SQLite single-writer).
         await session.commit()
         try:
-            result = await impl.fetch(candidate)
+            result = await asyncio.wait_for(impl.fetch(candidate), timeout=PROVIDER_TIMEOUT_SECONDS)
         except Exception:
             logger.exception("metadata provider fetch failed", provider=candidate.provider, item=item.title)
             return "error"
@@ -451,7 +491,7 @@ class MetadataService:
         if year is not None and editable("year"):
             item.year = year
         if result.overview and editable("overview"):
-            item.overview = str(result.overview)
+            item.overview = str(result.overview)[:MAX_OVERVIEW_CHARS]
         if isinstance(result.ratings, dict) and result.ratings and editable("ratings"):
             clean_ratings: dict[str, float] = {}
             for key, value in result.ratings.items():
@@ -502,12 +542,15 @@ class MetadataService:
         if isinstance(result.extra, dict) and result.extra:
             extra = dict(item.extra or {})
             for key, value in result.extra.items():
-                if str(key).startswith("_"):
+                key_text = str(key)[:128]
+                if key_text.startswith("_"):
                     continue
-                extra[str(key)] = value
+                cleaned = _safe_extra_value(value)
+                if cleaned is not _DROP:
+                    extra[key_text] = cleaned
             item.extra = extra
         age_rating = _safe_int(result.age_rating)
-        if age_rating is not None and editable("age_rating") and not item.age_rating:
+        if age_rating is not None and editable("age_rating") and (not item.age_rating or force):
             item.age_rating = max(0, min(21, age_rating))
 
         await self._apply_artwork(session, item, result, force=force)
@@ -553,7 +596,7 @@ class MetadataService:
                     follow_redirects=True,
                     max_redirects=5,
                     headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.14; +https://github.com/ThzxxArt/Solune)"
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.15; +https://github.com/ThzxxArt/Solune)"
                     },
                 ) as client,
                 client.stream("GET", str(url)) as response,
@@ -733,7 +776,7 @@ class MetadataService:
                 continue
             locked = set(target.locked or [])
             changed = False
-            overview = str(info.get("overview") or "").strip()
+            overview = str(info.get("overview") or "").strip()[:MAX_OVERVIEW_CHARS]
             if overview and "overview" not in locked:
                 target.overview = overview
                 changed = True
@@ -796,7 +839,7 @@ class MetadataService:
                     target.sort_title = to_sort_title(title)
                     changed = True
             if info.overview and "overview" not in locked:
-                target.overview = str(info.overview)
+                target.overview = str(info.overview)[:MAX_OVERVIEW_CHARS]
                 changed = True
             if info.air_date and "air_date" not in locked and "premiere_date" not in locked:
                 air_date = str(info.air_date).strip()[:32]

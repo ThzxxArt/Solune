@@ -43,16 +43,26 @@ def normalize_comment(raw: Any) -> dict[str, Any] | None:
         mode = 1
     color_raw = raw.get("color", raw.get("c", 0xFFFFFF))
     if isinstance(color_raw, str):
-        digits = color_raw.strip().lstrip("#")
+        color_text = color_raw.strip()
+        prefixed = color_text.startswith("#")
+        digits = color_text.lstrip("#")
         try:
-            color = int(digits * 2, 16) if len(digits) == 3 else int(digits, 16)
-        except (TypeError, ValueError):
-            color = 0xFFFFFF
-    else:
-        try:
-            color = int(color_raw)
+            if prefixed and len(digits) == 3 and all(c in "0123456789abcdefABCDEF" for c in digits):
+                color = int(digits * 2, 16)
+            elif prefixed or digits.lower().startswith("0x") or any(c in "abcdefABCDEF" for c in digits):
+                color = int(digits, 16)
+            else:
+                color = int(digits) if digits else 0xFFFFFF
         except (TypeError, ValueError, OverflowError):
             color = 0xFFFFFF
+    else:
+        if isinstance(color_raw, float) and not math.isfinite(color_raw):
+            color = 0xFFFFFF
+        else:
+            try:
+                color = int(color_raw or 0)
+            except (TypeError, ValueError, OverflowError):
+                color = 0xFFFFFF
     color = max(0, min(0xFFFFFF, color))
     return {"time": round(when, 3), "mode": mode, "color": color, "text": text}
 
@@ -119,17 +129,25 @@ class DanmakuService:
         for name, impl in providers:
             try:
                 raw_list = await impl.fetch_comments(context)
+                if raw_list is None:
+                    items: list[Any] = []
+                elif isinstance(raw_list, (list, tuple)):
+                    items = list(raw_list)
+                else:
+                    items = list(raw_list)
+                normalized_items: list[dict[str, Any]] = []
+                for raw in items:
+                    comment = normalize_comment(raw)
+                    if comment is not None:
+                        normalized_items.append(comment)
             except Exception as exc:  # providers must never break playback
                 logger.warning("danmaku provider failed", provider=name, error=str(exc))
                 continue
             succeeded += 1
-            if not raw_list:
+            if not normalized_items:
                 continue
             used.append(name)
-            for raw in raw_list:
-                comment = normalize_comment(raw)
-                if comment is None:
-                    continue
+            for comment in normalized_items:
                 key = (comment["time"], comment["text"])
                 if key in seen:
                     continue
@@ -138,7 +156,8 @@ class DanmakuService:
         if succeeded == 0 and providers and cached is not None:
             # All configured providers failed: keep serving the last known-good snapshot instead
             # of replacing it with an empty result that would be cached for ten minutes.
-            self._cache.move_to_end(cache_key)
+            if cache_key in self._cache:
+                self._cache.move_to_end(cache_key)
             return {
                 "itemId": item.id,
                 "comments": cached[1],

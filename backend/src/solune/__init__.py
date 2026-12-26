@@ -1,3 +1,3 @@
 """Solune (拾光) — an everything-is-a-plugin modern self-hosted media center."""
 
-__version__ = "0.1.14"
+__version__ = "0.1.15"

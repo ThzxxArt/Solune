@@ -1,7 +1,7 @@
 [plugin]
 id = "metadata.bangumi"
 name = "Bangumi 番组计划"
-version = "0.1.14"
+version = "0.1.15"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 description = "通过 Bangumi（bgm.tv）公开 API 搜索并获取动画 / 剧集的标题、简介、评分、标签、海报与分集信息。默认关闭，可在插件中心启用并填写访问令牌。"

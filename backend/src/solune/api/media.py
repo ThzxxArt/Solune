@@ -8,6 +8,7 @@ import hmac
 import re
 import secrets
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
@@ -15,7 +16,16 @@ from sqlalchemy import or_, select
 
 from ..access import item_accessible
 from ..images import VALID_SIZES, is_valid_image_key
-from ..models import MediaCredit, MediaFile, MediaItem, MediaStream, Person, PlaybackSession, User
+from ..models import (
+    MediaCredit,
+    MediaFile,
+    MediaItem,
+    MediaStream,
+    Person,
+    PlaybackSession,
+    Storage,
+    User,
+)
 from ..playback import file_stream_response
 from ..storage import safe_join
 from ..subtitles import subtitle_to_ass_file, subtitle_to_vtt_file
@@ -26,6 +36,47 @@ router = APIRouter(prefix="/media", tags=["media"])
 _HLS_FILE_RE = re.compile(r"^(index\.m3u8|init\.mp4|seg_\d+\.m4s)$")
 _IMMUTABLE = {"Cache-Control": "private, max-age=31536000, immutable"}
 _NO_STORE = {"Cache-Control": "no-store"}
+_SUBTITLE_CACHE = {"Cache-Control": "private, no-cache"}
+
+
+async def resolve_external_subtitle_path(
+    ctx: CtxDep, file: MediaFile, stream: MediaStream, db: Any = None
+) -> Path | None:
+    """Resolve an external subtitle path only inside its media root / managed cache directories."""
+
+    raw = str(stream.path or "")
+    if not raw or "\x00" in raw:
+        return None
+    try:
+        raw_path = Path(raw)
+        if raw_path.is_absolute():
+            target = raw_path.resolve()
+        else:
+            target = safe_join(Path(str(file.root_path)).expanduser(), raw).resolve()
+    except (OSError, ValueError):
+        return None
+    roots: list[Path] = []
+    storage_id = str(getattr(file, "storage_id", "") or "local")
+    is_local = storage_id in ("", "local")
+    if not is_local and db is not None:
+        try:
+            storage = await db.get(Storage, storage_id)
+            if storage is not None and str(getattr(storage, "plugin_id", "") or "local") in ("", "local"):
+                is_local = True
+        except Exception:
+            pass
+    if is_local:
+        with contextlib.suppress(OSError):
+            roots.append(Path(str(file.root_path)).expanduser().resolve())
+    else:
+        with contextlib.suppress(Exception):
+            roots.append(Path(ctx.storages.cache_root).resolve())
+    with contextlib.suppress(Exception):
+        roots.append((ctx.settings.cache_dir / "subtitles" / "online").resolve())
+    for root in roots:
+        if target == root or root in target.parents:
+            return target
+    return None
 
 
 async def _image_key_accessible(db: DbDep, key: str, user: object | None) -> bool:
@@ -144,6 +195,13 @@ async def get_hls_file(session_id: str, token: str, file_path: str, ctx: CtxDep,
     owner = await db.get(User, playback.user_id)
     if owner is None or owner.disabled:
         raise api_error(404, "session_not_found", "播放会话不存在或已结束")
+    item_id = playback.item_id
+    if not item_id:
+        media_file = await db.get(MediaFile, playback.file_id)
+        item_id = media_file.item_id if media_file is not None else None
+    item = await db.get(MediaItem, item_id) if item_id else None
+    if item is None or item.deleted_at is not None or not await item_accessible(db, item, owner):
+        raise api_error(404, "session_not_found", "播放会话不存在或已结束")
     base_dir = (ctx.settings.transcodes_dir / session_id).resolve()
     try:
         target = safe_join(base_dir, file_path)
@@ -260,15 +318,8 @@ async def get_subtitle(
         raise api_error(422, "subtitle_unsupported", "暂不支持图形字幕（PGS / VobSub）")
     want_ass = format.lower() in {"ass", "ssa", "raw"}
     if stream.is_external and stream.path:
-        raw_path = Path(stream.path)
-        if raw_path.is_absolute():
-            path = raw_path
-        else:
-            try:
-                path = safe_join(Path(file.root_path).expanduser(), stream.path)
-            except ValueError:
-                raise api_error(404, "subtitle_missing", "外挂字幕文件不存在") from None
-        if not path.is_file():
+        path = await resolve_external_subtitle_path(ctx, file, stream, db)
+        if path is None or not path.is_file():
             raise api_error(404, "subtitle_missing", "外挂字幕文件不存在")
         if want_ass:
             text = await asyncio.to_thread(
@@ -277,12 +328,10 @@ async def get_subtitle(
             return PlainTextResponse(
                 text,
                 media_type="text/x-ssa; charset=utf-8",
-                headers={"Cache-Control": "private, max-age=86400"},
+                headers=_SUBTITLE_CACHE,
             )
         text = await asyncio.to_thread(subtitle_to_vtt_file, path, stream.format or "")
-        return PlainTextResponse(
-            text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "private, max-age=86400"}
-        )
+        return PlainTextResponse(text, media_type="text/vtt; charset=utf-8", headers=_SUBTITLE_CACHE)
     source = await ctx.storages.path_for(db, file)
     if not source.is_file():
         raise api_error(404, "subtitle_missing", "媒体文件不存在，无法提取内封字幕")
@@ -294,12 +343,10 @@ async def get_subtitle(
         return PlainTextResponse(
             ass_text,
             media_type="text/x-ssa; charset=utf-8",
-            headers={"Cache-Control": "private, max-age=86400"},
+            headers=_SUBTITLE_CACHE,
         )
     cache_path = ctx.settings.cache_dir / "subtitles" / f"{file.id}_{stream.idx}_{_file_stamp(file)}.vtt"
     text = await _extract_embedded_subtitle(ctx, source, stream.idx, cache_path)
     if not text:
         raise api_error(500, "subtitle_extract_failed", "内封字幕提取失败（可能是图形字幕）")
-    return PlainTextResponse(
-        text, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "private, max-age=86400"}
-    )
+    return PlainTextResponse(text, media_type="text/vtt; charset=utf-8", headers=_SUBTITLE_CACHE)

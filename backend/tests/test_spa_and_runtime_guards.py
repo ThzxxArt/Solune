@@ -40,7 +40,7 @@ def test_spa_mounting_static_assets_health_and_security_headers(tmp_path: Path):
 
     with TestClient(app) as tc:
         health = tc.get("/healthz")
-        assert health.status_code == 200 and health.json() == {"status": "ok", "version": "0.1.14"}
+        assert health.status_code == 200 and health.json() == {"status": "ok", "version": "0.1.15"}
         assert health.headers["access-control-allow-origin"] == "*"
         assert health.headers["cache-control"] == "no-store"
         assert health.headers["x-content-type-options"] == "nosniff"
@@ -177,7 +177,7 @@ async def test_plugin_db_namespace_isolation_and_queries(bare_ctx):
     ]
     # JOIN ... ON aliases are allowed as long as both tables are in the plugin namespace.
     assert await db.fetch_all("SELECT n.title FROM {p}notes n JOIN {p}tags t ON t.name = n.title") == []
-    assert db._prepare("CREATE INDEX idx_notes_title ON {p}notes (title)")
+    assert db._prepare("CREATE INDEX {p}idx_notes_title ON {p}notes (title)")
     assert db._prepare("ALTER TABLE {p}notes RENAME TO {p}notes_old")
     assert db._prepare("SELECT * FROM ({p}notes)")
 

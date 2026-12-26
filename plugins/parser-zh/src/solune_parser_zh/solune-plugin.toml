@@ -1,7 +1,7 @@
 [plugin]
 id = "parser.zh"
 name = "中文文件名解析规则包"
-version = "0.1.14"
+version = "0.1.15"
 solune_api = ">=1.0,<2.0"
 type = ["capability"]
 description = "识别字幕组发布格式、国产剧 SxxExx、综艺日期/期数、短剧合集、电影年份等中文常见命名。纯声明式，无需写代码。"
@@ -95,7 +95,7 @@ pattern = '''^《?(?P<title>[^》]{1,60}?)》?[\s._-]*[（(]?(?P<range_start>\d{
 [[capabilities.meta.rules]]
 id = "movie-year"
 example = "让子弹飞.2010.BluRay.1080p.x265.10bit"
-pattern = '''^(?P<title>.+?)[.\s_]+[（(]?(?P<year>(?:19|20)\d{2})[）)]?(?:[.\s_-]|$)'''
+pattern = '''^(?P<title>.+?)(?:[.\s_]+[（(]?|[（(])(?P<year>(?:19|20)\d{2})(?:[）)]|(?=[.\s_-]|$))'''
 
 # 通用季集：剧名 第2季 / 剧名 Season 2（仅产出色 season，不产出 title，供目录名解析）
 [[capabilities.meta.rules]]

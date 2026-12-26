@@ -178,8 +178,9 @@ class PluginDB:
     """Namespace-scoped SQL access for one plugin.
 
     SQL written by a plugin uses the ``{p}`` placeholder for its table prefix, e.g.
-    ``CREATE TABLE IF NOT EXISTS {p}notes (...)``. The prefix is ``px_<plugin>__``.
-    Any statement that references a table outside the plugin namespace is rejected.
+    ``CREATE TABLE IF NOT EXISTS {p}notes (...)``. The prefix is
+    ``px_<sanitized-plugin-id>_<sha256-prefix>__`` and index names must share it too.
+    Any statement that references a table/index outside the plugin namespace is rejected.
     """
 
     def __init__(self, plugin_id: str, sessionmaker: Any) -> None:
@@ -194,35 +195,53 @@ class PluginDB:
     def _check_comma_tables(self, sql: str) -> None:
         tokens = _sql_tokens(sql)
         in_from = [False]
+        expect_source = False
+        stop_words = {
+            "where",
+            "group",
+            "order",
+            "limit",
+            "having",
+            "union",
+            "except",
+            "intersect",
+            "returning",
+            "window",
+            "values",
+            "set",
+            "select",
+            "with",
+            "on",
+            "using",
+        }
         for index, (kind, value) in enumerate(tokens):
             low = value.lower() if kind in {"word", "ident"} else value
+            if kind == "word" and low in {"from", "join"}:
+                in_from[-1] = True
+                expect_source = True
+                continue
+            if kind == "word" and low in stop_words:
+                in_from[-1] = False
+                expect_source = False
+                continue
             if kind == "punct" and low == "(":
-                in_from.append(False)
+                # ``FROM (a, b)`` is still a table list; function calls/subqueries are not.
+                if expect_source:
+                    in_from.append(True)
+                    expect_source = True
+                else:
+                    in_from.append(False)
                 continue
             if kind == "punct" and low == ")":
                 if len(in_from) > 1:
                     in_from.pop()
+                expect_source = False
                 continue
-            if kind == "word" and low == "from":
-                in_from[-1] = True
-                continue
-            if kind == "word" and low in {
-                "where",
-                "group",
-                "order",
-                "limit",
-                "having",
-                "union",
-                "except",
-                "intersect",
-                "returning",
-                "window",
-                "values",
-                "set",
-            }:
-                in_from[-1] = False
-                continue
-            if kind == "punct" and low == "," and in_from[-1]:
+            if kind == "punct" and low == ",":
+                if not in_from[-1]:
+                    expect_source = False
+                    continue
+                expect_source = True
                 cursor = index + 1
                 if cursor >= len(tokens):
                     continue
@@ -268,6 +287,9 @@ class PluginDB:
                     raise PermissionError(
                         f"plugin {self.plugin_id!r} may only touch tables prefixed with {self.prefix!r}"
                     )
+                continue
+            if kind in {"word", "ident", "string"} and expect_source:
+                expect_source = False
 
     def _prepare(self, sql: str) -> str:
         if not isinstance(sql, str) or not sql.strip():
@@ -318,6 +340,25 @@ class PluginDB:
             raise PermissionError(
                 f"plugin {self.plugin_id!r} may only manage tables/indexes in its namespace"
             )
+        if first == "create":
+            index_pos: int | None = None
+            if second == "index":
+                index_pos = 1
+            elif (
+                second == "unique"
+                and len(tokens) > 2
+                and tokens[2][0] in {"word", "ident"}
+                and tokens[2][1].lower() == "index"
+            ):
+                index_pos = 2
+            if index_pos is not None:
+                name = self._read_table_name(tokens, index_pos + 1)
+                if name is not None:
+                    self._require_prefix(name)
+        elif first == "drop" and second == "index":
+            name = self._read_table_name(tokens, 2)
+            if name is not None:
+                self._require_prefix(name)
 
         self._check_table_references(tokens)
         self._check_comma_tables(prepared)
@@ -460,7 +501,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.14 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.15 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:
@@ -734,6 +775,9 @@ class PluginRuntime:
         plugins_dir = self.ctx.settings.plugins_dir
         if plugins_dir.exists():
             for manifest_path in sorted(plugins_dir.glob("*/solune-plugin.toml")):
+                if manifest_path.parent.name.startswith("."):
+                    # Staging/backup directories (marketplace installs, editors) are never plugins.
+                    continue
                 try:
                     manifest = load_manifest(manifest_path)
                 except Exception as exc:

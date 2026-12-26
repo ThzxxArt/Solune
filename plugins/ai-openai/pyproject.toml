@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-ai-openai"
-version = "0.1.14"
+version = "0.1.15"
 description = "OpenAI-compatible AI plugin for Solune: natural language search and subtitle translation"
 requires-python = ">=3.13"
 license = "MIT"

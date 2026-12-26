@@ -60,6 +60,7 @@ class AppContext:
     marketplace: MarketplaceService = None  # type: ignore[assignment]
     intro: IntroDetectionService = None  # type: ignore[assignment]
     setup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    admin_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     login_failures: dict[str, list[float]] = field(default_factory=dict)
     login_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
 

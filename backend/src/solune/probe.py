@@ -348,7 +348,14 @@ def read_image_info(path: str | Path) -> dict[str, Any]:
 
     try:
         with Image.open(str(path)) as img:
-            return {"width": int(img.width), "height": int(img.height)}
+            width, height = int(img.width), int(img.height)
+            try:
+                orientation = img.getexif().get(274)
+            except Exception:
+                orientation = None
+            if orientation in {5, 6, 7, 8}:
+                width, height = height, width
+            return {"width": width, "height": height}
     except Exception:
         return {}
 

@@ -212,9 +212,11 @@ async def list_library_items(
         conditions.append(age_filter)
     if genre:
         conditions.append(_json_array_contains(MediaItem.genres, genre))
-    if year_from:
+    if year_from is not None:
+        if year_from < 0 or (year_to is not None and year_from > year_to):
+            raise api_error(422, "invalid_year_range", "年份筛选范围不合法")
         conditions.append(MediaItem.year >= year_from)
-    if year_to:
+    if year_to is not None:
         conditions.append(MediaItem.year <= year_to)
     if q and q.strip():
         needle = q.strip()

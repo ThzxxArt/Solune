@@ -324,26 +324,61 @@ class Scanner:
                     f"正在入库 {index + 1}/{total} · {Path(entry.rel_path).name}",
                 )
 
-        # Enrich newly created top-level items (series / movies / albums / photo albums).
-        new_top_ids = [top_id for top_id, is_new in top_targets.items() if is_new]
-        for index, top_id in enumerate(new_top_ids):
+        # Enrich newly created top-level items and retry previously unfinished ones
+        # (a transient provider/network failure must never leave an item undiscovered forever).
+        enrich_targets: dict[str, bool] = dict(top_targets)
+        async with self.ctx.sessionmaker() as session:
+            retry_conditions = [
+                MediaItem.library_id == library_id,
+                MediaItem.kind == spec.kind,
+                MediaItem.deleted_at.is_(None),
+                MediaItem.status.in_(("discovered", "pending")),
+            ]
+            if top_targets:
+                retry_conditions.append(MediaItem.id.not_in(list(top_targets)))
+            retry_ids = (await session.execute(select(MediaItem.id).where(*retry_conditions))).scalars().all()
+        for retry_id in retry_ids:
+            enrich_targets.setdefault(retry_id, False)
+
+        enrich_ids = list(enrich_targets)
+        for index, top_id in enumerate(enrich_ids):
             if progress is not None:
                 progress.check_cancelled()
             outcome = "none"
-            async with self.ctx.sessionmaker() as session:
-                item = await session.get(MediaItem, top_id)
-                if item is not None and item.status in {"discovered", "pending", "needs_review"}:
-                    outcome = await self.ctx.metadata.enrich(session, item)
-                    await session.commit()
+            enriched_title = ""
+            try:
+                async with self.ctx.sessionmaker() as session:
+                    item = await session.get(MediaItem, top_id)
+                    if item is not None and item.status in {"discovered", "pending", "needs_review"}:
+                        outcome = await self.ctx.metadata.enrich(session, item)
+                        await session.commit()
+                        enriched_title = item.title or ""
+            except JobCancelled:
+                raise
+            except Exception as exc:
+                logger.exception("metadata enrichment failed for item", item_id=top_id)
+                stats.failed += 1
+                if len(stats.errors) < 20:
+                    stats.errors.append(f"{top_id}: 元数据刮削失败（{type(exc).__name__}）")
+                outcome = "error"
             if outcome == "applied":
                 stats.enriched += 1
+                self.ctx.events.publish(
+                    "item.metadata.updated",
+                    {
+                        "itemId": top_id,
+                        "libraryId": library_id,
+                        "title": enriched_title,
+                        "outcome": outcome,
+                    },
+                )
             elif outcome == "needs_review":
                 stats.needs_review += 1
-            if new_top_ids:
+            if enrich_ids:
                 await self._report(
                     progress,
-                    0.74 + 0.24 * (index + 1) / len(new_top_ids),
-                    f"正在刮削元数据 {index + 1}/{len(new_top_ids)}",
+                    0.74 + 0.24 * (index + 1) / len(enrich_ids),
+                    f"正在刮削元数据 {index + 1}/{len(enrich_ids)}",
                 )
 
         async with self.ctx.sessionmaker() as session:
@@ -681,8 +716,9 @@ class Scanner:
 
         async with self.ctx.sessionmaker() as session:
             if spec.structure == "series":
+                root_name = Path(entry.root_path).name if entry.root_path else ""
                 top, new_top, owner = await self._resolve_series(
-                    session, spec, library_id, parsed, stem, dir_parts, parser
+                    session, spec, library_id, parsed, stem, dir_parts, parser, root_name
                 )
             elif spec.structure == "album":
                 top, new_top, owner = await self._resolve_album(
@@ -763,6 +799,7 @@ class Scanner:
         stem: str,
         dir_parts: list[str],
         parser: NameParser,
+        root_name: str = "",
     ) -> tuple[MediaItem, bool, MediaItem]:
         season_index = next(
             (
@@ -776,6 +813,10 @@ class Scanner:
             # Nested category layouts like ``分类/剧名/Season 1`` use the directory immediately
             # above the season folder as the series title.
             series_dir = dir_parts[season_index - 1]
+        elif season_index == 0:
+            # The library root itself is the series folder (``Season 1/...``); its name must not
+            # become the show title. Prefer the filename title, then the library root folder name.
+            series_dir = None
         else:
             series_dir = dir_parts[0] if dir_parts else None
         parsed_dir = parser.parse(series_dir, spec.kind) if series_dir else ParsedName()
@@ -790,6 +831,9 @@ class Scanner:
             series_year = parsed.year
         elif series_dir:
             series_title = series_dir
+            series_year = None
+        elif root_name:
+            series_title = root_name
             series_year = None
         else:
             series_title = parsed.title or fallback_title(stem)
@@ -953,12 +997,14 @@ class Scanner:
             return
         rows = (
             await session.execute(
-                select(MediaItem.parent_id, func.count(MediaItem.id))
+                select(MediaItem.parent_id, func.count(func.distinct(MediaItem.id)))
+                .join(MediaFile, MediaFile.item_id == MediaItem.id)
                 .where(
                     MediaItem.library_id == library_id,
                     MediaItem.kind == child_kind,
                     MediaItem.deleted_at.is_(None),
                     MediaItem.parent_id.is_not(None),
+                    MediaFile.missing_at.is_(None),
                 )
                 .group_by(MediaItem.parent_id)
             )
@@ -980,10 +1026,40 @@ class Scanner:
         for parent in parents:
             extra = dict(parent.extra or {})
             count = counts.get(parent.id, 0)
-            if extra.get(key) != count or legacy_key in extra:
+            changed = extra.get(key) != count or legacy_key in extra
+            if changed:
                 extra[key] = count
                 extra.pop(legacy_key, None)
+            if spec.structure == "photo_album" and (parent.poster or "").startswith("file:"):
+                poster_file_id = str(parent.poster or "")[5:]
+                poster_file = await session.get(MediaFile, poster_file_id) if poster_file_id else None
+                valid_cover = False
+                if poster_file is not None and poster_file.missing_at is None:
+                    owner = await session.get(MediaItem, poster_file.item_id)
+                    valid_cover = (
+                        owner is not None and owner.deleted_at is None and owner.parent_id == parent.id
+                    )
+                if not valid_cover:
+                    replacement = (
+                        await session.execute(
+                            select(MediaFile)
+                            .join(MediaItem, MediaItem.id == MediaFile.item_id)
+                            .where(
+                                MediaItem.parent_id == parent.id,
+                                MediaItem.deleted_at.is_(None),
+                                MediaFile.missing_at.is_(None),
+                            )
+                            .order_by(MediaItem.sort_index, MediaFile.added_at)
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    new_cover = f"file:{replacement.id}" if replacement is not None else None
+                    parent.poster = new_cover
+                    parent.backdrop = new_cover
+                    changed = True
+            if changed:
                 parent.extra = extra
+                parent.updated_at = utcnow()
 
     async def _resolve_album(
         self,

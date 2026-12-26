@@ -136,7 +136,7 @@ describe('lib/api', () => {
         const data = await refreshSession()
         expect(data).toEqual({ accessToken: 'other-tab-token' })
         expect(fetchMock).not.toHaveBeenCalled()
-        expect(request).toHaveBeenCalledWith('solune-admin-auth-refresh', expect.any(Function))
+        expect(request).toHaveBeenCalledWith('solune-auth-refresh', expect.any(Function))
         expect(tokenStore.get()).toBe('other-tab-token')
       } finally {
         tokenStore.clear()

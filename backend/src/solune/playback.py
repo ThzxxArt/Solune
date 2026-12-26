@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import time
@@ -92,6 +93,8 @@ _CODEC_ALIASES = {
     "truehd": "truehd",
     "pcm_s16le": "pcm",
     "pcm_s24le": "pcm",
+    "pcm": "pcm",
+    "wav": "pcm",
 }
 
 _CONTAINER_ALIASES = {
@@ -119,6 +122,8 @@ AUDIO_ONLY_CONTAINERS = {"mp3", "flac", "ogg", "wav", "m4a", "aac"}
 
 def normalize_codec(value: str) -> str:
     low = (value or "").strip().lower()
+    if low.startswith("pcm_"):
+        return "pcm"
     return _CODEC_ALIASES.get(low, low)
 
 
@@ -127,21 +132,34 @@ def normalize_container_name(value: str) -> str:
     return _CONTAINER_ALIASES.get(low, low)
 
 
+def _profile_int(value: Any, default: int, low: int, high: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(low, min(high, number))
+
+
 def collect_profiles(registry: Any) -> dict[str, dict[str, Any]]:
-    """Built-in transcode profiles merged with ``transcode.profile`` plugins (plugins win)."""
+    """Built-in transcode profiles merged with validated ``transcode.profile`` plugins."""
 
     profiles: dict[str, dict[str, Any]] = {p["id"]: dict(p) for p in BUILTIN_PROFILES}
     for record in registry.list("transcode.profile"):
         meta = record.meta if isinstance(record.meta, dict) else {}
+        preset = str(meta.get("preset") or "veryfast").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", preset):
+            preset = "veryfast"
+        raw_bitrate = str(meta.get("audio_bitrate") or "160k").strip()
+        audio_bitrate = raw_bitrate if re.fullmatch(r"[1-9][0-9]{1,3}k", raw_bitrate) else "160k"
         profile = {
             "id": record.name,
-            "label": str(meta.get("label") or record.name),
-            "description": str(meta.get("description") or ""),
-            "max_height": int(meta.get("max_height") or 1080),
-            "maxrate_kbps": int(meta.get("maxrate_kbps") or 5000),
-            "preset": str(meta.get("preset") or "veryfast"),
-            "crf": int(meta.get("crf") or 23),
-            "audio_bitrate": str(meta.get("audio_bitrate") or "160k"),
+            "label": str(meta.get("label") or record.name)[:120],
+            "description": str(meta.get("description") or "")[:300],
+            "max_height": _dimension(meta.get("max_height"), 1080),
+            "maxrate_kbps": _profile_int(meta.get("maxrate_kbps"), 5000, 100, 100_000),
+            "preset": preset,
+            "crf": _profile_int(meta.get("crf"), 23, 0, 51),
+            "audio_bitrate": audio_bitrate,
         }
         profiles[record.name] = profile
     return profiles
@@ -158,11 +176,14 @@ def _dimension(value: Any, default: int) -> int:
 def _pick_profile(
     file: MediaFile, caps: dict[str, Any], prefs: dict[str, Any], profiles: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
-    requested = str(prefs.get("quality") or "auto")
-    if requested != "auto" and requested in profiles:
-        return profiles[requested]
     max_height = _dimension(caps.get("maxHeight"), 2160)
     max_width = _dimension(caps.get("maxWidth"), 3840)
+    requested = str(prefs.get("quality") or "auto")
+    if requested != "auto" and requested in profiles:
+        chosen = dict(profiles[requested])
+        # An explicit quality wish may never exceed the client's advertised resolution box.
+        chosen["max_height"] = min(_dimension(chosen.get("max_height"), 1080), max_height)
+        return chosen
     source_height = int(file.height or 0)
     source_width = int(file.width or 0)
     desired = min(1080, source_height or 1080, max_height)
@@ -229,6 +250,13 @@ def decide_playback(
     video_copy = False
     audio_copy = False
     profile: dict[str, Any] | None = None
+    requested_quality = str(prefs.get("quality") or "auto")
+    requested_profile = profiles.get(requested_quality) if requested_quality != "auto" else None
+    source_height = int(file.height or 0)
+    quality_requires_scale = False
+    if requested_profile is not None:
+        requested_height = min(_dimension(requested_profile.get("max_height"), 1080), max_height)
+        quality_requires_scale = source_height <= 0 or source_height > requested_height
 
     if not has_video:
         audio_ok = bool(acodec) and acodec in caps_audio
@@ -269,6 +297,14 @@ def decide_playback(
                     ),
                 }
             )
+        elif quality_requires_scale and requested_profile is not None:
+            mode = "transcode"
+            reasons.append(
+                {
+                    "code": "quality_profile",
+                    "detail": f"已选择转码档位 {requested_profile['label']}，需要缩放视频流",
+                }
+            )
         elif not container_ok:
             mode = "remux"
             reasons.append(
@@ -295,7 +331,7 @@ def decide_playback(
             profile = _pick_profile(file, caps, prefs, profiles)
             video_copy = False
             audio_copy = False
-            if profile["id"] != "auto":
+            if profile["id"] != "auto" and not any(r.get("code") == "quality_profile" for r in reasons):
                 reasons.append(
                     {
                         "code": "quality_profile",

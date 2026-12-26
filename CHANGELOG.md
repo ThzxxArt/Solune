@@ -2,6 +2,29 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.15] - 2026-12-26
+
+内核、内置插件与一键在线安装器加固与缺陷修复版本：聚焦安装器路径 / 配置归属 / 管理员密码传递安全、插件 SQL 命名空间与进程 / 队列并发可靠性、元数据 / 扫描 / 命名 / 播放容错、字幕路径边界与 API / 前端会话安全；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **一键安装器路径与配置归属**：路径校验规范化末尾斜杠并拒绝 `.` / `..` / `//` 路径段、根目录、受保护系统目录（`/etc`、`/usr`、`/var`、`/home`、`/tmp`、`/opt` 等本身）、安装 / 数据 / 媒体目录互相重叠；systemd 模式额外禁止安装 / 数据目录包含空白，并把路径字符限制为 `A-Za-z0-9._/+@:~-`。所有配置文件通过 `mktemp` 临时文件 + `chmod`（`.env` / `app.env` 600，`compose.yaml` / unit 644）+ `mv -f` 原子写入并在 EXIT / INT / TERM 时清理临时文件；写入受管标记 `# Solune installer managed file (do not remove this marker)` 并兼容旧版（v0.1.14 及更早）标记；拒绝覆盖符号链接、目录与未受安装器管理的配置，`--uninstall` 同样拒绝未受管配置，未发现受管配置时幂等提示并成功返回。
+- **安装器 Compose、环境变量与生命周期**：`compose.override.yaml`（或 `.yml`）现作为 `-f` 显式传给 `pull` / `up` / `logs` / `run` / `down`（此前仅写入注释说明并未真正传给 Compose），安装器仍永不创建或修改该文件；`SOLUNE_*` 环境变量拒绝换行符与结尾反斜杠，安装器自身变量不写入 `app.env`，自定义应用变量继续透传；新增 `SOLUNE_INSTALL_DIR` / `SOLUNE_DRY_RUN` / `SOLUNE_INSTALL_SCRIPT_URL`；Docker 官方固定标签重跑默认升级 `latest`，自定义 `--image` 地址保留，显式 `--version` 覆盖；`pacman` 安装使用 `pacman -Syu`；Docker / uv / Compose 官方脚本与二进制下载使用 HTTPS 限制与 `--tlsv1.2`，Compose 插件二进制原子下载并 `chmod +x`。
+- **安装器管理员、systemd 与健康检查**：新增 CLI `solune create-admin --password-stdin`（与 `--password` 互斥、限制输入长度），安装器创建管理员改用 stdin 传递密码，不出现在命令行参数或日志；Docker 模式管理员创建移至容器健康检查之后；systemd 模式前置检查（`systemctl` 与 `/run/systemd/system`）在写入任何配置前执行，`systemd-run` 不可用或失败时回退 `runuser` 并从 `app.env` 读取 `SOLUNE_DB_URL` 导出；`/healthz` 等待在显式指定版本时校验 `version` 字段；卸载时显式 `--mode` 与已有模式不符改为警告并按现有模式处理，systemd 卸载先校验 unit 归属当前安装目录再移除并执行 `systemctl reset-failed`，保留其他目录的 unit。
+- **插件运行时与内核并发**：`PluginDB` 拒绝括号内逗号多表列表（如 `FROM ({p}notes, users)`）与未带 `{p}` 前缀的 `CREATE INDEX` / `DROP INDEX` 索引名，`FROM ({p}notes)` 等合法括号引用继续放行；插件发现跳过 `.` 开头隐藏临时目录（如市场 staging）；`ProcessRpc.call` 先完成 JSON 序列化再登记 pending future（不可序列化参数不泄漏等待项），启动 `ping` 握手携带合并后的插件配置 `{"config": ...}`；`JobQueue` 在等待按类型并发信号量期间检查取消并直接结束任务，结果统一转换为有界 JSON 安全值、错误截断至 2000 字符；`PartyManager.disconnect_user` 关闭仅剩房主的空房间 socket，陈旧 WebSocket 的 `detach` 不再误移除成员；市场安装 / 更新重载失败时回滚旧版本目录并清理隐藏临时目录。
+- **元数据、扫描与命名**：`MetadataService` 的 `search` / `fetch` 增加 30 秒超时；无新候选时保留既有待确认候选；`overview` 截断至 50,000 字符；`extra` 做 JSON 安全清洗（丢弃 `_` 前缀键、NaN/Inf→null、字符串 ≤2000、列表 / 对象 ≤100 项、嵌套深度 4）；`force=True` 时可覆盖已有 `age_rating`（仍尊重字段锁）；URL 抓取 User-Agent 升级为 `Solune/0.1.15`。扫描逐条捕获刮削异常不中断整批入库，并重试历史 `discovered` / `pending` 条目；刮削成功发布 `item.metadata.updated`；删除文件后相册 / 专辑 / 剧集计数按未缺失子文件去重重算，相册封面失效时自动回退到下一个可用文件；剧集库根直接作为剧集目录时的标题回退。命名归一化通过 OpenCC `t2s` 繁转简（`normalize_title` / 标题相似度对称），拼音索引保留英文词，`is_special_dir` 支持 `SP` / `特别篇` / `特別篇` / `番外篇` 等；`parser.zh` 电影年份规则支持全角括号前后缀；`probe` 按 EXIF Orientation 交换图片宽高。
+- **播放、搜索、片头与弹幕**：显式转码档位受客户端 `maxHeight` 约束并决定是否强制缩放转码；显式降档在直链 / 重封装之前强制执行转码；`PCM_*` / `wav` 编解码归一到 `pcm`，WAV 音频容器可直链 / 重封装；`transcode.profile` 插件元数据校验归一化 `max_height` / `maxrate_kbps`（100–100000）/ `crf`（0–51）/ `preset` 字符白名单 / `audio_bitrate`。搜索 `LIKE` 兜底同时匹配 JSON 转义的 Unicode 别名（SQLite 与 PostgreSQL）；片头章节分类优先识别 `Ending Theme` / `ED` 等片尾关键词，特别篇不参与片头采样；弹幕颜色正确区分 `#RGB` 十六进制与十进制，异常提供方结果不再影响聚合，缓存淘汰在空快照时保护最后可用快照。
+- **字幕、API 与认证安全**：外挂字幕统一通过 `resolve_external_subtitle_path` 只解析到媒体根目录、在线字幕缓存目录或远程存储缓存根内，拒绝 `..` 与符号链接逃逸；字幕接口与 ASS 响应统一 `Cache-Control: private, no-cache`；翻译缓存指纹包含源字幕文件指纹（`size` + 纳秒 mtime）并在源字幕更新后自动重译。`422 validation_error` 的 `details` 移除原始 `input` 与 `ctx`，避免登录 / 密码校验失败回显凭据；未捕获异常返回安全响应头与 `X-Request-Id`；`item_accessible` 在条目所属媒体库缺失时 fail-closed；修改密码、管理员重置密码、禁用 / 删除用户与 CLI `create-admin` 重置同步删除用户 API Key 并撤销刷新令牌 / 断开实时连接；最后管理员保护只统计未禁用管理员、组合更新 `role + disabled` 正确校验，并在 `admin_lock` 下串行执行用户更新 / 删除；`WsHub.ADMIN_EVENTS` 补齐 `library.scanned` 与 `item.imported`；HLS 清单 / 分片每次请求重新校验条目访问权限；片单位置取最大值 +1 修复位置回退；媒体库年份筛选支持 `year_from=0` 并校验区间；管理侧 `enrich` / `match` 提交后发布 `item.metadata.updated`；市场 API 将文件系统 `OSError` 包装为 502 / 422。
+- **内置插件**：`storage.webdav` 对绝对 URL 与编码路径规范化并拒绝 `..` 路径段；`storage.smb` 关闭 `scandir` 迭代器并在 `download_remote` 校验 `remote_id` 为配置共享内的 UNC 路径；`notify.bark` / `notify.wecom` 严格校验响应 JSON 与业务错误码；`ai.openai` 分块上限从 120,000 降至 30,000 字符并修正 `merge_vtt_chunks` 首块为空时丢失 `WEBVTT` 头的问题；`AssistantService.interpret` 对插件全空解析结果回退本地启发式；`metadata.*` / `storage.cloud` / 字幕插件 User-Agent 版本同步为 `0.1.15`。
+- **前端与发布校验**：用户侧与管理侧 `withBase` 对已带 `BASE_PATH` 前缀的路径幂等（插件 UI 子路径不再重复拼接）；管理侧刷新锁名统一为 `solune-auth-refresh` 与用户侧共享跨标签互斥；用户侧 Web API 对成功但非 JSON 的响应抛出 `ApiError`（`code: "invalid_response"`）；用户侧片单页在导入 / 新建 / 删除后忽略仍在途的初始列表响应，避免旧响应覆盖刚导入的片单（修复 E2E 暴露的加载 / 导入竞态）；`verify_release.py` 示例与当前版本同步为 `0.1.15`（73 个版本标记计数不变）。`deploy/install.sh` 帮助示例与版本校验示例更新为 `0.1.15`。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 的 `solune-desktop` 与三个 `package-lock.json` 统一升级为 `0.1.15`；Android `versionCode 16` / `versionName 0.1.15`，iOS `CURRENT_PROJECT_VERSION 16` / `MARKETING_VERSION 0.1.15`；`deploy/compose.yaml` 默认标签升级为 `0.1.15`。
+- **测试**：`backend/tests/test_install_script.py` 扩展至 15 项（路径 / 系统目录 / 重叠 / systemd 字符校验、受管标记与旧版升级 / 未受管拒绝 / 模式冲突卸载、环境变量驱动与原子权限、官方镜像升级 / 自定义镜像保留、fake Docker 全流程校验 Compose override `-f` 与管理员 stdin、systemd 管理员 `systemd-run` / `runuser` + `SOLUNE_DB_URL` 回退）；新增 `backend/tests/test_v0115_kernel_plugin_improvements.py` 25 项内核 / 插件 / API 回归测试；完整后端 / 前端 / E2E / 系统测试与发布记录见 `docs/测试报告.md`。
+
+[0.1.15]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.15
+
 ## [0.1.14] - 2026-12-25
 
 一键在线安装脚本新增 PyPI / GitHub Release + systemd 裸机部署模式：一条命令自动装齐 ffmpeg、uv、Python 3.13、venv 与 systemd 服务，支持 PyPI 最新 / 固定版本、GitHub Release wheel（SHA-256 校验）与 PyPI 镜像源；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
