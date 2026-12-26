@@ -827,8 +827,12 @@ mod tests {
         )));
         assert!(!is_local_shell_url(&parse("http://localhost:8000/")));
         assert!(!is_local_shell_url(&parse("https://media.example.com/")));
-        assert!(!is_local_shell_url(&parse("tauri://evil.example/index.html")));
-        assert!(!is_local_shell_url(&parse("http://tauri.localhost.evil.example/")));
+        assert!(!is_local_shell_url(&parse(
+            "tauri://evil.example/index.html"
+        )));
+        assert!(!is_local_shell_url(&parse(
+            "http://tauri.localhost.evil.example/"
+        )));
     }
 
     #[test]
@@ -840,7 +844,10 @@ mod tests {
         assert!(!is_usable_normal_size(DEFAULT_WIDTH, MIN_HEIGHT - 1.0));
         assert!(!is_usable_normal_size(f64::NAN, DEFAULT_HEIGHT));
         assert!(!is_usable_normal_size(DEFAULT_WIDTH, f64::INFINITY));
-        assert!(!is_usable_normal_size(MAX_WINDOW_DIMENSION + 1.0, DEFAULT_HEIGHT));
+        assert!(!is_usable_normal_size(
+            MAX_WINDOW_DIMENSION + 1.0,
+            DEFAULT_HEIGHT
+        ));
     }
 
     #[test]
