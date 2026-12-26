@@ -686,7 +686,7 @@ fn main() {
                 }
                 if let Ok(mut normal_size) = state.normal_size.lock() {
                     *normal_size = Some((geometry.width, geometry.height));
-                }
+                };
             }
             let navigation_state = app.state::<ShellState>().inner().clone();
             let new_window_state = app.state::<ShellState>().inner().clone();
