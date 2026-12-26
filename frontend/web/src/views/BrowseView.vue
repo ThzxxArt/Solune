@@ -71,6 +71,7 @@ async function fetchItems(reset = true) {
     page.value = 1
     loading.value = true
     error.value = ''
+    loadMoreError.value = ''
   } else {
     loadingMore.value = true
     loadMoreError.value = ''

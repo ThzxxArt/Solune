@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune/0.1.18"
+USER_AGENT = "Solune/0.1.19"
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 
 

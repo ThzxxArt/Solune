@@ -37,6 +37,31 @@ describe('PluginSlot', () => {
     expect(wrapper.find('.slot-a').exists()).toBe(false)
   })
 
+  it('recovers when a plugin hot-reload replaces a failed component in the same slot id', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const Broken = defineComponent({
+      name: 'Broken',
+      setup() {
+        throw new Error('plugin render exploded')
+      },
+    })
+    pluginUi.slots['home.sections'] = [
+      { id: 'p:entry', order: 1, component: Broken, pluginId: 'p' },
+    ]
+    const wrapper = mount(PluginSlot, { props: { name: 'home.sections' } })
+    await nextTick()
+    expect(wrapper.find('.plugin-slot-error').exists()).toBe(true)
+
+    pluginUi.slots['home.sections'] = [
+      { id: 'p:entry', order: 1, component: CompA, pluginId: 'p' },
+    ]
+    await nextTick()
+    await nextTick()
+    expect(wrapper.find('.plugin-slot-error').exists()).toBe(false)
+    expect(wrapper.find('.slot-a').text()).toBe('A')
+    warn.mockRestore()
+  })
+
   it('isolates a failing plugin component behind a placeholder', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const Broken = defineComponent({

@@ -108,6 +108,11 @@ _FORBIDDEN_SQL_FUNCTIONS = {
     "pg_try_advisory_lock",
     "pg_try_advisory_xact_lock",
     "pg_sleep",
+    "pg_ls_tmpdir",
+    "pg_file_write",
+    "pg_file_unlink",
+    "pg_file_rename",
+    "pg_logdir_ls",
     "set_config",
 }
 
@@ -337,7 +342,9 @@ class PluginDB:
         if not tokens:
             raise PermissionError("SQL statement is empty")
         for kind, value in tokens:
-            if kind == "word" and value.lower() in _FORBIDDEN_SQL_FUNCTIONS:
+            # Quoted identifiers (``"pg_read_file"`` / ``[readfile]`` / backtick names) call the
+            # same functions as bare words, so the forbidden-function guard must cover both.
+            if kind in {"word", "ident"} and value.lower() in _FORBIDDEN_SQL_FUNCTIONS:
                 raise PermissionError(f"plugin {self.plugin_id!r} may not call SQL function {value.lower()}")
 
         semicolons = [index for index, (kind, value) in enumerate(tokens) if kind == "punct" and value == ";"]
@@ -543,7 +550,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.18 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.19 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:

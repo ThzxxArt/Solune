@@ -29,8 +29,18 @@ final class DownloadPolicy {
         }
         cleaned = cleaned.substring(start, end);
         if (cleaned.isEmpty()) return "solune-download";
-        if (cleaned.length() > 120) cleaned = cleaned.substring(0, 120);
-        return cleaned;
+        if (cleaned.length() > 120) {
+            int limit = 120;
+            // Never split a UTF-16 surrogate pair when truncating a long title.
+            if (Character.isHighSurrogate(cleaned.charAt(limit - 1))) limit--;
+            cleaned = cleaned.substring(0, limit);
+        }
+        // Truncation can expose trailing dots/spaces again; strip them just like the untruncated path.
+        while (!cleaned.isEmpty()
+                && (cleaned.charAt(cleaned.length() - 1) == '.' || cleaned.charAt(cleaned.length() - 1) == ' ')) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+        return cleaned.isEmpty() ? "solune-download" : cleaned;
     }
 
     static boolean isValidSaveRequest(String base64) {

@@ -180,19 +180,23 @@ def _soap_envelope(service_type: str, action: str, arguments: dict[str, str]) ->
     )
 
 
-def didl_metadata(title: str, url: str, mime: str = "video/mp4") -> str:
-    escaped_title = (
-        title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
-    )
-    escaped_url = url.replace("&", "&amp;")
-    escaped_mime = (
-        str(mime)
+def _xml_text(value: Any) -> str:
+    return (
+        str(value)
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace('"', "&quot;")
         .replace("'", "&apos;")
     )
+
+
+def didl_metadata(title: str, url: str, mime: str = "video/mp4") -> str:
+    # Escape every DIDL text node: unescaped URL/quote characters would let a caller break out of
+    # the metadata XML parsed by the renderer even though the outer SOAP envelope stays valid.
+    escaped_title = _xml_text(title)
+    escaped_url = _xml_text(url)
+    escaped_mime = _xml_text(mime)
     return (
         '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
         'xmlns:dc="http://purl.org/dc/elements/1.1/" '
@@ -325,7 +329,11 @@ class CastService:
 
 
 def _xml_escape(value: str) -> str:
-    return re.sub(r"&(?![a-zA-Z#0-9]+;)", "&amp;", value).replace("<", "&lt;").replace(">", "&gt;")
+    return (
+        re.sub(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9A-Fa-f]+);)", "&amp;", str(value))
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
 
 
 # Type alias kept for tests that inject a custom fetcher.

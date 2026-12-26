@@ -877,6 +877,8 @@ async function castControl(action: 'play' | 'pause' | 'stop') {
       method: 'POST',
       body: { deviceId: cast.deviceId, action },
     })
+    // The active cast may have been stopped/replaced while this control request was in flight.
+    if (activeCast.value !== cast) return
     if (action === 'stop') {
       activeCast.value = null
       ui.toast(t('已停止投屏'), 'info', 1800)
@@ -885,7 +887,7 @@ async function castControl(action: 'play' | 'pause' | 'stop') {
       ui.toast(action === 'pause' ? t('已暂停投屏') : t('已继续播放'), 'info', 1800)
     }
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (activeCast.value === cast) ui.toast(errorMessage(e), 'error')
   } finally {
     castControlBusy.value = false
   }
@@ -1536,7 +1538,12 @@ async function load(rawId: string, keepParty = false) {
       throw e
     }
     if (seq !== loadSeq) {
-      await stopSession()
+      // A newer load owns the current decision now: only stop the session created by this
+      // superseded request, never whatever playback session the newer load may already have started.
+      if (d.playbackId) {
+        if (decision.value === d) decision.value = null
+        api(`/playback/sessions/${d.playbackId}/stop`, { method: 'POST' }).catch(() => undefined)
+      }
       return
     }
     item.value = detail.item

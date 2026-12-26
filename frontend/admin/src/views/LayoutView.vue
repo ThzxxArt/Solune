@@ -48,10 +48,14 @@ const title = computed(() => t(String(route.meta.title || '管理后台')))
 const subtitle = computed(() => t(String(route.meta.subtitle || '')))
 const initial = computed(() => (auth.user?.displayName || auth.user?.username || 'A').slice(0, 1))
 
+let badgeSeq = 0
+
 async function refreshBadges() {
   if (typeof document !== 'undefined' && document.hidden) return
+  const seq = ++badgeSeq
   try {
     const data = await api('/admin/overview')
+    if (seq !== badgeSeq) return
     reviewCount.value = data.stats?.reviewPending || 0
     activeJobs.value =
       typeof data.stats?.activeJobs === 'number'
@@ -75,6 +79,7 @@ onMounted(() => {
   badgeTimer = window.setInterval(refreshBadges, 15000)
 })
 onBeforeUnmount(() => {
+  badgeSeq += 1
   if (badgeTimer) window.clearInterval(badgeTimer)
   badgeTimer = undefined
   window.removeEventListener('solune:admin-unauthorized', handleUnauthorized)

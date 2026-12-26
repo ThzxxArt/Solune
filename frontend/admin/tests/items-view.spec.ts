@@ -280,6 +280,26 @@ describe('ItemsView.vue', () => {
     expect(mockApi).toHaveBeenCalledWith('/admin/items/abcdefgh1234/enrich', { method: 'POST' })
   })
 
+  it('ignores a second enrich click while the first request is still in flight', async () => {
+    let resolveEnrich!: (value: any) => void
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === '/admin/items') return { items, total: 6 }
+      if (path.endsWith('/enrich')) return new Promise((resolve) => (resolveEnrich = resolve))
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    const row = wrapper.findAll('.n-data-table-row')[0]
+    const button = buttonWithText(row, '重新刮削')
+    await button.trigger('click')
+    await button.trigger('click')
+    const enrichCalls = mockApi.mock.calls.filter(([path]) => path.endsWith('/enrich'))
+    expect(enrichCalls).toHaveLength(1)
+    resolveEnrich({ outcome: 'applied' })
+    await flushPromises()
+    expect(message.success).toHaveBeenCalledWith('已重新刮削并应用最佳候选')
+  })
+
   it('shows loading while enriching and reports enrich errors', async () => {
     let rejectEnrich!: (error: any) => void
     mockApi.mockImplementation(async (path: string) => {

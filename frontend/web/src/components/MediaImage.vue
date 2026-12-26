@@ -19,13 +19,11 @@ const props = withDefaults(
 const loaded = ref(false)
 const failed = ref(false)
 const url = computed(() => (props.source ? mediaUrl(props.source, props.size) : ''))
-watch(
-  () => props.source,
-  () => {
-    loaded.value = false
-    failed.value = false
-  },
-)
+watch([() => props.source, url], () => {
+  // A failed image (e.g. transient network/401) must retry when the source or auth token changes.
+  loaded.value = false
+  failed.value = false
+})
 
 const ICONS: Record<string, Component> = {
   film: Film,

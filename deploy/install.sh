@@ -90,7 +90,7 @@ Solune (拾光) 一键在线安装脚本
   # PyPI + systemd 模式（裸机，自动安装 ffmpeg / uv / Python 3.13 / venv / systemd 服务）
   curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd
   # GitHub Release wheel + systemd（固定版本）
-  curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd --source release --version 0.1.18
+  curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd --source release --version 0.1.19
   curl -fsSL .../install.sh | sudo bash -s -- [选项]
 
 选项：
@@ -100,7 +100,7 @@ Solune (拾光) 一键在线安装脚本
   --index-url URL    systemd 模式使用 PyPI 镜像源（如 https://pypi.tuna.tsinghua.edu.cn/simple）
   --dir DIR          安装目录（默认 /opt/solune；systemd 模式存放 venv / python / app.env）
   --port PORT        Web 端口（默认 8000；systemd 模式以非 root 用户运行，需 1024-65535）
-  --version TAG      Docker 镜像标签或 systemd 包版本（默认最新；如 0.1.18）
+  --version TAG      Docker 镜像标签或 systemd 包版本（默认最新；如 0.1.19）
 
   --image IMAGE      仅 Docker 模式：完整镜像地址（默认 ghcr.io/thzxxart/solune:<version>；
                      重跑时官方镜像默认升级到 latest，自定义镜像地址会被保留）
@@ -389,7 +389,7 @@ validate_no_whitespace() {
 validate_systemd_version() {
   local value="$1"
   if [ -n "$value" ] && ! [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$ ]]; then
-    die "systemd 模式的版本号不合法：$value（示例：0.1.18）"
+    die "systemd 模式的版本号不合法：$value（示例：0.1.19）"
   fi
 }
 

@@ -196,6 +196,7 @@ function openConfig(plugin: any) {
 }
 
 async function saveConfig() {
+  if (savingConfig.value) return
   const plugin = configPlugin.value
   if (!plugin) return
   let config: Record<string, any>

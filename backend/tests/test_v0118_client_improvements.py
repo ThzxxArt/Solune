@@ -1,4 +1,4 @@
-"""v0.1.18 desktop/mobile client reliability and PWA enhancement regression tests."""
+"""v0.1.19 desktop/mobile client reliability and PWA enhancement regression tests."""
 
 from __future__ import annotations
 
@@ -15,27 +15,27 @@ def _text(relative: str) -> str:
 
 def test_release_version_markers_cover_v0118_client_assets():
     result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "verify_release.py"), "--version", "0.1.18"],
+        [sys.executable, str(ROOT / "scripts" / "verify_release.py"), "--version", "0.1.19"],
         cwd=ROOT,
         capture_output=True,
         text=True,
     )
     assert result.returncode == 0, result.stderr
     assert "verified across 73 version markers" in result.stdout
-    assert "const VERSION = '0.1.18'" in _text("native/shell/shell.js")
-    assert "Solune 客户端 · v0.1.18" in _text("native/shell/index.html")
-    assert "solune-shell-v0.1.18" in _text("frontend/web/public/sw.js")
-    assert "SoluneMobile/0.1.18 Android" in _text(
+    assert "const VERSION = '0.1.19'" in _text("native/shell/shell.js")
+    assert "Solune 客户端 · v0.1.19" in _text("native/shell/index.html")
+    assert "solune-shell-v0.1.19" in _text("frontend/web/public/sw.js")
+    assert "SoluneMobile/0.1.19 Android" in _text(
         "mobile/capacitor/android/app/src/main/java/com/thzxxart/solune/MainActivity.java"
     )
     capacitor = _text("mobile/capacitor/capacitor.config.ts")
-    assert "SoluneMobile/0.1.18 Android" in capacitor
-    assert "SoluneMobile/0.1.18 iOS" in capacitor
+    assert "SoluneMobile/0.1.19 Android" in capacitor
+    assert "SoluneMobile/0.1.19 iOS" in capacitor
     gradle = _text("mobile/capacitor/android/app/build.gradle")
-    assert "versionCode 19" in gradle and 'versionName "0.1.18"' in gradle
+    assert "versionCode 20" in gradle and 'versionName "0.1.19"' in gradle
     pbxproj = _text("mobile/capacitor/ios/App/App.xcodeproj/project.pbxproj")
-    assert "CURRENT_PROJECT_VERSION = 19;" in pbxproj
-    assert "MARKETING_VERSION = 0.1.18;" in pbxproj
+    assert "CURRENT_PROJECT_VERSION = 20;" in pbxproj
+    assert "MARKETING_VERSION = 0.1.19;" in pbxproj
 
 
 def test_desktop_shell_improves_downloads_window_state_and_pinning():

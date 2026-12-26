@@ -192,11 +192,23 @@ fn current_window_geometry<R: Runtime>(
     .sanitized()
 }
 
+fn is_usable_normal_size(width: f64, height: f64) -> bool {
+    width.is_finite()
+        && height.is_finite()
+        && (MIN_WIDTH..=MAX_WINDOW_DIMENSION).contains(&width)
+        && (MIN_HEIGHT..=MAX_WINDOW_DIMENSION).contains(&height)
+}
+
 fn record_normal_size<R: Runtime>(window: &WebviewWindow<R>, state: &ShellState) {
     if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return;
     }
     let (width, height) = current_logical_size(window);
+    // Minimizing or a transient platform resize can report zero/tiny dimensions; never overwrite
+    // the last usable normal size with those placeholder values.
+    if !is_usable_normal_size(width, height) {
+        return;
+    }
     if let Ok(mut guard) = state.normal_size.lock() {
         *guard = Some((width, height));
     }
@@ -392,7 +404,7 @@ enum NewWindowAction {
 }
 
 fn is_local_shell_url(url: &Url) -> bool {
-    url.scheme() == "tauri"
+    (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
         || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"))
 }
 
@@ -815,6 +827,20 @@ mod tests {
         )));
         assert!(!is_local_shell_url(&parse("http://localhost:8000/")));
         assert!(!is_local_shell_url(&parse("https://media.example.com/")));
+        assert!(!is_local_shell_url(&parse("tauri://evil.example/index.html")));
+        assert!(!is_local_shell_url(&parse("http://tauri.localhost.evil.example/")));
+    }
+
+    #[test]
+    fn normal_window_size_rejects_minimized_placeholder_dimensions() {
+        assert!(is_usable_normal_size(MIN_WIDTH, MIN_HEIGHT));
+        assert!(is_usable_normal_size(DEFAULT_WIDTH, DEFAULT_HEIGHT));
+        assert!(!is_usable_normal_size(0.0, 0.0));
+        assert!(!is_usable_normal_size(MIN_WIDTH - 1.0, DEFAULT_HEIGHT));
+        assert!(!is_usable_normal_size(DEFAULT_WIDTH, MIN_HEIGHT - 1.0));
+        assert!(!is_usable_normal_size(f64::NAN, DEFAULT_HEIGHT));
+        assert!(!is_usable_normal_size(DEFAULT_WIDTH, f64::INFINITY));
+        assert!(!is_usable_normal_size(MAX_WINDOW_DIMENSION + 1.0, DEFAULT_HEIGHT));
     }
 
     #[test]

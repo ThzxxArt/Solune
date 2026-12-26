@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -50,17 +51,45 @@ def _clean_env(plugin_id: str) -> dict[str, str]:
 
 
 def _safe_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
     try:
         return int(value) if value not in (None, "") else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def _safe_float(value: Any) -> float | None:
-    try:
-        return float(value) if value not in (None, "") else None
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
         return None
+    try:
+        number = float(value) if value not in (None, "") else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number is not None and math.isfinite(number) else None
+
+
+def _string_list(value: Any, limit: int = 200) -> list[str]:
+    """Coerce a worker-supplied list (or single scalar) into bounded strings."""
+
+    if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: list[str] = []
+    for entry in value[:limit]:
+        if isinstance(entry, bool) or not isinstance(entry, (str, int, float)):
+            continue
+        text = str(entry).strip()[:256]
+        if text:
+            out.append(text)
+    return out
+
+
+def _dict_list(value: Any, limit: int = 200) -> list[dict[str, Any]]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [entry for entry in value[:limit] if isinstance(entry, dict)]
 
 
 def candidate_from_dict(data: dict[str, Any]) -> MetadataCandidate:
@@ -80,7 +109,8 @@ def candidate_from_dict(data: dict[str, Any]) -> MetadataCandidate:
 
 def result_from_dict(data: dict[str, Any]) -> MetadataResult:
     episodes = []
-    for raw in data.get("episodes") or []:
+    raw_episodes = data.get("episodes")
+    for raw in raw_episodes if isinstance(raw_episodes, (list, tuple)) else []:
         if not isinstance(raw, dict):
             continue
         season = _safe_int(
@@ -95,8 +125,8 @@ def result_from_dict(data: dict[str, Any]) -> MetadataResult:
             EpisodeInfo(
                 season_number=season if season is not None else 1,
                 episode_number=number,
-                title=str(raw.get("title") or ""),
-                overview=str(raw.get("overview") or ""),
+                title=str(raw.get("title") or "")[:512],
+                overview=str(raw.get("overview") or "")[:50000],
                 air_date=raw.get("air_date") or raw.get("airDate"),
                 still_url=raw.get("still_url") or raw.get("stillUrl"),
             )
@@ -104,13 +134,14 @@ def result_from_dict(data: dict[str, Any]) -> MetadataResult:
     ratings: dict[str, float] = {}
     raw_ratings = data.get("ratings")
     if isinstance(raw_ratings, dict):
-        for key, value in raw_ratings.items():
+        for key, value in list(raw_ratings.items())[:64]:
             number = _safe_float(value)
             if number is not None:
-                ratings[str(key)] = number
+                ratings[str(key)[:64]] = number
     runtime = _safe_int(
         data.get("runtime_ms") if data.get("runtime_ms") is not None else data.get("runtimeMs")
     )
+    raw_extra = data.get("extra")
     return MetadataResult(
         provider=str(data.get("provider") or ""),
         external_id=str(data.get("external_id") or data.get("externalId") or ""),
@@ -122,18 +153,18 @@ def result_from_dict(data: dict[str, Any]) -> MetadataResult:
         backdrop_url=data.get("backdrop_url") or data.get("backdropUrl"),
         logo_url=data.get("logo_url") or data.get("logoUrl"),
         ratings=ratings,
-        genres=[str(x) for x in data.get("genres") or []],
-        tags=[str(x) for x in data.get("tags") or []],
-        countries=[str(x) for x in data.get("countries") or []],
+        genres=_string_list(data.get("genres")),
+        tags=_string_list(data.get("tags")),
+        countries=_string_list(data.get("countries")),
         premiere_date=data.get("premiere_date") or data.get("premiereDate"),
         runtime_ms=runtime,
         age_rating=_safe_int(
             data.get("age_rating") if data.get("age_rating") is not None else data.get("ageRating")
         ),
-        cast=[c for c in (data.get("cast") or []) if isinstance(c, dict)],
-        seasons=[s for s in (data.get("seasons") or []) if isinstance(s, dict)],
+        cast=_dict_list(data.get("cast")),
+        seasons=_dict_list(data.get("seasons")),
         episodes=episodes,
-        extra=dict(data.get("extra") or {}) if isinstance(data.get("extra"), dict) else {},
+        extra=dict(raw_extra) if isinstance(raw_extra, dict) else {},
     )
 
 

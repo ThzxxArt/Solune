@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { Clapperboard, Music, Sparkles, Tv } from 'lucide-vue-next'
 import MediaImage from '@/components/MediaImage.vue'
+import { tokenStore } from '@/lib/api'
 
 beforeEach(() => {
   localStorage.clear()
@@ -68,6 +69,20 @@ describe('MediaImage', () => {
     await wrapper.setProps({ source: 'three' })
     expect(wrapper.find('img').exists()).toBe(true)
     expect(wrapper.find('img').attributes('src')).toContain('/media/images/three')
+  })
+
+  it('retries the image when the auth token changes after an error', async () => {
+    const wrapper = mount(MediaImage, { props: { source: 'hash-9', title: '电影', size: 'md' } })
+    await wrapper.find('img').trigger('error')
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.classes()).toContain('is-fallback')
+
+    tokenStore.set('refreshed-token')
+    await wrapper.vm.$nextTick()
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBe('/api/v1/media/images/hash-9?size=md&token=refreshed-token')
+    expect(wrapper.classes()).not.toContain('is-fallback')
   })
 
   it('selects fallback icons from icon prop, kind, or default', () => {

@@ -357,6 +357,25 @@ describe('BrowseView', () => {
     expect(metaError.wrapper.find('.browse__title').text()).toBe('我的电影')
   })
 
+  it('clears a stale load-more error after filters restart the list request', async () => {
+    const apiImpl = defaultApi(makeLibrary(), {
+      items: (options) => {
+        if (options.query.page === 1) return { items: movies, total: 5 }
+        throw new Error('更多失败')
+      },
+    })
+    const { wrapper } = await mountView('/browse/lib1', apiImpl)
+    await flushPromises()
+    await wrapper.find('.browse__foot button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.browse__more-error').exists()).toBe(true)
+
+    await wrapper.findAll('.toolbar select')[1].setValue('title')
+    await flushPromises()
+    expect(wrapper.find('.browse__more-error').exists()).toBe(false)
+    expect(wrapper.findAll('.pcard')).toHaveLength(2)
+  })
+
   it('reloads when the route library id changes and ignores stale results', async () => {
     const requests: Record<string, { resolveMeta?: (v: any) => void; resolveItems?: (v: any) => void }> = {}
     const router = await makeTestRouter('/browse/lib1')

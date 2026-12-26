@@ -184,6 +184,26 @@ describe('LayoutView.vue', () => {
     expect(push).toHaveBeenCalledWith('/login')
   })
 
+  it('ignores stale badge responses when refreshes overlap', async () => {
+    const pending: Array<(value: any) => void> = []
+    mockApi.mockImplementation(() => new Promise((resolve) => pending.push(resolve)))
+    const wrapper = mountLayout()
+    expect(pending).toHaveLength(1)
+    pending[0]({ stats: { reviewPending: 1 }, jobs: [] })
+    await flushPromises()
+    expect(wrapper.find('.admin-nav__badge.review').text()).toBe('1')
+
+    await wrapper.find('.admin-top__actions button').trigger('click')
+    await wrapper.find('.admin-top__actions button').trigger('click')
+    expect(pending).toHaveLength(3)
+    pending[2]({ stats: { reviewPending: 4 }, jobs: [] })
+    await flushPromises()
+    expect(wrapper.find('.admin-nav__badge.review').text()).toBe('4')
+    pending[1]({ stats: { reviewPending: 9 }, jobs: [] })
+    await flushPromises()
+    expect(wrapper.find('.admin-nav__badge.review').text()).toBe('4')
+  })
+
   it('re-invokes badge refresh on button click', async () => {
     mockApi.mockResolvedValue({ stats: { reviewPending: 2 }, jobs: [{ status: 'running' }] })
     const wrapper = mountLayout()

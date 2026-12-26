@@ -151,6 +151,7 @@ const emptyMarks: SkipMarks = { targetId: 'it1', intro: null, outro: null }
 interface ApiOptions {
   decision?: PlaybackDecision | ((itemId: string) => PlaybackDecision)
   item?: Item
+  itemDetail?: (itemId: string) => any
   collection?: any
   marks?: SkipMarks | ((path: string) => any)
   decideError?: any
@@ -236,6 +237,10 @@ function makeApi(opts: ApiOptions = {}) {
     if (path.startsWith('/items/')) {
       if (opts.itemError) throw opts.itemError
       const id = path.split('/')[2]
+      if (id && opts.itemDetail) {
+        const custom = await opts.itemDetail(id)
+        if (custom !== undefined) return custom
+      }
       if (id && opts.decision && typeof opts.decision === 'function') {
         const d = opts.decision(id)
         const title = id === 'it1' ? '电影标题' : id === 'it2' ? '第二部' : `作品 ${id}`
@@ -1769,6 +1774,43 @@ describe('PlayerView', () => {
     expect(push).toBeNull()
   })
 
+  it('a superseded load stops only its own session and never the newer player session', async () => {
+    let resolveFirstDetail!: (value: any) => void
+    const { wrapper, router } = await mountPlayer({
+      api: {
+        decision: (itemId: string) =>
+          makeDecision({
+            itemId,
+            fileId: `f-${itemId}`,
+            playbackId: `pb-${itemId}`,
+            url: `https://media.test/${itemId}.mp4`,
+            next: null,
+          }),
+        itemDetail: (id: string) =>
+          id === 'it1'
+            ? new Promise((resolve) => {
+                resolveFirstDetail = resolve
+              })
+            : undefined,
+      },
+      mockNavigation: false,
+    })
+    await router.push('/play/it2')
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('.player-top__title strong').text()).toBe('第二部')
+
+    // Now the stale detail request for it1 resolves; it must not stop pb-it2.
+    resolveFirstDetail({ item: { ...baseItem, id: 'it1', title: '电影标题' } })
+    await flushPromises()
+    await flushPromises()
+    const stopped = mockedApi.mock.calls
+      .filter(([path]) => typeof path === 'string' && path.endsWith('/stop'))
+      .map(([path]) => path)
+    expect(stopped.some((path) => path.includes('pb-it2'))).toBe(false)
+    expect(wrapper.find('.player-top__title strong').text()).toBe('第二部')
+  })
+
   it('loads danmaku, toggles popover settings and persists them', async () => {
     localStorage.setItem(
       'solune.danmaku',
@@ -2125,6 +2167,48 @@ describe('PlayerView', () => {
       method: 'POST',
       body: { deviceId: 'd1', action: 'stop' },
     })
+  })
+
+  it('drops stale cast control responses after the active cast is cleared', async () => {
+    let resolvePause!: (value: any) => void
+    let pauseStarted!: () => void
+    const pauseRequested = new Promise<void>((resolve) => (pauseStarted = resolve))
+    const { wrapper } = await mountPlayer({
+      api: {
+        castDevices: [{ id: 'd1', name: '客厅电视' }],
+        castControl: (options: any) => {
+          if (options?.body?.action === 'pause') {
+            pauseStarted()
+            return new Promise((resolve) => (resolvePause = resolve))
+          }
+          return {}
+        },
+      },
+    })
+    const toastSpy = vi.spyOn(useUiStore(pinia), 'toast')
+    const castBtn = wrapper.find('[aria-label="投屏"]')
+    await castBtn.trigger('click')
+    await flushPromises()
+    await wrapper.find('.cast-list li button').trigger('click')
+    await flushPromises()
+    await castBtn.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.cast-active button')[0].trigger('click')
+    await pauseRequested
+
+    // Leaving the player clears the cast and sends its own stop; the in-flight pause
+    // must not resurrect state or show a stale success toast when it resolves later.
+    wrapper.unmount()
+    await flushPromises()
+    expect(
+      mockedApi.mock.calls.some(
+        ([path, options]) => path === '/cast/control' && options?.body?.action === 'stop',
+      ),
+    ).toBe(true)
+    resolvePause({})
+    await flushPromises()
+    await nextTick()
+    expect(toastSpy).not.toHaveBeenCalledWith('已暂停投屏', 'info', 1800)
   })
 
   it('searches online subtitles, downloads tracks and handles empty/error responses', async () => {

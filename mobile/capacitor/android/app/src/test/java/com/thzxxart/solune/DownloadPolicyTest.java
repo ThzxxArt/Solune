@@ -17,6 +17,8 @@ public class DownloadPolicyTest {
         assertEquals("solune-download", DownloadPolicy.sanitizeFilename("..."));
         assertEquals("solune-download", DownloadPolicy.sanitizeFilename(null));
         assertEquals(120, DownloadPolicy.sanitizeFilename("a".repeat(200)).length());
+        assertEquals(119, DownloadPolicy.sanitizeFilename("a".repeat(119) + "." + "b".repeat(50)).length());
+        assertEquals("a".repeat(118) + "😀", DownloadPolicy.sanitizeFilename("a".repeat(118) + "😀tail"));
     }
 
     @Test

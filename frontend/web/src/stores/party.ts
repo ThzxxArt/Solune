@@ -30,7 +30,9 @@ export const usePartyStore = defineStore('party', () => {
   let pendingOpen: { resolve: (ok: boolean) => void; timer: number } | null = null
   let reconnectTimer: number | undefined
   let reconnectAttempts = 0
+  let terminalCode = 0
   const RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 15000]
+  const TERMINAL_CLOSE_CODES = [4401, 4403, 4404]
 
   function clearReconnect(resetAttempts = true) {
     if (reconnectTimer !== undefined) {
@@ -41,12 +43,12 @@ export const usePartyStore = defineStore('party', () => {
   }
 
   function scheduleReconnect() {
-    if (reconnectTimer !== undefined || !active.value || !roomId.value) return
+    if (reconnectTimer !== undefined || !active.value || !roomId.value || terminalCode) return
     const delay = RECONNECT_DELAYS[Math.min(reconnectAttempts, RECONNECT_DELAYS.length - 1)]
     reconnectAttempts += 1
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = undefined
-      if (!active.value || !roomId.value) return
+      if (!active.value || !roomId.value || terminalCode) return
       void reconnect()
     }, delay)
   }
@@ -136,6 +138,10 @@ export const usePartyStore = defineStore('party', () => {
     connected.value = false
   }
 
+  function terminalCloseMessage(code: number): string {
+    return code === 4404 ? t('放映厅不存在或已结束') : t('无法连接放映厅')
+  }
+
   async function openSocket(reconnecting = false): Promise<boolean> {
     let ticket: { ticket: string }
     try {
@@ -144,8 +150,8 @@ export const usePartyStore = defineStore('party', () => {
       lastError.value = String((e as any)?.message || '') || t('无法连接放映厅')
       return false
     }
-    if (!active.value && !reconnecting) {
-      // The room was left while the ticket request was in flight.
+    if (!active.value || !roomId.value) {
+      // The room was left / changed while the ticket request was in flight.
       return false
     }
     let socket: WebSocket
@@ -156,6 +162,7 @@ export const usePartyStore = defineStore('party', () => {
       return false
     }
     ws = socket
+    let closeCode = 0
     socket.onmessage = (event) => {
       if (ws !== socket) return
       try {
@@ -168,9 +175,14 @@ export const usePartyStore = defineStore('party', () => {
       if (ws !== socket) return
       ws = null
       connected.value = false
+      closeCode = Number((event as CloseEvent | undefined)?.code || 0)
+      if (TERMINAL_CLOSE_CODES.includes(closeCode)) {
+        terminalCode = closeCode
+        lastError.value = terminalCloseMessage(closeCode)
+        clearReconnect(true)
+      }
       settlePending(false)
-      const code = (event as CloseEvent | undefined)?.code
-      if (active.value && roomId.value && ![4401, 4403, 4404].includes(Number(code || 0))) {
+      if (active.value && roomId.value && !TERMINAL_CLOSE_CODES.includes(closeCode)) {
         scheduleReconnect()
       }
     }
@@ -198,27 +210,41 @@ export const usePartyStore = defineStore('party', () => {
       if (ws === socket) ws = null
       discardSocket(socket)
       connected.value = false
-      lastError.value = t('无法连接放映厅')
+      if (TERMINAL_CLOSE_CODES.includes(closeCode)) {
+        terminalCode = closeCode
+        lastError.value = terminalCloseMessage(closeCode)
+      } else if (active.value) {
+        lastError.value = t('无法连接放映厅')
+      }
       return false
     }
     return true
   }
 
   async function connect(): Promise<boolean> {
+    terminalCode = 0
     closeSocket(true)
     return openSocket(false)
   }
 
   async function reconnect(): Promise<boolean> {
     if (!active.value || !roomId.value) return false
+    terminalCode = 0
     closeSocket(false)
     const ok = await openSocket(true)
     if (ok) {
       lastError.value = ''
-    } else if (active.value) {
-      scheduleReconnect()
+      return true
     }
-    return ok
+    if (terminalCode) {
+      // A rejected ticket / inaccessible room is not transient: do not retry forever.
+      const reason = lastError.value || t('无法连接放映厅')
+      leave()
+      lastError.value = reason
+      return false
+    }
+    if (active.value) scheduleReconnect()
+    return false
   }
 
   /** Create a new room for an item; the caller becomes host. */
@@ -295,6 +321,7 @@ export const usePartyStore = defineStore('party', () => {
   }
 
   function leave() {
+    terminalCode = 0
     clearReconnect(true)
     closeSocket(true)
     active.value = false

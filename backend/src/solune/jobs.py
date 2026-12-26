@@ -347,6 +347,52 @@ class JobQueue:
             await session.refresh(job)
         self._emit(job)
 
+    async def _finish_job(
+        self,
+        job_id: str,
+        *,
+        result: Any = None,
+        error: str | None = None,
+        force_cancel: bool = False,
+    ) -> None:
+        """Finalize a claimed job atomically with ``cancel`` so cancellation is never lost."""
+
+        async with self._claim_lock, self._sessionmaker() as session:
+            job = await session.get(Job, job_id)
+            if job is None:
+                self._cancelled.discard(job_id)
+                return
+            cancelled = force_cancel or job_id in self._cancelled
+            self._cancelled.discard(job_id)
+            if cancelled:
+                job.status = "cancelled"
+                job.message = "已取消"
+                if error is not None:
+                    job.error = error
+                job.finished_at = utcnow()
+            elif error is not None:
+                if job.attempts < job.max_attempts:
+                    delay = min(300, 5 * (2 ** max(0, job.attempts - 1)))
+                    job.status = "pending"
+                    job.message = f"将在 {delay} 秒后重试"
+                    job.run_after = utcnow() + timedelta(seconds=delay)
+                    job.error = error
+                else:
+                    job.status = "failed"
+                    job.message = ""
+                    job.error = error
+                    job.finished_at = utcnow()
+            else:
+                job.status = "succeeded"
+                job.progress = 1.0
+                job.message = ""
+                job.error = None
+                job.result = _safe_result(result)
+                job.finished_at = utcnow()
+            await session.commit()
+            await session.refresh(job)
+        self._emit(job)
+
     async def _claim(self, queue: str) -> Job | None:
         async with self._claim_lock, self._sessionmaker() as session:
             now = utcnow()
@@ -414,59 +460,16 @@ class JobQueue:
             async with semaphore:
                 if job.id in self._cancelled:
                     # Cancelled while queued behind the per-type concurrency limit: never run it.
-                    self._cancelled.discard(job.id)
-                    await self.update_job(job.id, status="cancelled", message="已取消", finished_at=utcnow())
+                    await self._finish_job(job.id, force_cancel=True)
                     return
                 result = await spec.handler(job.payload, ctx)
-            if job.id in self._cancelled:
-                # Cancellation requested while running wins even when the handler ignored checkpoints.
-                self._cancelled.discard(job.id)
-                await self.update_job(job.id, status="cancelled", message="已取消", finished_at=utcnow())
-                return
-            await self.update_job(
-                job.id,
-                status="succeeded",
-                progress=1.0,
-                message="",
-                finished_at=utcnow(),
-                error=None,
-                result=_safe_result(result),
-            )
-            self._cancelled.discard(job.id)
+            await self._finish_job(job.id, result=result)
         except JobCancelled:
-            self._cancelled.discard(job.id)
-            await self.update_job(job.id, status="cancelled", message="已取消", finished_at=utcnow())
+            await self._finish_job(job.id, force_cancel=True)
         except asyncio.CancelledError:
             # Shutdown path: startup recovery resets the job to pending.
             raise
         except Exception as exc:
             logger.exception("job failed", job_id=job.id, type=job.type)
             error_text = f"{type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS]
-            if job.id in self._cancelled:
-                # A cancellation request wins over automatic retry: never reschedule a cancelled job.
-                self._cancelled.discard(job.id)
-                await self.update_job(
-                    job.id,
-                    status="cancelled",
-                    message="已取消",
-                    error=error_text,
-                    finished_at=utcnow(),
-                )
-            elif job.attempts < job.max_attempts:
-                delay = min(300, 5 * (2 ** (job.attempts - 1)))
-                await self.update_job(
-                    job.id,
-                    status="pending",
-                    message=f"将在 {delay} 秒后重试",
-                    run_after=utcnow() + timedelta(seconds=delay),
-                    error=error_text,
-                )
-            else:
-                self._cancelled.discard(job.id)
-                await self.update_job(
-                    job.id,
-                    status="failed",
-                    message="",
-                    error=error_text,
-                    finished_at=utcnow(),
-                )
+            await self._finish_job(job.id, error=error_text)

@@ -1,7 +1,7 @@
 // Solune PWA service worker: caches the app shell (hashed assets) for fast repeat visits.
 // API responses and media streams are never cached here. Works under sub-path deployments by
 // deriving the public base from the registration scope (e.g. /solune/).
-const CACHE = 'solune-shell-v0.1.18'
+const CACHE = 'solune-shell-v0.1.19'
 const BASE = new URL(self.registration.scope).pathname.replace(/\/$/, '')
 
 self.addEventListener('install', (event) => {

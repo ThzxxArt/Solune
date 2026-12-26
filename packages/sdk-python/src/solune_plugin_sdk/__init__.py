@@ -21,7 +21,7 @@ from solune_plugin_sdk.metadata import (
 )
 from solune_plugin_sdk.storage import FoundFile, RemoteCacheBackend, RemoteFile
 
-__version__ = "0.1.18"
+__version__ = "0.1.19"
 API_VERSION = "1.0"
 
 ENTRYPOINT_GROUP = "solune.plugins"
@@ -64,10 +64,15 @@ class ExtensionPoints:
 def parse_semver(value: str) -> tuple[int, int, int]:
     """Parse a lenient ``major[.minor[.patch]]`` version into a 3-tuple."""
 
-    parts = str(value).strip().lstrip("v").split(".")
-    if not parts or any(p and not p.isdigit() for p in parts):
+    text = str(value).strip()
+    if text[:1] in {"v", "V"}:
+        text = text[1:]
+    if not text:
         raise ValueError(f"invalid version: {value!r}")
-    nums = [int(p) if p else 0 for p in parts[:3]]
+    parts = text.split(".")
+    if len(parts) > 3 or any(not part or not part.isascii() or not part.isdigit() for part in parts):
+        raise ValueError(f"invalid version: {value!r}")
+    nums = [int(part) for part in parts]
     while len(nums) < 3:
         nums.append(0)
     return nums[0], nums[1], nums[2]

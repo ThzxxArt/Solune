@@ -48,6 +48,7 @@ export const usePlayerStore = defineStore('player', () => {
   let lastPlaybackId: string | null = null
   let disposeMediaActions: (() => void) | null = null
   let generation = 0
+  let endedToken = 0
   let closing = false
   let closed = false
 
@@ -242,7 +243,7 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
-  async function reportProgress(finished = false) {
+  function reportProgress(finished = false): Promise<void> {
     return reportProgressFor(loadedTrack ?? current.value, audio, finished)
   }
 
@@ -334,7 +335,12 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function handleEnded() {
+    const gen = generation
+    const token = ++endedToken
     await reportProgress(true)
+    // The user may have switched tracks or closed the player while the final progress request
+    // was in flight; never advance/restart the newly selected playback from a stale ended event.
+    if (gen !== generation || token !== endedToken) return
     if (repeat.value === 'one') {
       const el = ensureAudio()
       el.currentTime = 0

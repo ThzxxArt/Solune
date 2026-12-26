@@ -2,6 +2,26 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.19] - 2026-12-26
+
+内核、插件运行时、管理侧 / 用户侧交互与桌面 / 移动客户端链路完整性及缺陷修复版本：聚焦插件 SQL 守卫与进程外结果边界、任务取消与最终状态原子性、在线字幕并发挂载、投屏 XML / URL 校验、SDK 语义化版本校验，一起看 / 播放器 / 设置页 / 管理后台竞态与陈旧响应，以及 Tauri / Android 客户端边界加固；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **内核与插件运行时**：`PluginDB` 对禁止 SQL 函数的检查同时覆盖带引号标识符（`"pg_read_file"`、`[readfile]`、反引号 `load_extension` 及 schema 限定形式），并补充 PostgreSQL 文件 / 目录函数黑名单；`JobQueue` 将任务完成（成功 / 失败重试 / 取消）收口到与 `cancel` 共用的 `_claim_lock` 原子事务 `_finish_job`，消除「取消已返回成功却被成功结果覆盖」的竞态；`ProcessRpc` 的结果解析容忍非列表 / 标量字段、拒绝非有限评分与布尔数值、限制标题简介长度；SDK `parse_semver` 拒绝空段 / 空版本 / 超过 3 段 / 非 ASCII 数字，防止损坏版本号进入清单校验与插件市场比较。
+- **插件与媒体链路**：在线字幕下载在文件写入后将索引查询、复用判断与轨道插入 / 更新纳入锁内，避免并发下载同一字幕生成重复外挂轨道；字幕搜索容忍提供方 `downloads` 非有限值等异常；投屏 DIDL 元数据对 URL / 标题 / MIME 完整 XML 转义（不信任预置实体），`/cast/play` 严格拒绝缺主机、带凭据、空白 / 控制字符 / 反斜杠与非法端口地址。
+- **用户侧 Web**：`party` store 在等待 ticket 期间离开房间不再创建残留连接；握手 / 重连收到 4401 / 4403 / 4404 终止码立即停止重连并退出失效房间；音乐 `handleEnded` 以播放代次与结束令牌防止切歌后旧上报完成再推进 / 重播当前曲目；`PlayerView` 过期的加载响应只停止自己创建的播放会话（不再误停新播放会话），投屏控制响应过期不再清除新建投屏状态；设置页修改密码后立即清空已撤销的 API 密钥并丢弃在途旧列表，自动连播与密钥加载防并发乱序；`MediaImage` 在鉴权令牌刷新后重试失败图片；`PluginSlot` 插件热重载替换失败组件后自动重置错误边界；`BrowseView` 筛选重载清除陈旧加载更多错误。
+- **管理侧**：`LayoutView` 为角标刷新增加请求序号，丢弃晚到的过期总览响应；`ItemsView` 重新刮削增加全局互斥并仅在仍为当前任务时释放状态；`PluginsView` 配置保存防重复提交。
+- **桌面 / 移动客户端**：Tauri 仅将 `tauri://localhost` 与 `http(s)://tauri.localhost` 识别为本地壳页，`record_normal_size` 忽略最小化 / 过渡期间的非有限或低于最小尺寸占位值以免丢失正常窗口尺寸；Android `DownloadPolicy.sanitizeFilename` 截断 120 字符时保留 UTF-16 代理对并再次清理截断后暴露的尾部点 / 空格。
+- **兼容与测试**：73 个源码版本标记同步为 `0.1.19`（Android `versionCode 20` / iOS `CURRENT_PROJECT_VERSION 20`、三份 Logo、锁文件与 compose 默认标签），API 契约不新增不兼容变更；新增 `backend/tests/test_v0119_kernel_plugin_improvements.py` 6 项，并扩展前端 / 管理侧 / Rust / Android JVM 回归测试。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 与三个 `package-lock.json` 统一升级为 `0.1.19`；Android `versionCode 20` / `versionName 0.1.19`，iOS `CURRENT_PROJECT_VERSION 20` / `MARKETING_VERSION 0.1.19`；`deploy/compose.yaml` 默认标签升级为 `0.1.19`。
+- **测试**：后端 377 项 pytest、前端 673 项 Vitest（Web 482 + Admin 191）、72 项 Playwright E2E / 视觉 / 验收 / 原生壳测试、13 项 Rust 单测与 11 项 Android JVM 单测通过；完整本地与发布验证记录见 `docs/测试报告.md`。
+
+[0.1.19]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.19
+
 ## [0.1.18] - 2026-12-26
 
 桌面 / 移动客户端可靠性与 PWA 体验优化版本：聚焦 Tauri 下载防覆盖与窗口状态恢复、窗口置顶 / 缩放持久化，Android URL 策略边界加固，iOS 保存插件生命周期、系统外链打开与返回滑动手势，共享设置 / 错误页地址校验与探测缓存，以及 PWA 独立离线缓存、等待中更新提示与一键刷新；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。

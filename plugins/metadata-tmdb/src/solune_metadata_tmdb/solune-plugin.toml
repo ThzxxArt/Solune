@@ -1,7 +1,7 @@
 [plugin]
 id = "metadata.tmdb"
 name = "TMDB 刮削源"
-version = "0.1.18"
+version = "0.1.19"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 entry = "solune_metadata_tmdb:plugin"

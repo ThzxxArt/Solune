@@ -426,6 +426,36 @@ describe('usePlayerStore', () => {
     expect(player.current?.id).toBe('t2')
   })
 
+  it('ignores stale ended events after the user switches tracks while progress reporting', async () => {
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1, t2], 0)
+    const audio = lastAudio()
+    let resolveProgress!: (value: any) => void
+    mockedApi.mockImplementation((path: string) => {
+      if (path === '/playback/progress') {
+        return new Promise((resolve) => {
+          resolveProgress = resolve
+        })
+      }
+      if (path === '/playback/decide') {
+        return Promise.resolve({ url: 'https://media.test/t2.mp3', playbackId: null })
+      }
+      return Promise.resolve({})
+    })
+    audio.ended = true
+    audio.emit('ended')
+    await Promise.resolve()
+    // User manually selects the next track before the finished progress request resolves.
+    await player.playQueue([t1, t2], 1)
+    const decisions = apiCalls.filter((call) => call.path === '/playback/decide').length
+    resolveProgress({})
+    await flushAsync()
+    // The stale ended handler must not start a third track / restart index 0.
+    expect(player.index).toBe(1)
+    expect(player.current?.id).toBe('t2')
+    expect(apiCalls.filter((call) => call.path === '/playback/decide').length).toBe(decisions)
+  })
+
   it('handles ended without a queue', async () => {
     const player = usePlayerStore(pinia)
     player.init()

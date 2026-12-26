@@ -192,6 +192,18 @@ describe('SettingsView', () => {
     expect(ui.theme).toBe('dark')
   })
 
+  it('clears the old key list once a password change succeeds', async () => {
+    const { wrapper } = await mountView()
+    expect(wrapper.findAll('.key-item')).toHaveLength(2)
+    const inputs = wrapper.findAll('.password-form input')
+    await inputs[0].setValue('oldpass')
+    await inputs[1].setValue('newpassword')
+    await inputs[2].setValue('newpassword')
+    await wrapper.find('.password-form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.findAll('.key-item')).toHaveLength(0)
+  })
+
   it('saves autoplay toggle and handles failure', async () => {
     const { wrapper, auth } = await mountView()
     const ui = useUiStore(pinia)
@@ -210,6 +222,23 @@ describe('SettingsView', () => {
     await flushPromises()
     expect(toastSpy).toHaveBeenCalledWith('失败', 'error')
     // A failed save restores the previous switch state instead of leaving a lie in the UI.
+    expect(toggle.classes()).toContain('on')
+  })
+
+  it('ignores a second autoplay toggle while the first save is still in flight', async () => {
+    const { wrapper, auth } = await mountView()
+    let resolveSave!: (value: any) => void
+    const updateSpy = vi
+      .spyOn(auth, 'updateProfile')
+      .mockImplementation(() => new Promise((resolve) => (resolveSave = resolve)))
+    const toggle = wrapper.find('.switch')
+    await toggle.trigger('click')
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    // Even if a second click event arrives before Vue flushes the disabled state, ignore it.
+    await toggle.trigger('click')
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    resolveSave({ ...admin })
+    await flushPromises()
     expect(toggle.classes()).toContain('on')
   })
 
@@ -286,6 +315,33 @@ describe('SettingsView', () => {
     await wrapper.find('.password-form').trigger('submit')
     await flushPromises()
     expect(toastSpy).toHaveBeenCalledWith('密码错误', 'error')
+  })
+
+  it('clears cached keys and ignores in-flight key loads after changing the password', async () => {
+    let resolveKeys!: (value: any) => void
+    const apiImpl = defaultApi({
+      '/auth/me/api-keys': (options?: any) => {
+        if (!options?.method) {
+          return new Promise((resolve) => {
+            resolveKeys = resolve
+          })
+        }
+        return { items: [] }
+      },
+    })
+    const { wrapper } = await mountView(apiImpl)
+    const inputs = wrapper.findAll('.password-form input')
+    await inputs[0].setValue('oldpass')
+    await inputs[1].setValue('newpassword')
+    await inputs[2].setValue('newpassword')
+    await wrapper.find('.password-form').trigger('submit')
+    await flushPromises()
+    expect(tokenStore.get()).toBe('newtoken')
+    // A key-list response that was requested before the password change must be discarded.
+    resolveKeys({ items: [{ id: 'k1', name: '旧密钥', prefix: 'sl_old' }] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('旧密钥')
+    expect(wrapper.findAll('.key-item')).toHaveLength(0)
   })
 
   it('creates, copies and deletes API keys', async () => {
@@ -442,7 +498,7 @@ describe('SettingsView', () => {
 
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
-      value: 'Mozilla/5.0 SoluneMobile/0.1.18 iOS',
+      value: 'Mozilla/5.0 SoluneMobile/0.1.19 iOS',
     })
     const openSetup = vi.fn()
     ;(window as any).SoluneNative = { openSetup }
@@ -455,7 +511,7 @@ describe('SettingsView', () => {
       const info = card.find('[data-testid="native-client-info"]')
       expect(info.exists()).toBe(true)
       expect(info.text()).toContain('Android 客户端')
-      expect(info.text()).toContain('v0.1.18')
+      expect(info.text()).toContain('v0.1.19')
       expect(info.text()).toContain(window.location.origin)
       await card.find('.set-row button').trigger('click')
       expect(openSetup).toHaveBeenCalledTimes(1)
@@ -465,13 +521,13 @@ describe('SettingsView', () => {
     }
 
     const tauriOpen = vi.fn()
-    ;(window as any).__SOLUNE_SHELL__ = { platform: 'tauri', version: '0.1.18', openSetup: tauriOpen }
+    ;(window as any).__SOLUNE_SHELL__ = { platform: 'tauri', version: '0.1.19', openSetup: tauriOpen }
     try {
       const tauri = await mountView()
       const card = tauri.wrapper.find('[data-testid="native-server-card"]')
       expect(card.exists()).toBe(true)
       expect(card.find('[data-testid="native-client-info"]').text()).toContain('桌面客户端')
-      expect(card.find('[data-testid="native-client-info"]').text()).toContain('v0.1.18')
+      expect(card.find('[data-testid="native-client-info"]').text()).toContain('v0.1.19')
       await card.find('.set-row button').trigger('click')
       expect(tauriOpen).toHaveBeenCalledTimes(1)
     } finally {

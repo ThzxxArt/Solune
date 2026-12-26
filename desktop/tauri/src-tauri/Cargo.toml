@@ -1,6 +1,6 @@
 [package]
 name = "solune-desktop"
-version = "0.1.18"
+version = "0.1.19"
 description = "Solune (拾光) desktop shell"
 authors = ["ThzxxArt"]
 license = "MIT"

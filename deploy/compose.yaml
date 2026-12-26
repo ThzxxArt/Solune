@@ -1,6 +1,6 @@
 services:
   solune:
-    image: ${SOLUNE_IMAGE:-ghcr.io/thzxxart/solune:0.1.18}
+    image: ${SOLUNE_IMAGE:-ghcr.io/thzxxart/solune:0.1.19}
     container_name: solune
     restart: unless-stopped
     init: true

@@ -104,7 +104,14 @@ async function chooseTheme(theme: ThemeName) {
   }
 }
 
+function toggleAutoplay() {
+  if (savingAutoplay.value) return
+  autoplayNext.value = !autoplayNext.value
+  void saveAutoplay()
+}
+
 async function saveAutoplay() {
+  if (savingAutoplay.value) return
   const previous = !autoplayNext.value
   savingAutoplay.value = true
   try {
@@ -218,6 +225,14 @@ async function changePassword() {
     password.current = ''
     password.next = ''
     password.confirm = ''
+    // Changing the password revokes every personal API key on the server; clear stale rows and
+    // ignore any key-list response that was already in flight before the password changed.
+    keysSeq += 1
+    apiKeys.value = []
+    createdKey.value = ''
+    deletingKey.value = ''
+    keysError.value = ''
+    keysLoading.value = false
     ui.toast(t('密码已更新，其他设备上的登录已全部退出'), 'success', 3200)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -226,17 +241,20 @@ async function changePassword() {
   }
 }
 
+let keysSeq = 0
+
 async function loadKeys() {
-  if (keysLoading.value) return
+  const seq = ++keysSeq
   keysLoading.value = true
   keysError.value = ''
   try {
     const res = await api('/auth/me/api-keys')
+    if (seq !== keysSeq) return
     apiKeys.value = res.items || []
   } catch (e) {
-    keysError.value = errorMessage(e)
+    if (seq === keysSeq) keysError.value = errorMessage(e)
   } finally {
-    keysLoading.value = false
+    if (seq === keysSeq) keysLoading.value = false
   }
 }
 
@@ -394,7 +412,7 @@ async function restartOnboarding() {
           :aria-label="t('自动连播下一集')"
           :aria-checked="autoplayNext"
           :disabled="savingAutoplay"
-          @click="autoplayNext = !autoplayNext; saveAutoplay()"
+          @click="toggleAutoplay"
         >
           <span></span>
         </button>

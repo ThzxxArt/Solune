@@ -109,18 +109,18 @@ async def test_job_worker_survives_finalize_error_and_retry_guard(bare_ctx):
 
     queue.tasks.register("v0110.bad", bad_handler)
     queue.tasks.register("v0110.good", good_handler)
-    original_update = queue.update_job
+    original_finish = queue._finish_job
     bad_ids: set[str] = set()
 
-    async def flaky_update(job_id: str, **fields: Any) -> None:
+    async def flaky_finish(job_id: str, **kwargs: Any) -> None:
         if job_id in bad_ids:
             failed_once.set()
             raise RuntimeError("simulated finalization failure")
-        await original_update(job_id, **fields)
+        await original_finish(job_id, **kwargs)
 
     bad_job = await queue.submit("v0110.bad", {}, queue="default")
     bad_ids.add(bad_job.id)
-    queue.update_job = flaky_update  # type: ignore[method-assign]
+    queue._finish_job = flaky_finish  # type: ignore[method-assign]
     await queue.start()
     try:
         await asyncio.wait_for(started.wait(), timeout=2.0)

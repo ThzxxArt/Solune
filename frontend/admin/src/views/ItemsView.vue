@@ -161,6 +161,7 @@ async function saveEdit() {
 }
 
 async function enrich(item: any) {
+  if (busy.value) return
   busy.value = `enrich:${item.id}`
   try {
     const res = await api(`/admin/items/${item.id}/enrich`, { method: 'POST' })
@@ -177,7 +178,7 @@ async function enrich(item: any) {
   } catch (e) {
     message.error(errorText(e))
   } finally {
-    busy.value = ''
+    if (busy.value === `enrich:${item.id}`) busy.value = ''
   }
 }
 

@@ -423,6 +423,50 @@ describe('usePartyStore', () => {
     expect(party.connected).toBe(false)
   })
 
+  it('does not connect a socket when leaving while the ticket request is still in flight', async () => {
+    const party = usePartyStore(pinia)
+    let resolveTicket!: (value: { ticket: string }) => void
+    mockedApi.mockImplementation((path: string) => {
+      if (path === '/ws/ticket') {
+        return new Promise((resolve) => {
+          resolveTicket = resolve
+        })
+      }
+      return Promise.resolve({})
+    })
+    const pending = party.join('ROOM', 'u1')
+    await Promise.resolve()
+    await Promise.resolve()
+    party.leave()
+    resolveTicket({ ticket: 'late' })
+    await expect(pending).resolves.toBe(false)
+    expect(FakeWebSocket.instances).toHaveLength(0)
+    expect(party.active).toBe(false)
+    expect(party.connected).toBe(false)
+  })
+
+  it('stops reconnecting when a handshake is rejected with a terminal close code', async () => {
+    vi.useFakeTimers()
+    const party = usePartyStore(pinia)
+    await party.join('ROOM', 'u1')
+    const first = FakeWebSocket.instances[0]
+    FakeWebSocket.autoOpen = false
+    first.serverClose()
+    await vi.advanceTimersByTimeAsync(1000)
+    await Promise.resolve()
+    await Promise.resolve()
+    const second = FakeWebSocket.instances[1]
+    expect(second).toBeTruthy()
+    second.onclose?.({ code: 4403 } as CloseEvent)
+    await Promise.resolve()
+    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect(party.active).toBe(false)
+    expect(party.connected).toBe(false)
+    expect(party.lastError).toBeTruthy()
+  })
+
   it('does not reconnect after an explicit leave or an expired room close code', async () => {
     vi.useFakeTimers()
     const party = usePartyStore(pinia)
