@@ -20,6 +20,7 @@ final class ServerUrlPolicy {
         if (host == null || host.isEmpty()) return false;
         if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) return false;
         if (uri.getRawQuery() != null || uri.getRawFragment() != null) return false;
+        if (hasDotSegment(uri.getRawPath())) return false;
         int port = uri.getPort();
         return port == -1 || (port >= 1 && port <= 65535);
     }
@@ -127,10 +128,30 @@ final class ServerUrlPolicy {
         return -1;
     }
 
+    private static boolean hasDotSegment(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) return false;
+        String[] parts = rawPath.split("/", -1);
+        for (String part : parts) {
+            if (part.equals(".") || part.equals("..")) return true;
+        }
+        return false;
+    }
+
     private static URI parse(String raw) {
         if (raw == null) return null;
         String value = raw.trim();
         if (value.isEmpty()) return null;
+        for (int index = 0; index < value.length(); index++) {
+            char ch = value.charAt(index);
+            if (
+                Character.isWhitespace(ch)
+                    || Character.isSpaceChar(ch)
+                    || Character.isISOControl(ch)
+                    || ch == '\\'
+            ) {
+                return null;
+            }
+        }
         try {
             return new URI(value);
         } catch (URISyntaxException error) {

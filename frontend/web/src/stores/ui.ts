@@ -5,10 +5,16 @@ import { applyThemeTokens } from '@/lib/plugins'
 export type ToastTone = 'info' | 'success' | 'error'
 export type ThemeName = 'dark' | 'light'
 
+export interface ToastAction {
+  label: string
+  onAction: () => void
+}
+
 export interface Toast {
   id: number
   message: string
   tone: ToastTone
+  action?: ToastAction
 }
 
 const THEME_KEY = 'solune.theme'
@@ -20,9 +26,12 @@ export const useUiStore = defineStore('ui', () => {
   const theme = ref<ThemeName>('dark')
   let seq = 0
 
-  function toast(message: string, tone: ToastTone = 'info', duration = 3000) {
+  function toast(message: string, tone: ToastTone = 'info', duration = 3000, action?: ToastAction) {
     const id = ++seq
-    toasts.value.push({ id, message, tone })
+    const entry: Toast = { id, message, tone }
+    const label = action?.label?.trim()
+    if (action && label) entry.action = { label, onAction: action.onAction }
+    toasts.value.push(entry)
     if (toasts.value.length > MAX_TOASTS) {
       toasts.value.splice(0, toasts.value.length - MAX_TOASTS)
     }
@@ -31,6 +40,18 @@ export const useUiStore = defineStore('ui', () => {
 
   function dismiss(id: number) {
     toasts.value = toasts.value.filter((item) => item.id !== id)
+  }
+
+  function runAction(id: number) {
+    const item = toasts.value.find((entry) => entry.id === id)
+    if (!item || !item.action) return
+    const action = item.action
+    dismiss(id)
+    try {
+      action.onAction()
+    } catch {
+      /* a failed action must not break the toast host */
+    }
   }
 
   function openPalette() {
@@ -75,7 +96,7 @@ export const useUiStore = defineStore('ui', () => {
     if (preferences.theme === 'light' || preferences.theme === 'dark') applyTheme(preferences.theme)
   }
 
-  return { toasts, paletteOpen, theme, toast, dismiss, openPalette, closePalette, applyTheme, initTheme, setTheme, syncPreferences }
+  return { toasts, paletteOpen, theme, toast, dismiss, runAction, openPalette, closePalette, applyTheme, initTheme, setTheme, syncPreferences }
 })
 
 export type UiStore = ReturnType<typeof useUiStore>

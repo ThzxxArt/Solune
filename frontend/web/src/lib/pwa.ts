@@ -8,12 +8,14 @@ export interface ServiceWorkerLike {
 
 export interface ServiceWorkerRegistrationLike {
   installing?: ServiceWorkerLike | null
+  waiting?: ServiceWorkerLike | null
   addEventListener?: (type: string, listener: () => void) => void
   removeEventListener?: (type: string, listener: () => void) => void
 }
 
 /**
- * Notify once when a newly installed worker takes over an already-controlled page.
+ * Notify once when a newly installed worker is ready for an already-controlled page.
+ * Covers workers already in `waiting` at attach time as well as updates discovered later.
  * Returns a cleanup function that detaches every listener.
  */
 export function watchServiceWorkerUpdates(
@@ -26,25 +28,31 @@ export function watchServiceWorkerUpdates(
   let disposed = false
   const workerListeners: Array<{ worker: ServiceWorkerLike; listener: () => void }> = []
 
-  const checkInstalling = () => {
-    const installing = registration.installing
-    if (!installing) return
-    if (workerListeners.some((entry) => entry.worker === installing)) return
+  const notify = () => {
+    if (disposed || notified || !hadController) return
+    notified = true
+    onUpdate()
+  }
+
+  const watchWorker = (worker: ServiceWorkerLike | null | undefined) => {
+    if (!worker || workerListeners.some((entry) => entry.worker === worker)) return
     const listener = () => {
       if (disposed || notified || !hadController) return
-      if (installing.state === 'installed') {
-        notified = true
-        onUpdate()
-      }
+      if (worker.state === 'installed') notify()
     }
-    workerListeners.push({ worker: installing, listener })
-    installing.addEventListener?.('statechange', listener)
+    workerListeners.push({ worker, listener })
+    worker.addEventListener?.('statechange', listener)
     listener()
   }
 
-  const onUpdateFound = () => checkInstalling()
+  const checkWorkers = () => {
+    watchWorker(registration.installing)
+    watchWorker(registration.waiting)
+  }
+
+  const onUpdateFound = () => checkWorkers()
   registration.addEventListener('updatefound', onUpdateFound)
-  checkInstalling()
+  checkWorkers()
 
   return () => {
     disposed = true

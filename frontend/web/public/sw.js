@@ -1,13 +1,18 @@
 // Solune PWA service worker: caches the app shell (hashed assets) for fast repeat visits.
 // API responses and media streams are never cached here. Works under sub-path deployments by
 // deriving the public base from the registration scope (e.g. /solune/).
-const CACHE = 'solune-shell-v0.1.17'
+const CACHE = 'solune-shell-v0.1.18'
 const BASE = new URL(self.registration.scope).pathname.replace(/\/$/, '')
 
 self.addEventListener('install', (event) => {
   self.skipWaiting()
-  const shell = [`${BASE}/`, `${BASE}/manifest.webmanifest`]
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(shell)).catch(() => undefined))
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      // Cache the app shell and manifest independently so one failed request never drops the offline page.
+      .then((cache) => Promise.all([cache.add(`${BASE}/`).catch(() => undefined), cache.add(`${BASE}/manifest.webmanifest`).catch(() => undefined)]))
+      .catch(() => undefined),
+  )
 })
 
 self.addEventListener('activate', (event) => {

@@ -31,17 +31,17 @@ def test_release_version_markers_cover_native_shell_assets():
     assert "verified across 73 version markers" in result.stdout
 
     shell = _text("native/shell/shell.js")
-    assert "const VERSION = '0.1.17'" in shell
+    assert "const VERSION = '0.1.18'" in shell
     assert "connectSeq" in shell and "activeProbe" in shell and "readSavedUrl" in shell
-    assert "Solune 客户端 · v0.1.17" in _text("native/shell/index.html")
-    assert "solune-shell-v0.1.17" in _text("frontend/web/public/sw.js")
-    assert "SoluneMobile/0.1.17 Android" in _text(
+    assert "Solune 客户端 · v0.1.18" in _text("native/shell/index.html")
+    assert "solune-shell-v0.1.18" in _text("frontend/web/public/sw.js")
+    assert "SoluneMobile/0.1.18 Android" in _text(
         "mobile/capacitor/android/app/src/main/java/com/thzxxart/solune/MainActivity.java"
     )
-    assert "SoluneMobile/0.1.17 Android" in _text("mobile/capacitor/capacitor.config.ts")
-    assert "SoluneMobile/0.1.17 iOS" in _text("mobile/capacitor/capacitor.config.ts")
-    assert "versionCode 18" in _text("mobile/capacitor/android/app/build.gradle")
-    assert 'versionName "0.1.17"' in _text("mobile/capacitor/android/app/build.gradle")
+    assert "SoluneMobile/0.1.18 Android" in _text("mobile/capacitor/capacitor.config.ts")
+    assert "SoluneMobile/0.1.18 iOS" in _text("mobile/capacitor/capacitor.config.ts")
+    assert "versionCode 19" in _text("mobile/capacitor/android/app/build.gradle")
+    assert 'versionName "0.1.18"' in _text("mobile/capacitor/android/app/build.gradle")
 
 
 def test_desktop_and_mobile_shell_bridge_contracts():

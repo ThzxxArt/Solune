@@ -50,6 +50,37 @@ describe('useUiStore', () => {
     expect(ui.toasts).toHaveLength(1)
   })
 
+  it('runs toast actions once, dismisses the toast and ignores missing or failing actions', () => {
+    const ui = useUiStore(pinia)
+    const onAction = vi.fn()
+    ui.toast('updated', 'info', 12000, { label: 'Reload now', onAction })
+    expect(ui.toasts[0].action).toMatchObject({ label: 'Reload now' })
+    ui.runAction(99)
+    ui.runAction(1)
+    expect(onAction).toHaveBeenCalledTimes(1)
+    expect(ui.toasts).toHaveLength(0)
+    ui.runAction(1)
+    expect(onAction).toHaveBeenCalledTimes(1)
+
+    // Toasts without an action and throwing actions never break the host.
+    ui.toast('plain')
+    ui.runAction(2)
+    expect(ui.toasts).toHaveLength(1)
+    ui.dismiss(2)
+    ui.toast('broken', 'error', 3000, {
+      label: 'Retry',
+      onAction: () => {
+        throw new Error('boom')
+      },
+    })
+    expect(() => ui.runAction(3)).not.toThrow()
+    expect(ui.toasts).toHaveLength(0)
+
+    // A blank action label is not exposed as a clickable action.
+    ui.toast('blank', 'info', 3000, { label: '   ', onAction })
+    expect(ui.toasts[0].action).toBeUndefined()
+  })
+
   it('opens and closes the command palette', () => {
     const ui = useUiStore(pinia)
     expect(ui.paletteOpen).toBe(false)

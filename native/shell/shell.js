@@ -3,7 +3,7 @@
 
   const STORAGE_KEY = 'solune.serverUrl'
   const PROBE_TIMEOUT_MS = 8000
-  const VERSION = '0.1.17'
+  const VERSION = '0.1.18'
 
   const form = document.getElementById('connect-form')
   const input = document.getElementById('server-url')
@@ -56,10 +56,10 @@
     if (parsed.username || parsed.password) {
       return { ok: false, code: 'credentials', message: '服务器地址不能包含账号或密码' }
     }
-    if (/\s/.test(value)) {
-      return { ok: false, code: 'invalid', message: '服务器地址不能包含空格' }
+    if (/\s/.test(value) || /[\u0000-\u001f\u007f]/.test(value)) {
+      return { ok: false, code: 'invalid', message: '服务器地址不能包含空格或控制字符' }
     }
-    if (parsed.search || parsed.hash) {
+    if (parsed.search || parsed.hash || value.includes('?') || value.includes('#')) {
       return { ok: false, code: 'query', message: '服务器地址不能包含查询参数（?）或片段（#）' }
     }
     const basePath = parsed.pathname.replace(/\/+$/, '')
@@ -129,6 +129,7 @@
         fetchImpl(`${healthUrl(serverUrl)}?probe=${Date.now()}`, {
           method: 'GET',
           credentials: 'omit',
+          cache: 'no-store',
           signal: controller ? controller.signal : undefined,
         }),
       )

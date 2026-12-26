@@ -1,7 +1,7 @@
 [plugin]
 id = "notify.webhook"
 name = "Webhook 通知渠道"
-version = "0.1.17"
+version = "0.1.18"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 description = "订阅领域事件（新作品入库、刮削完成、扫描结束）并向自定义 Webhook 地址推送 JSON。可对接企业微信机器人、Bark、n8n 等，实现追更提醒与自动化。"

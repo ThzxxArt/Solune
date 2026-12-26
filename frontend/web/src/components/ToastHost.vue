@@ -14,6 +14,14 @@ const ui = useUiStore()
           <CircleAlert v-else-if="item.tone === 'error'" :size="16" />
           <Info v-else :size="16" />
           <span>{{ item.message }}</span>
+          <button
+            v-if="item.action"
+            class="toast__action"
+            type="button"
+            @click.stop="ui.runAction(item.id)"
+          >
+            {{ item.action.label }}
+          </button>
         </div>
       </transition-group>
     </div>
@@ -58,6 +66,25 @@ const ui = useUiStore()
 }
 .toast--info svg {
   color: var(--sol-gold);
+}
+.toast__action {
+  flex: none;
+  margin-left: 2px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(246, 182, 75, 0.16);
+  color: var(--sol-gold);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.toast__action:hover {
+  background: rgba(246, 182, 75, 0.28);
+}
+.toast__action:focus-visible {
+  outline: 2px solid var(--sol-gold);
+  outline-offset: 2px;
 }
 .toast-enter-active,
 .toast-leave-active {

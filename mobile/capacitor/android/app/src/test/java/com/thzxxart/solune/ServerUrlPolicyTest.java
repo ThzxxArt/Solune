@@ -35,6 +35,20 @@ public class ServerUrlPolicyTest {
     }
 
     @Test
+    public void rejectsWhitespaceControlBackslashAndDotSegments() {
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/sol une"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/sol\nune"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/sol\u0000une"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com\\evil"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/a/../b"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/./solune"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/solune?"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/solune#"));
+        assertNull(ServerUrlPolicy.normalizeServerUrl("https://example.com/a/../b"));
+        assertNull(ServerUrlPolicy.normalizeServerUrl("https://example.com/sol une"));
+    }
+
+    @Test
     public void normalizesProtocolHostDefaultPortsAndTrailingSlashes() {
         assertEquals("http://example.com:8000", ServerUrlPolicy.normalizeServerUrl("HTTP://Example.COM:8000/"));
         assertEquals("http://example.com", ServerUrlPolicy.normalizeServerUrl("http://example.com:80/"));

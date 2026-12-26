@@ -41,7 +41,10 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
     registration
       .then((reg) => {
         watchServiceWorkerUpdates(reg, hadController, () => {
-          ui.toast(t('发现新版本，刷新页面即可更新'), 'info', 6000)
+          ui.toast(t('发现新版本，刷新页面即可更新'), 'info', 12000, {
+            label: t('立即刷新'),
+            onAction: () => window.location.reload(),
+          })
         })
       })
       .catch(() => undefined)

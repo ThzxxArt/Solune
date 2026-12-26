@@ -24,6 +24,7 @@ function fakeRegistration() {
   const listeners = new Map<string, Set<() => void>>()
   const registration: any = {
     installing: null,
+    waiting: null,
     addEventListener: vi.fn((type: string, listener: () => void) => {
       if (!listeners.has(type)) listeners.set(type, new Set())
       listeners.get(type)!.add(listener)
@@ -82,6 +83,36 @@ describe('PWA service worker updates', () => {
     alreadyInstalled.installing = readyWorker
     alreadyInstalled.fireUpdateFound()
     expect(notifyReady).toHaveBeenCalledTimes(1)
+  })
+
+  it('notifies for a worker already waiting when the page attaches', () => {
+    const registration = fakeRegistration()
+    const waiting = fakeWorker('installed')
+    registration.waiting = waiting
+    const onUpdate = vi.fn()
+    const stop = watchServiceWorkerUpdates(registration, true, onUpdate)
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    registration.installing = waiting
+    registration.fireUpdateFound()
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    stop()
+    expect(waiting.removeEventListener).toHaveBeenCalledWith('statechange', expect.any(Function))
+
+    const firstInstall = fakeRegistration()
+    firstInstall.waiting = fakeWorker('installed')
+    const noUpdate = vi.fn()
+    watchServiceWorkerUpdates(firstInstall, false, noUpdate)
+    expect(noUpdate).not.toHaveBeenCalled()
+
+    // A waiting worker whose listener is registered before it reaches the installed state.
+    const becomingReady = fakeRegistration()
+    const pending = fakeWorker('activating')
+    becomingReady.waiting = pending
+    const notifyLater = vi.fn()
+    watchServiceWorkerUpdates(becomingReady, true, notifyLater)
+    expect(notifyLater).not.toHaveBeenCalled()
+    pending.setState('installed')
+    expect(notifyLater).toHaveBeenCalledTimes(1)
   })
 
   it('does not notify after cleanup even if a pending state change arrives', () => {

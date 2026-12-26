@@ -29,10 +29,13 @@
   }
 
   function normalize(raw) {
+    const value = String(raw || '').trim()
+    if (!value || /\s/.test(value) || /[\u0000-\u001f\u007f]/.test(value)) return ''
     try {
-      const parsed = new URL(String(raw || '').trim())
+      const parsed = new URL(value)
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
       if (!parsed.hostname || parsed.username || parsed.password) return ''
+      if (parsed.search || parsed.hash || value.includes('?') || value.includes('#')) return ''
       const basePath = parsed.pathname.replace(/\/+$/, '')
       return parsed.origin + basePath
     } catch (_) {

@@ -1,6 +1,6 @@
 [project]
 name = "solune-workspace"
-version = "0.1.17"
+version = "0.1.18"
 description = "Solune (拾光) — an everything-is-a-plugin modern self-hosted media center for Chinese users"
 requires-python = ">=3.13"
 license = "MIT"

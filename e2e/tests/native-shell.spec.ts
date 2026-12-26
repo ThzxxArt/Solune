@@ -64,7 +64,7 @@ async function storedServer(context: BrowserContext): Promise<string> {
 test.describe('原生壳连接设置页', () => {
   test('校验地址、拒绝无效协议与凭据、归一化子路径地址', async ({ page }) => {
     await openSetup(page)
-    await expect(page.locator('#shell-version')).toContainText('v0.1.17')
+    await expect(page.locator('#shell-version')).toContainText('v0.1.18')
 
     const normalized = await page.evaluate(() => {
       const api = (window as any).__soluneShell
@@ -93,6 +93,38 @@ test.describe('原生壳连接设置页', () => {
     expect(normalized[6]).toMatchObject({ ok: false, code: 'query' })
     expect(normalized[7]).toMatchObject({ ok: false, code: 'invalid' })
 
+    const boundary = await page.evaluate(() => {
+      const api = (window as any).__soluneShell
+      return {
+        emptyQuery: api.normalizeServerUrl('https://media.example.com/solune?'),
+        emptyFragment: api.normalizeServerUrl('https://media.example.com/solune#'),
+        newline: api.normalizeServerUrl('https://media.example.com/sol\nune'),
+        control: api.normalizeServerUrl('https://media.example.com/sol\u0000une'),
+      }
+    })
+    expect(boundary.emptyQuery).toMatchObject({ ok: false, code: 'query' })
+    expect(boundary.emptyFragment).toMatchObject({ ok: false, code: 'query' })
+    expect(boundary.newline).toMatchObject({ ok: false, code: 'invalid' })
+    expect(boundary.control).toMatchObject({ ok: false, code: 'invalid' })
+
+    const probeOptions = await page.evaluate(async () => {
+      const api = (window as any).__soluneShell
+      let captured: any = null
+      await api.probeServer('https://media.example.com', {
+        fetchImpl: async (_url: string, options: any) => {
+          captured = options
+          return {
+            ok: true,
+            status: 200,
+            url: 'https://media.example.com/healthz',
+            json: async () => ({ status: 'ok' }),
+          }
+        },
+      })
+      return captured
+    })
+    expect(probeOptions).toMatchObject({ method: 'GET', credentials: 'omit', cache: 'no-store' })
+
     const redirected = await page.evaluate(() => {
       const api = (window as any).__soluneShell
       return api.probeServer('http://secure.example.com/solune', {
@@ -100,11 +132,11 @@ test.describe('原生壳连接设置页', () => {
           ok: true,
           status: 200,
           url: 'https://secure.example.com/solune/healthz?probe=1',
-          json: async () => ({ status: 'ok', version: '0.1.17' }),
+          json: async () => ({ status: 'ok', version: '0.1.18' }),
         }),
       })
     })
-    expect(redirected).toMatchObject({ ok: true, url: 'https://secure.example.com/solune', version: '0.1.17' })
+    expect(redirected).toMatchObject({ ok: true, url: 'https://secure.example.com/solune', version: '0.1.18' })
 
     await page.locator('#server-url').fill('ftp://example.com')
     await page.locator('#connect-form').evaluate((form) => (form as HTMLFormElement).requestSubmit())
@@ -195,7 +227,7 @@ test.describe('原生壳连接设置页', () => {
       const html = await api.probeServer('http://127.0.0.1:9')
       return { ok, wrong, html }
     }, soluneBasePath)
-    expect(probes.ok).toMatchObject({ ok: true, version: '0.1.17' })
+    expect(probes.ok).toMatchObject({ ok: true, version: '0.1.18' })
     expect(probes.wrong.ok).toBe(false)
     expect(probes.html.ok).toBe(false)
 
@@ -300,7 +332,7 @@ test.describe('原生壳连接设置页', () => {
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'userAgent', {
         configurable: true,
-        get: () => 'Mozilla/5.0 (Linux; Android 14) SoluneMobile/0.1.17 Android',
+        get: () => 'Mozilla/5.0 (Linux; Android 14) SoluneMobile/0.1.18 Android',
       })
     })
     await page.setViewportSize({ width: 360, height: 640 })
@@ -323,7 +355,7 @@ test.describe('原生壳连接设置页', () => {
       ;(window as any).__setupCalls = []
       ;(window as any).__SOLUNE_SHELL__ = {
         platform: 'tauri',
-        version: '0.1.17',
+        version: '0.1.18',
         openSetup() {
           ;(window as any).__setupCalls.push('openSetup')
         },
@@ -414,6 +446,23 @@ test.describe('原生壳离线错误页', () => {
       'https://media.example.com',
     ])
     expect(page.url().startsWith(shellBase)).toBe(true)
+  })
+
+  test('错误页拒绝查询串 / 片段 / 空格地址并回退原生桥有效地址', async ({ page }) => {
+    await openSetup(page)
+    await page.evaluate(() => localStorage.setItem('solune.serverUrl', 'https://media.example.com/solune?x=1#frag'))
+    await page.addInitScript(() => {
+      ;(window as any).SoluneNative = {
+        getLastUrl() {
+          return 'https://native.example.com/solune///'
+        },
+      }
+    })
+    await page.goto(`${shellBase}/error.html`)
+    await expect(page.locator('#saved-url')).toHaveText('https://native.example.com/solune')
+    await page.evaluate(() => localStorage.setItem('solune.serverUrl', 'https://media.example.com/sol une'))
+    await page.reload()
+    await expect(page.locator('#saved-url')).toHaveText('https://native.example.com/solune')
   })
 
   test('移动端窄屏无横向溢出，按钮与输入框具备可访问名称', async ({ page }) => {

@@ -458,6 +458,7 @@ const dict: Record<string, string> = {
   '已取消保存': 'Save cancelled',
   '下载海报失败': 'Failed to download the poster',
   '发现新版本，刷新页面即可更新': 'A new version is ready. Reload the page to update.',
+  '立即刷新': 'Reload now',
   // Example search suggestions
   '让子弹飞': 'Let the Bullets Fly',
   '漫长的季节': 'The Long Season',

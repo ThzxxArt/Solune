@@ -44,4 +44,27 @@ describe('ToastHost', () => {
     await nextTick()
     expect(wrapper.findAll('.toast')).toHaveLength(0)
   })
+
+  it('renders an action button that runs without dismissing via the toast click handler', async () => {
+    const wrapper = mount(ToastHost, {
+      global: { plugins: [pinia], stubs: { teleport: true } },
+    })
+    const ui = useUiStore(pinia)
+    const onAction = vi.fn()
+    ui.toast('new version', 'info', 12000, { label: 'Reload now', onAction })
+    await nextTick()
+    const button = wrapper.find('.toast__action')
+    expect(button.exists()).toBe(true)
+    expect(button.text()).toBe('Reload now')
+    await button.trigger('click')
+    expect(onAction).toHaveBeenCalledTimes(1)
+    expect(ui.toasts).toHaveLength(0)
+    expect(wrapper.find('.toast').exists()).toBe(false)
+
+    // Clicking a normal toast still dismisses it directly.
+    ui.toast('plain')
+    await nextTick()
+    await wrapper.find('.toast').trigger('click')
+    expect(ui.toasts).toHaveLength(0)
+  })
 })

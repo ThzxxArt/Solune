@@ -146,7 +146,8 @@ export function openServerSettings(): void {
     } catch {
       /* keep the default local origin */
     }
-    window.location.assign(`${base}/index.html?setup=1`)
+    // Replace the current entry so returning to setup does not leave an old server in history.
+    window.location.replace(`${base}/index.html?setup=1`)
     return
   }
   if (platform === 'android') {
@@ -161,6 +162,16 @@ function openViaWindow(url: string): void {
   if (typeof window.open === 'function') window.open(url, '_blank', 'noopener,noreferrer')
 }
 
+async function invokeNativePlugin(plugin: string, method: string, options: Record<string, unknown>): Promise<boolean> {
+  if (typeof window.Capacitor?.nativePromise !== 'function') return false
+  try {
+    await window.Capacitor.nativePromise(plugin, method, options)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Open an external URL in the system / in-app browser instead of the shell WebView. */
 export async function openExternal(rawUrl: string): Promise<void> {
   const target = String(rawUrl || '').trim()
@@ -172,15 +183,10 @@ export async function openExternal(rawUrl: string): Promise<void> {
       /* fall through to the platform fallbacks */
     }
   }
-  // iOS WKWebView uses a wildcard navigation allowlist so dynamic servers stay in-app; hand
-  // external links to the native Browser plugin (SFSafariViewController) when it is available.
-  if (nativePlatform() === 'ios' && typeof window.Capacitor?.nativePromise === 'function') {
-    try {
-      await window.Capacitor.nativePromise('Browser', 'open', { url: target })
-      return
-    } catch {
-      /* the Browser plugin only accepts http(s); fall through to window.open for mailto/tel */
-    }
+  if (nativePlatform() === 'ios') {
+    // Browser (SFSafariViewController) only accepts http(s); mailto:/tel: use the system opener.
+    if (/^https?:/i.test(target) && (await invokeNativePlugin('Browser', 'open', { url: target }))) return
+    if (await invokeNativePlugin('SoluneLink', 'openExternal', { url: target })) return
   }
   openViaWindow(target)
 }

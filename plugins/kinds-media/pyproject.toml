@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-kinds-media"
-version = "0.1.17"
+version = "0.1.18"
 description = "Music & photo media kinds for Solune (declarative capability plugin)"
 requires-python = ">=3.13"
 license = "MIT"

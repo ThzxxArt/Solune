@@ -18,7 +18,7 @@ RUN pnpm --filter @solune/web build && pnpm --filter @solune/admin build
 # Stage 2 — Python runtime with the Solune kernel, plugins and ffmpeg
 # ---------------------------------------------------------------------------
 FROM python:3.13-slim AS runtime
-ARG VERSION=0.1.17
+ARG VERSION=0.1.18
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="Solune" \
       org.opencontainers.image.description="Solune (拾光) — everything-is-a-plugin self-hosted media center" \

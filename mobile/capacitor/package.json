@@ -1,7 +1,7 @@
 {
   "name": "solune-mobile",
   "private": true,
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "Solune (拾光) Capacitor mobile shell",
   "scripts": {
     "sync": "cap sync",

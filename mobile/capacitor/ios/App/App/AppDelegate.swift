@@ -43,17 +43,24 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
 }
 
-/// Main view controller: registers the bundled Solune file-save plugin before the WebView loads.
+/// Main view controller: registers the bundled Solune native plugins before the WebView loads.
 @objc(MainViewController)
 class MainViewController: CAPBridgeViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        // Allow the standard iOS back/forward swipe gesture inside the app WebView.
+        webView?.allowsBackForwardNavigationGestures = true
+    }
+
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(SoluneFilePlugin())
+        bridge?.registerPluginInstance(SoluneLinkPlugin())
     }
 }
 
 /// Saves base64 downloads through the system Files export picker (no extra permissions required).
 @objc(SoluneFilePlugin)
-public class SoluneFilePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate {
+public class SoluneFilePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     public let identifier = "SoluneFilePlugin"
     public let jsName = "SoluneFile"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -64,10 +71,6 @@ public class SoluneFilePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDele
     private var temporaryDirectory: URL?
 
     @objc func save(_ call: CAPPluginCall) {
-        if pendingCall != nil {
-            call.reject("Another save is already in progress")
-            return
-        }
         guard let filename = call.getString("filename"), let base64 = call.getString("base64") else {
             call.reject("Missing filename or data")
             return
@@ -91,8 +94,21 @@ public class SoluneFilePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDele
             call.reject("Unable to prepare file for saving")
             return
         }
-        DispatchQueue.main.async {
-            guard let presenter = self.bridge?.viewController else {
+        // All presentation state lives on the main queue; plugin calls arrive on Capacitor's bridge queue.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else {
+                try? FileManager.default.removeItem(at: directory)
+                call.reject("Unable to present save dialog")
+                return
+            }
+            guard self.pendingCall == nil else {
+                try? FileManager.default.removeItem(at: directory)
+                call.reject("Another save is already in progress")
+                return
+            }
+            guard let presenter = self.bridge?.viewController,
+                  presenter.presentedViewController == nil,
+                  presenter.viewIfLoaded?.window != nil else {
                 try? FileManager.default.removeItem(at: directory)
                 call.reject("Unable to present save dialog")
                 return
@@ -106,7 +122,11 @@ public class SoluneFilePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDele
                 picker = UIDocumentPickerViewController(url: fileURL, in: .exportToService)
             }
             picker.delegate = self
-            presenter.present(picker, animated: true)
+            picker.presentationController?.delegate = self
+            presenter.present(picker, animated: true) { [weak self] in
+                guard let self = self else { return }
+                picker.presentationController?.delegate = self
+            }
         }
     }
 
@@ -126,13 +146,13 @@ public class SoluneFilePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDele
     }
 
     private func finish(saved: Bool) {
+        guard let call = pendingCall else { return }
+        pendingCall = nil
         if let directory = temporaryDirectory {
             try? FileManager.default.removeItem(at: directory)
         }
         temporaryDirectory = nil
-        let call = pendingCall
-        pendingCall = nil
-        call?.resolve(["saved": saved])
+        call.resolve(["saved": saved])
     }
 
     public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
@@ -141,5 +161,40 @@ public class SoluneFilePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDele
 
     public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         finish(saved: false)
+    }
+
+    public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish(saved: false)
+    }
+}
+
+/// Opens validated external URLs (including mailto:/tel:) with the system handler on iOS.
+@objc(SoluneLinkPlugin)
+public class SoluneLinkPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "SoluneLinkPlugin"
+    public let jsName = "SoluneLink"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise)
+    ]
+
+    @objc func openExternal(_ call: CAPPluginCall) {
+        guard let raw = call.getString("url")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              raw.count <= 4096,
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https", "mailto", "tel"].contains(scheme) else {
+            call.reject("Unsupported URL")
+            return
+        }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url, options: [:]) { opened in
+                if opened {
+                    call.resolve(["opened": true])
+                } else {
+                    call.reject("Unable to open URL")
+                }
+            }
+        }
     }
 }

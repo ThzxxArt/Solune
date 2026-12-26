@@ -2,6 +2,26 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.18] - 2026-12-26
+
+桌面 / 移动客户端可靠性与 PWA 体验优化版本：聚焦 Tauri 下载防覆盖与窗口状态恢复、窗口置顶 / 缩放持久化，Android URL 策略边界加固，iOS 保存插件生命周期、系统外链打开与返回滑动手势，共享设置 / 错误页地址校验与探测缓存，以及 PWA 独立离线缓存、等待中更新提示与一键刷新；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **Tauri 桌面壳**：`handle_download` 清理 WebView 文件名中的控制 / 非法字符与 Windows 保留设备名并截断至 120 字符，下载目录目标已存在时自动编号 `name (1).ext` 等避免覆盖已有文件；`window-state.txt` 升级为 4 字段（兼容旧 3 字段）保存并恢复页面缩放，通过 `WindowEvent::Resized` 记录非最大化 / 非全屏时的正常窗口尺寸，使最大化 / 全屏后仍可还原到可用大小；菜单新增「窗口置顶」勾选项并在切换时同步勾选状态，缩放调整后立即落盘。
+- **Android 壳**：`ServerUrlPolicy` 解析阶段拒绝内部空白 / NBSP / 控制字符与反斜杠，校验阶段拒绝 `.` / `..` 路径段以及空查询 / 片段（`?` / `#`）；补充对应 JVM 回归测试（7 项 URL 策略 + 3 项下载策略 + 1 项 Capacitor 模板，共 11 项）。
+- **iOS 壳**：`SoluneFilePlugin` 将保存状态与弹窗生命周期收敛到主线程，拒绝在已有弹窗或窗口不可用时呈现，并实现 `UIAdaptivePresentationControllerDelegate` 处理交互式取消、保证回调只完成一次并清理临时目录；新增 `SoluneLinkPlugin` 通过系统打开经校验的 `http(s)` / `mailto` / `tel` 外链，前端 `openExternal` 对 `mailto` / `tel` 不再调用仅支持 `http(s)` 的 Browser 插件并在 Browser 失败时回退到系统打开器；`MainViewController` 开启 WKWebView 返回 / 前进滑动手势，iOS 设置页进入本地配置页改用 `location.replace` 避免旧服务器残留在历史中。
+- **共享原生设置 / 错误页**：`native/shell` 的 `/healthz` 探测强制 `cache: 'no-store'`；`shell.js` 与 `error.js` 统一拒绝含内部空白 / 控制字符、查询串（含空 `?`）与片段（含空 `#`）的地址，错误页不再静默丢弃查询 / 片段而正确回退原生有效地址。
+- **PWA / Web 前端**：Service Worker 安装时独立缓存应用壳与 manifest，单个请求失败不再放弃整个离线壳；更新监听兼容页面加载时已处于 `waiting` 的 worker；新版本 Toast 增加「立即刷新」动作按钮并支持执行后关闭（12 秒展示并调用 `window.location.reload()`），补齐中英文词条与 Toast / UI / PWA / 原生桥测试；新增原生壳错误页校验与探测缓存 E2E 用例。
+- **兼容与测试**：73 个源码版本标记同步为 `0.1.18`（Android `versionCode 19` / iOS `CURRENT_PROJECT_VERSION 19`、三份 Logo、锁文件与 compose 默认标签），API 契约不新增不兼容变更；新增 `backend/tests/test_v0118_client_improvements.py` 4 项客户端静态 / 行为契约测试，更新前端 / E2E / 安装器 / 发布测试版本断言。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 与三个 `package-lock.json` 统一升级为 `0.1.18`；Android `versionCode 19` / `versionName 0.1.18`，iOS `CURRENT_PROJECT_VERSION 19` / `MARKETING_VERSION 0.1.18`；`deploy/compose.yaml` 默认标签升级为 `0.1.18`。
+- **测试**：后端 371 项 pytest、前端 660 项 Vitest（Web 471 + Admin 189）、Playwright E2E / 视觉 / 验收 / 原生壳测试、12 项 Rust 单测与 11 项 Android JVM 单测通过；完整本地与发布验证记录见 `docs/测试报告.md`。
+
+[0.1.18]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.18
+
 ## [0.1.17] - 2026-12-26
 
 管理侧与用户侧体验优化及缺陷修复版本：聚焦断网 / 5xx 时会话刷新恢复与登录状态重试、搜索 / 历史 / 收藏 / 片单的批量访问过滤、片单与详情页并发竞态、音乐与相册分页统计、管理接口输入边界与个人 API 密钥上限、偏好保存并发锁以及系统页审计日志刷新；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
