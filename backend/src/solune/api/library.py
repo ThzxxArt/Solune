@@ -16,6 +16,7 @@ from sqlalchemy import String, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..access import (
+    accessible_item_conditions,
     age_condition,
     can_access_library,
     item_accessible,
@@ -627,62 +628,66 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
         hero = list(recently[:6])
 
     # Continue watching — aggregate episodes by series, keep the latest per key.
-    states = (
-        (
-            await db.execute(
-                select(PlaybackState)
-                .where(
-                    PlaybackState.user_id == user.id,
-                    PlaybackState.finished.is_(False),
-                    PlaybackState.position_ms > 3000,
-                )
-                .order_by(PlaybackState.updated_at.desc())
+    access_conditions = await accessible_item_conditions(db, user)
+    state_rows = (
+        await db.execute(
+            select(PlaybackState, MediaItem)
+            .join(MediaItem, MediaItem.id == PlaybackState.item_id)
+            .where(
+                PlaybackState.user_id == user.id,
+                PlaybackState.finished.is_(False),
+                PlaybackState.position_ms > 3000,
+                *access_conditions,
             )
+            .order_by(PlaybackState.updated_at.desc())
         )
-        .scalars()
-        .all()
-    )
-    continue_list: list[dict[str, Any]] = []
+    ).all()
+    picked: list[tuple[PlaybackState, MediaItem]] = []
     seen_keys: set[str] = set()
-    for state in states:
-        item = await db.get(MediaItem, state.item_id)
-        if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
-            continue
+    for state, item in state_rows:
         key = item.series_id if item.series_id and item.series_id != item.id else item.id
         if key in seen_keys:
             continue
         seen_keys.add(key)
+        picked.append((state, item))
+        if len(picked) >= 12:
+            break
+    parent_ids = {
+        item.parent_id for _state, item in picked if item.parent_id and (item.kind or "").endswith(".episode")
+    }
+    series_ids = {item.series_id for _state, item in picked if item.series_id and item.series_id != item.id}
+    related_ids = {item_id for item_id in parent_ids | series_ids if item_id}
+    related: dict[str, MediaItem] = {}
+    if related_ids:
+        related = {
+            row.id: row
+            for row in (await db.execute(select(MediaItem).where(MediaItem.id.in_(related_ids))))
+            .scalars()
+            .all()
+        }
+    continue_list: list[dict[str, Any]] = []
+    for state, item in picked:
         entry: dict[str, Any] = {"item": item_brief(item, state), "progress": progress_public(state)}
         if item.series_id and item.series_id != item.id:
-            series = await db.get(MediaItem, item.series_id)
+            series = related.get(item.series_id)
             if series is not None:
                 entry["series"] = item_brief(series)
         if item.parent_id and (item.kind or "").endswith(".episode"):
-            season = await db.get(MediaItem, item.parent_id)
+            season = related.get(item.parent_id)
             if season is not None and (season.kind or "").endswith(".season"):
                 entry["seasonNumber"] = season.season_number
         continue_list.append(entry)
-        if len(continue_list) >= 12:
-            break
 
     fav_rows = (
-        (
-            await db.execute(
-                select(Favorite.item_id)
-                .where(Favorite.user_id == user.id)
-                .order_by(Favorite.created_at.desc())
-            )
+        await db.execute(
+            select(Favorite, MediaItem)
+            .join(MediaItem, MediaItem.id == Favorite.item_id)
+            .where(Favorite.user_id == user.id, *access_conditions)
+            .order_by(Favorite.created_at.desc())
+            .limit(20)
         )
-        .scalars()
-        .all()
-    )
-    favorites: list[dict[str, Any]] = []
-    for item_id in fav_rows:
-        fav_item = await db.get(MediaItem, item_id)
-        if fav_item is not None and fav_item.deleted_at is None and await item_accessible(db, fav_item, user):
-            favorites.append(item_brief(fav_item))
-        if len(favorites) >= 20:
-            break
+    ).all()
+    favorites = [item_brief(item) for _favorite, item in fav_rows]
 
     return {
         "hero": [item_brief(row) for row in hero],
@@ -700,30 +705,43 @@ async def history(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=30, ge=1, le=100),
 ) -> dict[str, Any]:
-    all_states = (
+    access_conditions = await accessible_item_conditions(db, user)
+    total = int(
         (
             await db.execute(
-                select(PlaybackState)
-                .where(PlaybackState.user_id == user.id)
-                .order_by(PlaybackState.last_played_at.desc())
+                select(func.count())
+                .select_from(PlaybackState)
+                .join(MediaItem, MediaItem.id == PlaybackState.item_id)
+                .where(PlaybackState.user_id == user.id, *access_conditions)
             )
-        )
-        .scalars()
-        .all()
+        ).scalar_one()
     )
-    visible_states: list[PlaybackState] = []
-    for state in all_states:
-        item = await db.get(MediaItem, state.item_id)
-        if item is not None and await item_accessible(db, item, user):
-            visible_states.append(state)
-    total = len(visible_states)
+    state_rows = (
+        await db.execute(
+            select(PlaybackState, MediaItem)
+            .join(MediaItem, MediaItem.id == PlaybackState.item_id)
+            .where(PlaybackState.user_id == user.id, *access_conditions)
+            .order_by(PlaybackState.last_played_at.desc())
+            .limit(page_size)
+            .offset((page - 1) * page_size)
+        )
+    ).all()
+    series_ids = {
+        item.series_id for _state, item in state_rows if item.series_id and item.series_id != item.id
+    }
+    series_map: dict[str, MediaItem] = {}
+    if series_ids:
+        series_map = {
+            row.id: row
+            for row in (await db.execute(select(MediaItem).where(MediaItem.id.in_(series_ids))))
+            .scalars()
+            .all()
+        }
     items: list[dict[str, Any]] = []
-    for state in visible_states[(page - 1) * page_size : page * page_size]:
-        item = await db.get(MediaItem, state.item_id)
-        assert item is not None
+    for state, item in state_rows:
         entry: dict[str, Any] = {"item": item_brief(item), "progress": progress_public(state)}
         if item.series_id and item.series_id != item.id:
-            series = await db.get(MediaItem, item.series_id)
+            series = series_map.get(item.series_id)
             if series is not None:
                 entry["series"] = item_brief(series)
         items.append(entry)
@@ -737,25 +755,29 @@ async def list_favorites(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=40, ge=1, le=100),
 ) -> dict[str, Any]:
-    rows = (
+    access_conditions = await accessible_item_conditions(db, user)
+    total = int(
         (
             await db.execute(
-                select(Favorite.item_id)
-                .where(Favorite.user_id == user.id)
-                .order_by(Favorite.created_at.desc())
+                select(func.count())
+                .select_from(Favorite)
+                .join(MediaItem, MediaItem.id == Favorite.item_id)
+                .where(Favorite.user_id == user.id, *access_conditions)
             )
-        )
-        .scalars()
-        .all()
+        ).scalar_one()
     )
-    visible: list[MediaItem] = []
-    for item_id in rows:
-        item = await db.get(MediaItem, item_id)
-        if item is not None and await item_accessible(db, item, user):
-            visible.append(item)
-    total = len(visible)
+    rows = (
+        await db.execute(
+            select(Favorite, MediaItem)
+            .join(MediaItem, MediaItem.id == Favorite.item_id)
+            .where(Favorite.user_id == user.id, *access_conditions)
+            .order_by(Favorite.created_at.desc())
+            .limit(page_size)
+            .offset((page - 1) * page_size)
+        )
+    ).all()
     items: list[dict[str, Any]] = []
-    for item in visible[(page - 1) * page_size : page * page_size]:
+    for _favorite, item in rows:
         brief = item_brief(item)
         brief["favorite"] = True
         items.append(brief)

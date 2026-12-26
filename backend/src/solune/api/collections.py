@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..access import item_accessible
+from ..access import accessible_item_conditions, filter_accessible_items
 from ..db import upsert_row
 from ..models import Collection, CollectionCollaborator, CollectionItem, MediaItem, User, utcnow
 from ..serializers import iso, item_brief
@@ -91,10 +91,10 @@ async def _payload(
             .order_by(CollectionItem.position, CollectionItem.added_at)
         )
     ).all()
-    items: list[MediaItem] = []
-    for _link, item in rows:
-        if await item_accessible(db, item, viewer, public_only=public_only):
-            items.append(item)
+    visible = await filter_accessible_items(
+        db, [item for _link, item in rows], viewer, public_only=public_only
+    )
+    items: list[MediaItem] = list(visible)
     collaborators = (
         await db.execute(
             select(User.id, User.username, User.display_name)
@@ -199,34 +199,33 @@ async def import_collection(body: CollectionImport, user: CurrentUser, db: DbDep
     await db.flush()
     matched = 0
     seen_items: set[str] = set()
+    access_conditions = await accessible_item_conditions(db, user)
     for position, entry in enumerate(body.items):
         item: MediaItem | None = None
         if entry.itemId:
-            candidate = await db.get(MediaItem, entry.itemId)
-            if candidate is not None and await item_accessible(db, candidate, user):
-                item = candidate
+            item = (
+                (await db.execute(select(MediaItem).where(MediaItem.id == entry.itemId, *access_conditions)))
+                .scalars()
+                .first()
+            )
         if item is None:
             conditions = [
-                MediaItem.deleted_at.is_(None),
+                *access_conditions,
                 func.lower(MediaItem.title) == entry.title.strip().lower(),
             ]
             if entry.kind:
                 conditions.append(MediaItem.kind == entry.kind)
             if entry.year:
                 conditions.append(MediaItem.year == entry.year)
-            candidates = (
+            item = (
                 (
                     await db.execute(
-                        select(MediaItem).where(*conditions).order_by(MediaItem.created_at).limit(10)
+                        select(MediaItem).where(*conditions).order_by(MediaItem.created_at).limit(1)
                     )
                 )
                 .scalars()
-                .all()
+                .first()
             )
-            for candidate in candidates:
-                if await item_accessible(db, candidate, user):
-                    item = candidate
-                    break
         if item is None or item.id in seen_items:
             continue
         seen_items.add(item.id)
@@ -296,8 +295,18 @@ async def add_collection_item(
     collection_id: str, body: CollectionItemAdd, user: CurrentUser, db: DbDep
 ) -> dict[str, Any]:
     collection, role = await _get_accessible(db, collection_id, user)
-    item = await db.get(MediaItem, body.itemId)
-    if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
+    item = (
+        (
+            await db.execute(
+                select(MediaItem).where(
+                    MediaItem.id == body.itemId, *(await accessible_item_conditions(db, user))
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if item is None:
         raise api_error(404, "not_found", "条目不存在")
     existing = await db.get(CollectionItem, (collection.id, item.id))
     if existing is None:

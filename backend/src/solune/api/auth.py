@@ -74,6 +74,7 @@ class ApiKeyRequest(BaseModel):
 
 
 _PREFERENCE_KEYS = {"theme", "autoplayNext", "tvMode", "language", "parentalMaxAge", "onboardingDone"}
+MAX_API_KEYS_PER_USER = 50
 
 
 def sanitize_preferences(values: dict[str, Any]) -> dict[str, Any]:
@@ -444,6 +445,17 @@ async def create_api_key(body: ApiKeyRequest, user: CurrentUser, db: DbDep) -> d
     name = body.name.strip()[:120]
     if not name:
         raise api_error(422, "invalid_name", "API 密钥名称不能为空")
+    existing = int(
+        (
+            await db.execute(select(func.count()).select_from(ApiKey).where(ApiKey.user_id == user.id))
+        ).scalar_one()
+    )
+    if existing >= MAX_API_KEYS_PER_USER:
+        raise api_error(
+            422,
+            "api_key_limit",
+            f"个人 API 密钥数量已达上限（{MAX_API_KEYS_PER_USER}），请先删除不用的密钥",
+        )
     raw, prefix, key_hash = new_api_key()
     row = ApiKey(user_id=user.id, name=name, prefix=prefix, key_hash=key_hash)
     db.add(row)

@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/verify_release.py
-    python3 scripts/verify_release.py --version 0.1.16
-    python3 scripts/verify_release.py --tag v0.1.16
+    python3 scripts/verify_release.py --version 0.1.17
+    python3 scripts/verify_release.py --tag v0.1.17
     python3 scripts/verify_release.py --print-version
 """
 

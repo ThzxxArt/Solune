@@ -53,8 +53,8 @@ const dict: Record<string, string> = {
   '例如：客厅电视、自动化脚本': 'e.g. Living room TV, automation script',
   '保存': 'Save',
   '保存昵称': 'Save nickname',
-  '修改后，其他设备上的登录会话会全部失效，仅当前设备保持登录。':
-    'After changing it, signed-in sessions on all other devices are revoked; only this device stays signed in.',
+  '修改后，其他设备上的登录会话与个人 API 密钥会全部失效，仅当前设备保持登录。':
+    'After changing it, signed-in sessions and personal API keys on all other devices are revoked; only this device stays signed in.',
   '修改密码': 'Change Password',
   '修改昵称': 'Edit nickname',
   '偏好已保存': 'Preferences saved',
@@ -468,5 +468,12 @@ const dict: Record<string, string> = {
   '插件内容暂不可用': 'Plugin content is temporarily unavailable',
   '确定删除 API 密钥「{name}」吗？删除后使用它的脚本会立即失效。':
     'Delete API key "{name}"? Scripts using it will stop working immediately.',
+  '追更列表加载失败': 'Failed to load subscriptions',
+  '片单文件不能超过 5 MB': 'Collection files cannot exceed 5 MB',
+  '媒体库信息加载失败：{error}': 'Failed to load library info: {error}',
+  '已加载 {loaded} / {total} 张专辑，共 {tracks} 首曲目。':
+    'Loaded {loaded} of {total} albums, {tracks} tracks total.',
+  '已加载 {loaded} / {total} 张专辑。': 'Loaded {loaded} of {total} albums.',
+  '已加载 {loaded} / {total} 个相册。': 'Loaded {loaded} of {total} albums.',
 }
 export default dict

@@ -15,6 +15,7 @@ const logsPage = ref(1)
 const logsPageSize = 15
 const logsLoading = ref(false)
 const logsError = ref('')
+let logsSeq = 0
 
 async function loadSystem() {
   loading.value = true
@@ -31,22 +32,27 @@ async function loadSystem() {
 }
 
 async function loadLogs(silent = false) {
+  const seq = ++logsSeq
   if (!silent) logsLoading.value = true
   logsError.value = ''
   try {
     const res = await api('/admin/audit-logs', { query: { page: logsPage.value, page_size: logsPageSize } })
+    if (seq !== logsSeq) return
     logs.value = res.items
     logsTotal.value = res.total
     logsError.value = ''
   } catch (e) {
+    if (seq !== logsSeq) return
     const text = errorText(e)
-    if (!silent) {
-      logsError.value = text
-      message.error(text)
-    }
+    logsError.value = text
+    if (!silent) message.error(text)
   } finally {
-    logsLoading.value = false
+    if (seq === logsSeq) logsLoading.value = false
   }
+}
+
+async function refreshAll() {
+  await Promise.all([loadSystem(), loadLogs()])
 }
 
 onMounted(() => {
@@ -91,7 +97,7 @@ const logColumns = computed<DataTableColumns<any>>(() => [
         <p>{{ t('运行环境、内核扩展能力与审计日志。系统会话中的每一次管理操作都会留下记录。') }}</p>
       </div>
       <div class="page-head__actions">
-        <n-button secondary :loading="loading" @click="loadSystem"><template #icon><RefreshCw :size="15" /></template>{{ t('刷新') }}</n-button>
+        <n-button secondary :loading="loading" @click="refreshAll"><template #icon><RefreshCw :size="15" /></template>{{ t('刷新') }}</n-button>
       </div>
     </div>
 
@@ -186,9 +192,9 @@ const logColumns = computed<DataTableColumns<any>>(() => [
       </div>
       <n-data-table :columns="logColumns" :data="logs" :loading="logsLoading" :bordered="false" :scroll-x="960" :row-key="(row: any) => row.id" size="small" />
       <div class="pager">
-        <n-button size="small" secondary :disabled="logsPage <= 1" @click="logsPage--; loadLogs()">{{ t('上一页') }}</n-button>
+        <n-button size="small" secondary :disabled="logsLoading || logsPage <= 1" @click="logsPage--; loadLogs()">{{ t('上一页') }}</n-button>
         <span class="muted">{{ t('第 {page} / {pages} 页', { page: logsPage, pages: Math.max(1, Math.ceil(logsTotal / logsPageSize)) }) }}</span>
-        <n-button size="small" secondary :disabled="logsPage >= Math.ceil(logsTotal / logsPageSize)" @click="logsPage++; loadLogs()">{{ t('下一页') }}</n-button>
+        <n-button size="small" secondary :disabled="logsLoading || logsPage >= Math.ceil(logsTotal / logsPageSize)" @click="logsPage++; loadLogs()">{{ t('下一页') }}</n-button>
       </div>
     </section>
   </div>

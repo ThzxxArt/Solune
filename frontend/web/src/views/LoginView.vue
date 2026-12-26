@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowRight, Clapperboard, Eye, EyeOff, Globe2, Loader2, Puzzle, Sparkles, Zap } from 'lucide-vue-next'
 import AuroraBg from '@/components/AuroraBg.vue'
@@ -17,6 +17,7 @@ const route = useRoute()
 const router = useRouter()
 
 const checking = ref(true)
+const statusFailed = ref(false)
 const setupRequired = ref(false)
 const allowRegistration = ref(false)
 const registerMode = ref(false)
@@ -52,19 +53,39 @@ const FEATURES = computed(() => [
   },
 ])
 
-onMounted(async () => {
+function redirectTarget(): string {
+  const redirectQuery = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+  return redirectQuery.startsWith('/') && !redirectQuery.startsWith('//') ? redirectQuery : '/'
+}
+
+function onSessionRestored() {
+  if (!auth.user) return
+  void router.replace(redirectTarget())
+}
+
+async function checkStatus() {
+  checking.value = true
+  statusFailed.value = false
   try {
     const status = await api('/auth/status', { auth: false })
     setupRequired.value = !!status.setupRequired
     allowRegistration.value = !setupRequired.value && !!status.allowRegistration
     version.value = status.version || APP_VERSION
     siteName.value = status.siteName || '拾光'
+    error.value = ''
   } catch (e) {
+    statusFailed.value = true
     error.value = errorMessage(e)
   } finally {
     checking.value = false
   }
+}
+
+onMounted(() => {
+  window.addEventListener('solune:session-restored', onSessionRestored)
+  void checkStatus()
 })
+onBeforeUnmount(() => window.removeEventListener('solune:session-restored', onSessionRestored))
 
 function switchLanguage() {
   setLocale(locale.value === 'en' ? 'zh-CN' : 'en')
@@ -85,6 +106,7 @@ const heading = computed(() => {
 })
 
 async function submit() {
+  if (submitting.value || checking.value || statusFailed.value) return
   error.value = ''
   const username = form.username.trim()
   const creating = setupRequired.value || registerMode.value
@@ -119,10 +141,7 @@ async function submit() {
       ui.toast(t('登录成功'), 'success')
     }
     libraryStore.reset()
-    const redirectQuery = typeof route.query.redirect === 'string' ? route.query.redirect : ''
-    const redirect =
-      redirectQuery.startsWith('/') && !redirectQuery.startsWith('//') ? redirectQuery : '/'
-    await router.push(redirect)
+    await router.push(redirectTarget())
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
@@ -226,11 +245,17 @@ async function submit() {
             <input v-model="form.confirm" :type="showPassword ? 'text' : 'password'" :placeholder="t('再输入一次密码')" maxlength="128" autocomplete="new-password" />
           </label>
 
-          <transition name="fade">
+          <div v-if="statusFailed && error" class="form__status" role="alert">
+            <p class="form__error">{{ error }}</p>
+            <button class="form__retry" type="button" :disabled="checking" @click="checkStatus">
+              {{ t('重试') }}
+            </button>
+          </div>
+          <transition v-else name="fade">
             <p v-if="error" class="form__error" role="alert">{{ error }}</p>
           </transition>
 
-          <button class="btn btn-primary form__submit" type="submit" :disabled="submitting || checking">
+          <button class="btn btn-primary form__submit" type="submit" :disabled="submitting || checking || statusFailed">
             <Loader2 v-if="submitting" :size="18" class="spin" />
             <span>{{ setupRequired ? t('创建管理员并进入拾光') : registerMode ? t('注册并进入拾光') : t('进入拾光') }}</span>
             <ArrowRight v-if="!submitting" :size="18" />
@@ -531,6 +556,24 @@ async function submit() {
   color: #ffb3b3;
   background: rgba(242, 109, 109, 0.12);
   border: 1px solid rgba(242, 109, 109, 0.28);
+}
+.form__status {
+  display: grid;
+  gap: 8px;
+}
+.form__retry {
+  justify-self: start;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(242, 109, 109, 0.28);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--sol-text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.form__retry:hover {
+  border-color: var(--sol-gold);
+  color: var(--sol-gold-soft);
 }
 .form__submit {
   width: 100%;

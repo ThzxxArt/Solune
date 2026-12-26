@@ -60,7 +60,7 @@ pnpm --dir frontend build
 - **Python**：3.13 语法，4 空格缩进，行宽 110，`ruff` 统一格式；所有 I/O 使用 `async`。
 - **插件边界**：插件只能依赖 `solune-plugin-sdk`，**禁止**导入 `solune.*` 内核私有模块。
 - **接口契约**：破坏 `solune-plugin-sdk` 或 `/api/v1` 兼容性的改动必须提升主版本号，并在 PR 中说明迁移方式。
-- **版本号**：遵循语义化版本，当前所有包统一为 `0.1.16`（单包 `solune` 发行，内核、SDK 与 21 个官方插件版本由 `scripts/verify_release.py` 的 73 个版本标记共同校验，并校验 Android `versionCode` 与 iOS `CURRENT_PROJECT_VERSION` 一致）；升级时同步更新全部版本标记。
+- **版本号**：遵循语义化版本，当前所有包统一为 `0.1.17`（单包 `solune` 发行，内核、SDK 与 21 个官方插件版本由 `scripts/verify_release.py` 的 73 个版本标记共同校验，并校验 Android `versionCode` 与 iOS `CURRENT_PROJECT_VERSION` 一致）；升级时同步更新全部版本标记。
 - **中文文案**：用户可见文案使用简体中文，风格自然、克制，避免直译腔。
 - **前端**：Vue 3 `<script setup lang="ts">`；设计令牌统一来自 `frontend/tokens/tokens.css`，不要在组件里硬编码新的品牌色。
 - **提交信息**：建议 Conventional Commits，例如 `feat(plugin): add bangumi metadata provider`、`fix(player): resume position on ready`。

@@ -234,6 +234,7 @@ function buildConfig(): Record<string, any> | null {
 }
 
 async function save() {
+  if (saving.value) return
   const name = form.name.trim()
   if (!name) {
     message.warning(t('请填写存储名称'))
@@ -266,6 +267,7 @@ async function save() {
 }
 
 async function toggle(item: StorageItem) {
+  if (busy.value) return
   busy.value = item.id
   try {
     await api(`/admin/storages/${item.id}`, { method: 'PATCH', body: { enabled: !item.enabled } })
@@ -274,11 +276,12 @@ async function toggle(item: StorageItem) {
   } catch (e) {
     message.error(errorText(e))
   } finally {
-    busy.value = ''
+    if (busy.value === item.id) busy.value = ''
   }
 }
 
 async function remove(item: StorageItem) {
+  if (busy.value) return
   busy.value = item.id
   try {
     await api(`/admin/storages/${item.id}`, { method: 'DELETE' })
@@ -287,7 +290,7 @@ async function remove(item: StorageItem) {
   } catch (e) {
     message.error(errorText(e))
   } finally {
-    busy.value = ''
+    if (busy.value === item.id) busy.value = ''
   }
 }
 </script>
@@ -348,7 +351,7 @@ async function remove(item: StorageItem) {
             <template #trigger>
               <n-button size="small" quaternary type="error"><template #icon><Trash2 :size="14" /></template>{{ t('删除') }}</n-button>
             </template>
-            {{ t('删除存储「{name}」不会删除本地缓存文件，但使用它的媒体库路径将无法访问。确定继续吗？', { name: item.name }) }}
+            {{ t('删除存储「{name}」？仅当没有媒体库路径或媒体文件引用时可删除，本地缓存文件不会被删除。', { name: item.name }) }}
           </n-popconfirm>
         </footer>
       </article>

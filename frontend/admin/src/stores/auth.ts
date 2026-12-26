@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { api, refreshSession, tokenStore } from '@/lib/api'
+import { api, refreshSessionWithStatus, tokenStore } from '@/lib/api'
 import { applyLocalePreference } from '@/lib/i18n'
 
 export interface AdminUser {
@@ -21,25 +21,32 @@ export const useAuthStore = defineStore('auth', () => {
   const ready = ref(false)
   const isAdmin = computed(() => user.value?.role === 'admin')
   let bootstrapping: Promise<void> | null = null
-  let onlineRetryAttached = false
+  let onlineRetryHandler: (() => void) | null = null
 
   function apply(payload: { accessToken: string; user: AdminUser }) {
+    detachOnlineRetry()
     tokenStore.set(payload.accessToken)
     user.value = payload.user
     applyLocalePreference(payload.user?.preferences?.language)
   }
 
   function clearSession() {
+    detachOnlineRetry()
     tokenStore.clear()
     user.value = null
   }
 
+  function detachOnlineRetry() {
+    if (onlineRetryHandler && typeof window !== 'undefined') {
+      window.removeEventListener('online', onlineRetryHandler)
+    }
+    onlineRetryHandler = null
+  }
+
   function attachOnlineRetry() {
-    if (onlineRetryAttached || typeof window === 'undefined') return
-    onlineRetryAttached = true
+    if (onlineRetryHandler || typeof window === 'undefined') return
     const retry = async () => {
-      window.removeEventListener('online', retry)
-      onlineRetryAttached = false
+      detachOnlineRetry()
       if (user.value) return
       try {
         await bootstrap(true)
@@ -50,6 +57,7 @@ export const useAuthStore = defineStore('auth', () => {
         window.dispatchEvent(new Event('solune:admin-session-restored'))
       }
     }
+    onlineRetryHandler = retry
     window.addEventListener('online', retry)
   }
 
@@ -76,7 +84,8 @@ export const useAuthStore = defineStore('auth', () => {
           }
         }
         if (!user.value && !transientFailure) {
-          const data = await refreshSession()
+          const outcome = await refreshSessionWithStatus()
+          const data = outcome.data
           if (data?.user) user.value = data.user
           else if (data?.accessToken || tokenStore.get()) {
             try {
@@ -89,9 +98,12 @@ export const useAuthStore = defineStore('auth', () => {
                 user.value = null
               }
             }
+          } else if (outcome.transient) {
+            attachOnlineRetry()
           }
         }
         applyLocalePreference(user.value?.preferences?.language)
+        if (user.value) detachOnlineRetry()
       } finally {
         ready.value = true
         bootstrapping = null

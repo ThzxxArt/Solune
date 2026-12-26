@@ -42,4 +42,4 @@ def test_runtime_config_injects_server_version():
     assert '"basePath": "/solune"' in html
     assert '"adminPath": "/solune/admin/"' in html
     assert '<base href="/solune/admin/" />' in html
-    assert __version__ == "0.1.16"
+    assert __version__ == "0.1.17"

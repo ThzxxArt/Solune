@@ -64,7 +64,7 @@ async function storedServer(context: BrowserContext): Promise<string> {
 test.describe('原生壳连接设置页', () => {
   test('校验地址、拒绝无效协议与凭据、归一化子路径地址', async ({ page }) => {
     await openSetup(page)
-    await expect(page.locator('#shell-version')).toContainText('v0.1.16')
+    await expect(page.locator('#shell-version')).toContainText('v0.1.17')
 
     const normalized = await page.evaluate(() => {
       const api = (window as any).__soluneShell
@@ -100,11 +100,11 @@ test.describe('原生壳连接设置页', () => {
           ok: true,
           status: 200,
           url: 'https://secure.example.com/solune/healthz?probe=1',
-          json: async () => ({ status: 'ok', version: '0.1.16' }),
+          json: async () => ({ status: 'ok', version: '0.1.17' }),
         }),
       })
     })
-    expect(redirected).toMatchObject({ ok: true, url: 'https://secure.example.com/solune', version: '0.1.16' })
+    expect(redirected).toMatchObject({ ok: true, url: 'https://secure.example.com/solune', version: '0.1.17' })
 
     await page.locator('#server-url').fill('ftp://example.com')
     await page.locator('#connect-form').evaluate((form) => (form as HTMLFormElement).requestSubmit())
@@ -195,7 +195,7 @@ test.describe('原生壳连接设置页', () => {
       const html = await api.probeServer('http://127.0.0.1:9')
       return { ok, wrong, html }
     }, soluneBasePath)
-    expect(probes.ok).toMatchObject({ ok: true, version: '0.1.16' })
+    expect(probes.ok).toMatchObject({ ok: true, version: '0.1.17' })
     expect(probes.wrong.ok).toBe(false)
     expect(probes.html.ok).toBe(false)
 
@@ -300,7 +300,7 @@ test.describe('原生壳连接设置页', () => {
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'userAgent', {
         configurable: true,
-        get: () => 'Mozilla/5.0 (Linux; Android 14) SoluneMobile/0.1.16 Android',
+        get: () => 'Mozilla/5.0 (Linux; Android 14) SoluneMobile/0.1.17 Android',
       })
     })
     await page.setViewportSize({ width: 360, height: 640 })
@@ -323,7 +323,7 @@ test.describe('原生壳连接设置页', () => {
       ;(window as any).__setupCalls = []
       ;(window as any).__SOLUNE_SHELL__ = {
         platform: 'tauri',
-        version: '0.1.16',
+        version: '0.1.17',
         openSetup() {
           ;(window as any).__setupCalls.push('openSetup')
         },

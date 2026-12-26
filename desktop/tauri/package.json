@@ -1,7 +1,7 @@
 {
   "name": "solune-desktop",
   "private": true,
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "Solune (拾光) Tauri 2 desktop shell",
   "scripts": {
     "dev": "tauri dev",

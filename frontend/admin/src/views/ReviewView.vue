@@ -225,6 +225,7 @@ function openEdit(item: any) {
 }
 
 async function saveEdit() {
+  if (saving.value) return
   if (!editForm.title.trim()) {
     message.warning(t('标题不能为空'))
     return

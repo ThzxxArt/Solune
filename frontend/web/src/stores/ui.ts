@@ -12,6 +12,7 @@ export interface Toast {
 }
 
 const THEME_KEY = 'solune.theme'
+const MAX_TOASTS = 5
 
 export const useUiStore = defineStore('ui', () => {
   const toasts = ref<Toast[]>([])
@@ -22,6 +23,9 @@ export const useUiStore = defineStore('ui', () => {
   function toast(message: string, tone: ToastTone = 'info', duration = 3000) {
     const id = ++seq
     toasts.value.push({ id, message, tone })
+    if (toasts.value.length > MAX_TOASTS) {
+      toasts.value.splice(0, toasts.value.length - MAX_TOASTS)
+    }
     window.setTimeout(() => dismiss(id), duration)
   }
 

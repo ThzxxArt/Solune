@@ -10,7 +10,7 @@ import { freshPinia, makeTestRouter } from '../helpers'
 
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
-  return { ...actual, api: vi.fn(), refreshSession: vi.fn() }
+  return { ...actual, api: vi.fn(), refreshSession: vi.fn(), refreshSessionWithStatus: vi.fn() }
 })
 
 const mockedApi = vi.mocked(api)
@@ -72,8 +72,52 @@ describe('LoginView', () => {
     const wrapper = mount(LoginView, { global: { plugins: [pinia, router] } })
     await flushPromises()
     expect(wrapper.find('.form__error').text()).toBe('服务未启动')
-    expect(wrapper.find('.showcase__foot').text()).toContain('v0.1.16')
+    expect(wrapper.find('.showcase__foot').text()).toContain('v0.1.17')
     expect(wrapper.find('.form').exists()).toBe(true)
+    expect(wrapper.find('.form__status .form__retry').exists()).toBe(true)
+    expect((wrapper.find('.form__submit').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('retries the server status check and re-enables login after recovery', async () => {
+    let attempts = 0
+    mockedApi.mockImplementation(async (apiPath: string) => {
+      if (apiPath === '/auth/status') {
+        attempts += 1
+        if (attempts === 1) throw new Error('服务未启动')
+        return { setupRequired: false, version: '1.2.3', siteName: '拾光家' }
+      }
+      return {}
+    })
+    const router = await makeTestRouter('/login')
+    const wrapper = mount(LoginView, { global: { plugins: [pinia, router] } })
+    await flushPromises()
+    expect(wrapper.find('.form__error').text()).toBe('服务未启动')
+    await wrapper.find('.form__retry').trigger('click')
+    await flushPromises()
+    expect(attempts).toBe(2)
+    expect(wrapper.find('.form__status').exists()).toBe(false)
+    expect(wrapper.find('.form__error').exists()).toBe(false)
+    expect((wrapper.find('.form__submit').element as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('redirects a restored session to the safe redirect target', async () => {
+    const { wrapper, router } = await mountLogin('/login?redirect=/settings')
+    const replace = vi.spyOn(router, 'replace').mockResolvedValue(undefined as any)
+    const auth = useAuthStore(pinia)
+    auth.user = { id: 'u1', username: 'papa', role: 'user' } as any
+    window.dispatchEvent(new Event('solune:session-restored'))
+    await flushPromises()
+    expect(replace).toHaveBeenCalledWith('/settings')
+    wrapper.unmount()
+
+    const unsafe = await mountLogin('/login?redirect=//evil.test')
+    const replaceUnsafe = vi.spyOn(unsafe.router, 'replace').mockResolvedValue(undefined as any)
+    const auth2 = useAuthStore(pinia)
+    auth2.user = { id: 'u1', username: 'papa', role: 'user' } as any
+    window.dispatchEvent(new Event('solune:session-restored'))
+    await flushPromises()
+    expect(replaceUnsafe).toHaveBeenCalledWith('/')
+    unsafe.wrapper.unmount()
   })
 
   it('toggles the interface language on the login screen before signing in', async () => {

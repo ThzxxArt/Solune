@@ -921,7 +921,7 @@ async function searchOnlineSubtitles() {
 
 async function downloadOnlineSub(result: any) {
   const current = decision.value
-  if (!current) return
+  if (!current || onlineSubBusy.value) return
   const busyKey = `${result.provider}:${result.id}`
   onlineSubBusy.value = busyKey
   try {
@@ -1009,7 +1009,7 @@ async function translateActiveSubtitle() {
 }
 
 async function saveMark(kindName: 'intro' | 'outro', startMs: number, endMs: number) {
-  if (!marksTargetId.value) return
+  if (!marksTargetId.value || marksBusy.value || marksDetecting.value) return
   if (endMs <= startMs) {
     ui.toast(t('终点时间需要晚于起点时间'), 'info')
     return
@@ -1037,6 +1037,7 @@ async function saveMark(kindName: 'intro' | 'outro', startMs: number, endMs: num
 }
 
 async function detectMarks(refresh = false) {
+  if (marksBusy.value || marksDetecting.value) return
   const target = marksTargetId.value || String(route.params.itemId || '')
   if (!target) return
   const seq = marksSeq
@@ -1069,7 +1070,7 @@ async function detectMarks(refresh = false) {
 }
 
 async function clearMark(kindName: 'intro' | 'outro') {
-  if (!marksTargetId.value) return
+  if (!marksTargetId.value || marksBusy.value || marksDetecting.value) return
   const seq = marksSeq
   const target = marksTargetId.value
   try {
@@ -1787,9 +1788,9 @@ function advanceTo(next: Item) {
                 <p v-if="pendingIntroStart !== null" class="skip-block__pending">{{ t('起点 {time} → 等待终点', { time: formatDuration(pendingIntroStart) }) }}</p>
                 <div class="skip-block__actions">
                   <button class="skip-action" type="button" @click="recordMarkStart('intro')">{{ t('记录起点') }}</button>
-                  <button class="skip-action primary" type="button" :disabled="marksBusy" @click="recordMarkEnd('intro')">{{ t('记录终点并保存') }}</button>
-                  <button v-if="!marks?.intro && marks?.suggested?.intro" class="skip-action primary" type="button" :disabled="marksBusy" @click="adoptSuggestion('intro')">{{ t('采纳推荐') }}</button>
-                  <button v-if="marks?.intro" class="skip-action" type="button" :disabled="marksBusy" @click="clearMark('intro')">{{ t('清除') }}</button>
+                  <button class="skip-action primary" type="button" :disabled="marksBusy || marksDetecting" @click="recordMarkEnd('intro')">{{ t('记录终点并保存') }}</button>
+                  <button v-if="!marks?.intro && marks?.suggested?.intro" class="skip-action primary" type="button" :disabled="marksBusy || marksDetecting" @click="adoptSuggestion('intro')">{{ t('采纳推荐') }}</button>
+                  <button v-if="marks?.intro" class="skip-action" type="button" :disabled="marksBusy || marksDetecting" @click="clearMark('intro')">{{ t('清除') }}</button>
                 </div>
               </div>
               <div class="skip-block">
@@ -1804,9 +1805,9 @@ function advanceTo(next: Item) {
                 <p v-if="pendingOutroStart !== null" class="skip-block__pending">{{ t('起点 {time} → 等待终点', { time: formatDuration(pendingOutroStart) }) }}</p>
                 <div class="skip-block__actions">
                   <button class="skip-action" type="button" @click="recordMarkStart('outro')">{{ t('记录起点') }}</button>
-                  <button class="skip-action primary" type="button" :disabled="marksBusy" @click="recordMarkEnd('outro')">{{ t('记录终点并保存') }}</button>
-                  <button v-if="!marks?.outro && marks?.suggested?.outro" class="skip-action primary" type="button" :disabled="marksBusy" @click="adoptSuggestion('outro')">{{ t('采纳推荐') }}</button>
-                  <button v-if="marks?.outro" class="skip-action" type="button" :disabled="marksBusy" @click="clearMark('outro')">{{ t('清除') }}</button>
+                  <button class="skip-action primary" type="button" :disabled="marksBusy || marksDetecting" @click="recordMarkEnd('outro')">{{ t('记录终点并保存') }}</button>
+                  <button v-if="!marks?.outro && marks?.suggested?.outro" class="skip-action primary" type="button" :disabled="marksBusy || marksDetecting" @click="adoptSuggestion('outro')">{{ t('采纳推荐') }}</button>
+                  <button v-if="marks?.outro" class="skip-action" type="button" :disabled="marksBusy || marksDetecting" @click="clearMark('outro')">{{ t('清除') }}</button>
                 </div>
               </div>
             </div>
@@ -1895,7 +1896,7 @@ function advanceTo(next: Item) {
                     </div>
                     <button
                       type="button"
-                      :disabled="onlineSubBusy === `${sub.provider}:${sub.id}`"
+                      :disabled="!!onlineSubBusy"
                       @click="downloadOnlineSub(sub)"
                     >
                       {{ onlineSubBusy === `${sub.provider}:${sub.id}` ? t('下载中…') : t('下载') }}

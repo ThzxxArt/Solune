@@ -5,6 +5,7 @@ import {
   api,
   errorMessage,
   refreshSession,
+  refreshSessionWithStatus,
   tokenStore,
 } from '@/lib/api'
 import { mockResponse } from '../helpers'
@@ -100,6 +101,19 @@ describe('refreshSession', () => {
     expect(a).toEqual({ user: { id: 'u2' } })
     expect(b).toEqual(a)
     expect(tokenStore.get()).toBe('')
+  })
+})
+
+describe('refreshSessionWithStatus', () => {
+  it('reports transient failures for network errors and retryable statuses', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('offline'))
+    await expect(refreshSessionWithStatus()).resolves.toEqual({ data: null, transient: true })
+    for (const status of [429, 500, 503]) {
+      fetchMock.mockResolvedValueOnce(mockResponse({ status, json: {} }))
+      await expect(refreshSessionWithStatus()).resolves.toEqual({ data: null, transient: true })
+    }
+    fetchMock.mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
+    await expect(refreshSessionWithStatus()).resolves.toEqual({ data: null, transient: false })
   })
 })
 
@@ -242,6 +256,30 @@ describe('api()', () => {
     expect(tokenStore.get()).toBe('')
     expect(unauthorized).toHaveBeenCalledTimes(1)
     window.removeEventListener('solune:unauthorized', unauthorized)
+  })
+
+  it('keeps the token and stays signed in when the refresh request fails transiently', async () => {
+    tokenStore.set('still-valid')
+    const unauthorized = vi.fn()
+    window.addEventListener('solune:unauthorized', unauthorized)
+    try {
+      fetchMock
+        .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
+        .mockRejectedValueOnce(new Error('offline'))
+      await expect(api('/me')).rejects.toMatchObject({ status: 401 })
+      expect(tokenStore.get()).toBe('still-valid')
+      expect(unauthorized).not.toHaveBeenCalled()
+
+      fetchMock
+        .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
+        .mockResolvedValueOnce(mockResponse({ status: 503, json: {} }))
+      await expect(api('/me')).rejects.toMatchObject({ status: 401 })
+      expect(tokenStore.get()).toBe('still-valid')
+      expect(unauthorized).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('solune:unauthorized', unauthorized)
+      tokenStore.clear()
+    }
   })
 
   it('does not retry on 401 when retry is disabled, auth is false, or path is /auth/*', async () => {

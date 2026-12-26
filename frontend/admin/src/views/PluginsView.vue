@@ -134,7 +134,7 @@ async function reloadPlugins() {
 }
 
 async function toggle(plugin: any) {
-  if (toggling.value) return
+  if (toggling.value || loading.value) return
   toggling.value = plugin.id
   try {
     const action = plugin.enabled ? 'disable' : 'enable'
@@ -150,7 +150,7 @@ async function toggle(plugin: any) {
 }
 
 async function restart(plugin: any) {
-  if (toggling.value) return
+  if (toggling.value || loading.value) return
   toggling.value = plugin.id
   try {
     const res = await api(`/admin/plugins/${plugin.id}/restart`, { method: 'POST' })

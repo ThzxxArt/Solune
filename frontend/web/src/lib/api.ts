@@ -59,9 +59,18 @@ function buildQuery(query?: Query): string {
   return parts.length ? `?${parts.join('&')}` : ''
 }
 
-let refreshPromise: Promise<any | null> | null = null
+export interface RefreshOutcome {
+  data: any | null
+  transient: boolean
+}
 
-async function requestRefresh(): Promise<any | null> {
+let refreshPromise: Promise<RefreshOutcome> | null = null
+
+function isTransientStatus(status: number): boolean {
+  return status === 0 || status === 429 || status >= 500
+}
+
+async function requestRefresh(): Promise<RefreshOutcome> {
   try {
     const res = await fetch(`${API_BASE}/auth/refresh`, {
       method: 'POST',
@@ -69,28 +78,28 @@ async function requestRefresh(): Promise<any | null> {
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: '{}',
     })
-    if (!res.ok) return null
+    if (!res.ok) return { data: null, transient: isTransientStatus(res.status) }
     const data = await res.json()
     if (data?.accessToken) tokenStore.set(data.accessToken)
-    return data
+    return { data, transient: false }
   } catch {
-    return null
+    return { data: null, transient: true }
   }
 }
 
-/** Try to obtain a fresh session using the HttpOnly refresh cookie. */
-export async function refreshSession(): Promise<any | null> {
+/** Try to obtain a fresh session and report whether the failure was transient. */
+export async function refreshSessionWithStatus(): Promise<RefreshOutcome> {
   if (!refreshPromise) {
     const beforeToken = tokenStore.get()
-    refreshPromise = (async () => {
-      const runRefresh = async () => {
+    refreshPromise = (async (): Promise<RefreshOutcome> => {
+      const runRefresh = async (): Promise<RefreshOutcome> => {
         const locks = typeof navigator !== 'undefined' ? (navigator as any).locks : null
         if (locks?.request) {
           try {
-            return await locks.request('solune-auth-refresh', async () => {
+            return await locks.request('solune-auth-refresh', async (): Promise<RefreshOutcome> => {
               // Another tab may have rotated the token while this tab waited for the lock.
               const current = tokenStore.get()
-              if (current && current !== beforeToken) return { accessToken: current }
+              if (current && current !== beforeToken) return { data: { accessToken: current }, transient: false }
               return requestRefresh()
             })
           } catch {
@@ -105,6 +114,12 @@ export async function refreshSession(): Promise<any | null> {
     })
   }
   return refreshPromise
+}
+
+/** Try to obtain a fresh session using the HttpOnly refresh cookie. */
+export async function refreshSession(): Promise<any | null> {
+  const outcome = await refreshSessionWithStatus()
+  return outcome.data
 }
 
 export interface ApiOptions {
@@ -136,9 +151,11 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
   }
 
   if (res.status === 401 && auth && retry && !path.startsWith('/auth/')) {
-    const refreshed = await refreshSession()
-    if (refreshed) return api<T>(path, { ...options, retry: false })
-    if (token) {
+    const refreshed = await refreshSessionWithStatus()
+    if (refreshed.data) return api<T>(path, { ...options, retry: false })
+    // Network failures, 429 and 5xx must not log the user out: the refresh cookie is still
+    // valid and an online retry can restore the session once connectivity returns.
+    if (!refreshed.transient && token) {
       tokenStore.clear()
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('solune:unauthorized'))
     }

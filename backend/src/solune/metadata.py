@@ -596,7 +596,7 @@ class MetadataService:
                     follow_redirects=True,
                     max_redirects=5,
                     headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.16; +https://github.com/ThzxxArt/Solune)"
+                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.17; +https://github.com/ThzxxArt/Solune)"
                     },
                 ) as client,
                 client.stream("GET", str(url)) as response,

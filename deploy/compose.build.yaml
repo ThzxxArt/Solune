@@ -2,7 +2,7 @@
 #   docker compose -f compose.yaml -f compose.build.yaml up -d --build
 services:
   solune:
-    image: solune:0.1.16
+    image: solune:0.1.17
     build:
       context: ..
       dockerfile: deploy/Dockerfile

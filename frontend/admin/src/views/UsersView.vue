@@ -27,6 +27,7 @@ const error = ref('')
 const modalOpen = ref(false)
 const editing = ref<any>(null)
 const saving = ref(false)
+const removing = ref('')
 const search = ref('')
 const roleFilter = ref('all')
 const statusFilter = ref('all')
@@ -63,18 +64,24 @@ function fmt(value?: string | null): string {
   return localizedDate(date) || '—'
 }
 
+let loadSeq = 0
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    items.value = (await api('/admin/users')).items
+    const res = await api('/admin/users')
+    if (seq !== loadSeq) return
+    items.value = res.items || []
     error.value = ''
   } catch (e) {
+    if (seq !== loadSeq) return
     const text = errorText(e)
     if (!items.value.length) error.value = text
     message.error(text)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 onMounted(load)
@@ -91,6 +98,7 @@ function openEdit(user: any) {
 }
 
 async function save() {
+  if (saving.value) return
   const username = form.username.trim()
   if (!editing.value) {
     if (!username || !form.password) {
@@ -134,12 +142,16 @@ async function save() {
 }
 
 async function remove(user: any) {
+  if (removing.value) return
+  removing.value = user.id
   try {
     await api(`/admin/users/${user.id}`, { method: 'DELETE' })
     message.success(t('用户已删除'))
     await load()
   } catch (e) {
     message.error(errorText(e))
+  } finally {
+    if (removing.value === user.id) removing.value = ''
   }
 }
 
@@ -212,8 +224,21 @@ const columns = computed<DataTableColumns<any>>(() => [
           { onPositiveClick: () => remove(row) },
           {
             trigger: () =>
-              h(NButton, { size: 'small', quaternary: true, type: 'error', disabled: row.id === auth.user?.id }, { default: () => t('删除') }),
-            default: () => t('确定删除用户「{name}」及其播放记录吗？', { name: row.displayName || row.username }),
+              h(
+                NButton,
+                {
+                  size: 'small',
+                  quaternary: true,
+                  type: 'error',
+                  loading: removing.value === row.id,
+                  disabled: row.id === auth.user?.id || !!removing.value,
+                },
+                { default: () => t('删除') },
+              ),
+            default: () =>
+              t('确定删除用户「{name}」及其播放历史、收藏、片单、追更与 API 密钥吗？', {
+                name: row.displayName || row.username,
+              }),
           },
         ),
       ]),
@@ -294,6 +319,9 @@ const columns = computed<DataTableColumns<any>>(() => [
             :input-props="{ 'aria-label': editing ? t('重置密码（留空则不修改）') : t('初始密码') }"
             maxlength="128"
           />
+          <p v-if="editing && editing.id === auth.user?.id" class="muted" style="font-size: 12px; margin: 4px 0 0; width: 100%">
+            {{ t('重置自己的密码会退出其他设备并删除全部 API 密钥；当前管理后台将在访问令牌过期后需要重新登录。') }}
+          </p>
         </n-form-item>
         <n-form-item :label="t('角色')">
           <n-select

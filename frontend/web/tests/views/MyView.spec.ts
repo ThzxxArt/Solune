@@ -11,7 +11,7 @@ import { freshPinia, makeTestRouter } from '../helpers'
 
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
-  return { ...actual, api: vi.fn(), refreshSession: vi.fn() }
+  return { ...actual, api: vi.fn(), refreshSession: vi.fn(), refreshSessionWithStatus: vi.fn() }
 })
 
 const mockedApi = vi.mocked(api)
@@ -304,6 +304,30 @@ describe('MyView', () => {
     expect(wrapper.findAll('.h-card')).toHaveLength(3)
   })
 
+  it('keeps history visible when subscriptions fail and retries the subscription list', async () => {
+    let failSubscriptions = true
+    const { wrapper } = await mountView(
+      defaultApi({
+        '/me/subscriptions': () => {
+          if (failSubscriptions) throw new Error('追更失败')
+          return subscriptionsData
+        },
+      }),
+    )
+    await flushPromises()
+    expect(wrapper.findAll('.h-card')).toHaveLength(3)
+    expect(wrapper.find('.me__empty h3').exists()).toBe(false)
+    await wrapper.findAll('.tab-btn')[2].trigger('click')
+    expect(wrapper.find('.me__empty h3').text()).toBe('追更列表加载失败')
+    expect(wrapper.find('.me__empty').text()).toContain('追更失败')
+
+    failSubscriptions = false
+    await wrapper.find('.me__empty button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.sub-card')).toHaveLength(2)
+    expect(wrapper.findAll('.tab-btn')[2].text()).toContain('2')
+  })
+
   it('edits the display name inline', async () => {
     const { wrapper, auth } = await mountView()
     await flushPromises()
@@ -318,6 +342,7 @@ describe('MyView', () => {
     await input.setValue('   ')
     await wrapper.find('.profile__form').trigger('submit')
     expect(updateSpy).not.toHaveBeenCalled()
+    expect(toastSpy).toHaveBeenCalledWith('昵称不能为空', 'info')
 
     await input.setValue('  新昵称  ')
     await wrapper.find('.profile__form').trigger('submit')

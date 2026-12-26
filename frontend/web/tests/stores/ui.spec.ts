@@ -33,6 +33,13 @@ describe('useUiStore', () => {
     expect(ui.toasts).toHaveLength(0)
   })
 
+  it('caps stacked toasts and keeps the newest ones', () => {
+    const ui = useUiStore(pinia)
+    for (let i = 1; i <= 8; i += 1) ui.toast(`m${i}`)
+    expect(ui.toasts).toHaveLength(5)
+    expect(ui.toasts.map((item) => item.message)).toEqual(['m4', 'm5', 'm6', 'm7', 'm8'])
+  })
+
   it('dismisses a single toast by id', () => {
     const ui = useUiStore(pinia)
     ui.toast('a')

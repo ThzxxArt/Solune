@@ -12,7 +12,7 @@ import { freshPinia, makeTestRouter } from '../helpers'
 
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
-  return { ...actual, api: vi.fn(), refreshSession: vi.fn() }
+  return { ...actual, api: vi.fn(), refreshSession: vi.fn(), refreshSessionWithStatus: vi.fn() }
 })
 
 vi.mock('@/lib/plugins', async (importOriginal) => {

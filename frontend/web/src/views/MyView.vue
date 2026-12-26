@@ -51,6 +51,8 @@ const favoritesPage = ref(1)
 const favoritesLoadingMore = ref(false)
 const subscriptions = ref<SubscriptionEntry[]>([])
 const subscriptionsTotal = ref(0)
+const subscriptionsLoading = ref(false)
+const subscriptionsError = ref('')
 const subscriptionBusy = ref('')
 const loading = ref(true)
 const error = ref('')
@@ -65,14 +67,29 @@ const saving = ref(false)
 const initial = computed(() => (auth.user?.displayName || auth.user?.username || t('拾')).slice(0, 1))
 const avatarBg = computed(() => gradientFor(auth.user?.username || 'solune'))
 
+async function loadSubscriptions() {
+  if (subscriptionsLoading.value) return
+  subscriptionsLoading.value = true
+  subscriptionsError.value = ''
+  try {
+    const s = await api<{ items: SubscriptionEntry[]; total: number }>('/me/subscriptions')
+    subscriptions.value = s.items || []
+    subscriptionsTotal.value = s.total ?? subscriptions.value.length
+  } catch (e) {
+    subscriptionsError.value = errorMessage(e)
+  } finally {
+    subscriptionsLoading.value = false
+  }
+}
+
 async function load() {
   loading.value = true
   error.value = ''
+  void loadSubscriptions()
   try {
-    const [h, f, s] = await Promise.all([
+    const [h, f] = await Promise.all([
       api<Paged<HistoryEntry>>('/me/history', { query: { page: 1, page_size: 50 } }),
       api<Paged<Item>>('/me/favorites', { query: { page: 1, page_size: 60 } }),
-      api<{ items: SubscriptionEntry[]; total: number }>('/me/subscriptions'),
     ])
     history.value = h.items
     historyTotal.value = h.total
@@ -80,8 +97,6 @@ async function load() {
     favorites.value = f.items
     favoritesTotal.value = f.total
     favoritesPage.value = 1
-    subscriptions.value = s.items || []
-    subscriptionsTotal.value = s.total ?? subscriptions.value.length
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
@@ -158,8 +173,12 @@ function startEdit() {
 }
 
 async function saveName() {
+  if (saving.value) return
   const value = nameDraft.value.trim()
-  if (!value) return
+  if (!value) {
+    ui.toast(t('昵称不能为空'), 'info')
+    return
+  }
   saving.value = true
   try {
     await auth.updateProfile({ displayName: value })
@@ -326,7 +345,15 @@ async function logout() {
 
     <!-- Subscriptions (追更) -->
     <template v-else>
-      <div v-if="!subscriptions.length" class="me__empty glass">
+      <div v-if="subscriptionsError" class="me__empty glass">
+        <span class="me__empty-icon"><BellRing :size="26" /></span>
+        <h3>{{ t('追更列表加载失败') }}</h3>
+        <p>{{ subscriptionsError }}</p>
+        <button class="btn btn-primary btn-sm" type="button" :disabled="subscriptionsLoading" @click="loadSubscriptions">
+          {{ subscriptionsLoading ? t('加载中…') : t('重试') }}
+        </button>
+      </div>
+      <div v-else-if="!subscriptions.length" class="me__empty glass">
         <span class="me__empty-icon"><BellRing :size="26" /></span>
         <h3>{{ t('还没有追更任何剧集') }}</h3>
         <p>{{ t('在剧集详情页点击铃铛按钮追更，新剧集入库时会通过通知渠道提醒你。') }}</p>

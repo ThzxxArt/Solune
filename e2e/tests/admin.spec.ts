@@ -49,7 +49,7 @@ test.describe('管理后台', () => {
   test('管理后台登录页：动态版本号与登录前语言切换', async ({ page }) => {
     await freezeClock(page)
     await page.goto('/admin/login')
-    await expect(page.locator('.login-foot')).toContainText('v0.1.16')
+    await expect(page.locator('.login-foot')).toContainText('v0.1.17')
     await page.locator('.login-lang').click()
     await expect(page.locator('h1')).toHaveText('Sign In to Admin')
     await expect(page.locator('.login-lang')).toHaveText('中文')

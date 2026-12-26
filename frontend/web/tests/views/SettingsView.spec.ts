@@ -11,7 +11,7 @@ import { freshPinia } from '../helpers'
 
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
-  return { ...actual, api: vi.fn(), refreshSession: vi.fn() }
+  return { ...actual, api: vi.fn(), refreshSession: vi.fn(), refreshSessionWithStatus: vi.fn() }
 })
 
 const mockedApi = vi.mocked(api)
@@ -442,7 +442,7 @@ describe('SettingsView', () => {
 
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
-      value: 'Mozilla/5.0 SoluneMobile/0.1.16 iOS',
+      value: 'Mozilla/5.0 SoluneMobile/0.1.17 iOS',
     })
     const openSetup = vi.fn()
     ;(window as any).SoluneNative = { openSetup }
@@ -455,7 +455,7 @@ describe('SettingsView', () => {
       const info = card.find('[data-testid="native-client-info"]')
       expect(info.exists()).toBe(true)
       expect(info.text()).toContain('Android 客户端')
-      expect(info.text()).toContain('v0.1.16')
+      expect(info.text()).toContain('v0.1.17')
       expect(info.text()).toContain(window.location.origin)
       await card.find('.set-row button').trigger('click')
       expect(openSetup).toHaveBeenCalledTimes(1)
@@ -465,13 +465,13 @@ describe('SettingsView', () => {
     }
 
     const tauriOpen = vi.fn()
-    ;(window as any).__SOLUNE_SHELL__ = { platform: 'tauri', version: '0.1.16', openSetup: tauriOpen }
+    ;(window as any).__SOLUNE_SHELL__ = { platform: 'tauri', version: '0.1.17', openSetup: tauriOpen }
     try {
       const tauri = await mountView()
       const card = tauri.wrapper.find('[data-testid="native-server-card"]')
       expect(card.exists()).toBe(true)
       expect(card.find('[data-testid="native-client-info"]').text()).toContain('桌面客户端')
-      expect(card.find('[data-testid="native-client-info"]').text()).toContain('v0.1.16')
+      expect(card.find('[data-testid="native-client-info"]').text()).toContain('v0.1.17')
       await card.find('.set-row button').trigger('click')
       expect(tauriOpen).toHaveBeenCalledTimes(1)
     } finally {
@@ -529,5 +529,43 @@ describe('SettingsView', () => {
     const storedSwitch = stored.wrapper.find('[aria-label="TV 焦点模式"]')
     expect(storedSwitch.classes()).toContain('on')
     expect(storedSwitch.attributes('aria-checked')).toBe('true')
+  })
+
+  it('serializes preference writes while a save is pending', async () => {
+    const { wrapper, auth } = await mountView()
+    const ui = useUiStore(pinia)
+    const themeBtn = wrapper.find('.theme-option:not(.active)')
+    let resolveTheme!: (value: any) => void
+    const updateSpy = vi
+      .spyOn(auth, 'updateProfile')
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveTheme = resolve)))
+    const firstThemeClick = themeBtn.trigger('click')
+    const secondThemeClick = themeBtn.trigger('click')
+    await Promise.all([firstThemeClick, secondThemeClick])
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(ui.theme).toBe('light')
+    resolveTheme({ ...admin, preferences: { theme: 'light', autoplayNext: false } })
+    await flushPromises()
+
+    const langBtn = wrapper.find('.lang-option:not(.active)')
+    let resolveLocale!: (value: any) => void
+    updateSpy.mockImplementationOnce(() => new Promise((resolve) => (resolveLocale = resolve)))
+    const firstLangClick = langBtn.trigger('click')
+    const secondLangClick = langBtn.trigger('click')
+    await Promise.all([firstLangClick, secondLangClick])
+    expect(updateSpy).toHaveBeenCalledTimes(2)
+    resolveLocale({ ...admin, preferences: { theme: 'light', language: 'en' } })
+    await flushPromises()
+
+    const tvSwitch = wrapper.findAll('.switch')[1]
+    let resolveTv!: (value: any) => void
+    updateSpy.mockImplementationOnce(() => new Promise((resolve) => (resolveTv = resolve)))
+    const firstTvClick = tvSwitch.trigger('click')
+    const secondTvClick = tvSwitch.trigger('click')
+    await Promise.all([firstTvClick, secondTvClick])
+    expect(updateSpy).toHaveBeenCalledTimes(3)
+    expect(tvSwitch.classes()).toContain('on')
+    resolveTv({ ...admin, preferences: { theme: 'light', language: 'en', tvMode: true } })
+    await flushPromises()
   })
 })

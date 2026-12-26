@@ -23,7 +23,7 @@ function buttonWithText(root: { findAll: (selector: string) => any[] }, text: st
 }
 
 const system = {
-  version: '0.1.16',
+  version: '0.1.17',
   kernelApi: '2.0',
   python: '3.12.1',
   platform: 'linux',
@@ -104,7 +104,7 @@ describe('SystemView.vue', () => {
 
     expect(mockApi).toHaveBeenCalledWith('/admin/system')
     expect(mockApi).toHaveBeenCalledWith('/admin/audit-logs', { query: { page: 1, page_size: 15 } })
-    expect(wrapper.text()).toContain('v0.1.16')
+    expect(wrapper.text()).toContain('v0.1.17')
     expect(wrapper.text()).toContain('2.0')
     expect(wrapper.text()).toContain('3.12.1 · linux')
     expect(wrapper.text()).toContain('sqlite:///data/solune.db')
@@ -237,7 +237,7 @@ describe('SystemView.vue', () => {
     expect(wrapper.findAll('.n-data-table-row')).toHaveLength(3)
   })
 
-  it('refreshes system info from toolbar without reloading logs', async () => {
+  it('refreshes system info and audit logs from the toolbar', async () => {
     mockApi.mockImplementation(async (path: string) => {
       if (path === '/admin/system') return system
       return { items: [], total: 0 }
@@ -247,8 +247,34 @@ describe('SystemView.vue', () => {
     expect(mockApi).toHaveBeenCalledTimes(2)
     await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
     await flushPromises()
-    expect(mockApi).toHaveBeenCalledTimes(3)
+    expect(mockApi).toHaveBeenCalledTimes(4)
     expect(mockApi.mock.calls.filter(([path]) => path === '/admin/system')).toHaveLength(2)
-    expect(mockApi.mock.calls.filter(([path]) => path === '/admin/audit-logs')).toHaveLength(1)
+    expect(mockApi.mock.calls.filter(([path]) => path === '/admin/audit-logs')).toHaveLength(2)
+  })
+
+  it('ignores a stale audit-log page response after a newer request', async () => {
+    let resolveFirst!: (value: any) => void
+    let auditCalls = 0
+    mockApi.mockImplementation((path: string) => {
+      if (path === '/admin/system') return Promise.resolve(system)
+      auditCalls += 1
+      if (auditCalls === 1) return Promise.resolve({ items: logs, total: 40 })
+      if (auditCalls === 2) return new Promise((resolve) => (resolveFirst = resolve))
+      return Promise.resolve({ items: [logs[0]], total: 31 })
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(3)
+    const nextButtons = wrapper.findAll('button').filter((button) => button.text().includes('下一页'))
+    await nextButtons[0].trigger('click')
+    await flushPromises()
+    // While the page-2 request is pending, trigger the toolbar refresh (stays on page 2).
+    await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(1)
+    resolveFirst({ items: logs, total: 40 })
+    await flushPromises()
+    expect(mockApi.mock.calls.filter(([path]) => path === '/admin/audit-logs')).toHaveLength(3)
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(1)
   })
 })

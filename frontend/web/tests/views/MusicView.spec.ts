@@ -122,10 +122,12 @@ describe('MusicView', () => {
     )
     await flushPromises()
     expect(wrapper.findAll('.music-grid .pcard')).toHaveLength(2)
+    expect(wrapper.find('.music-head__desc').text()).toContain('已加载 2 / 3 张专辑，共 5 首曲目。')
     expect(wrapper.find('.grid-more button').text()).toContain('2 / 3')
     await wrapper.find('.grid-more button').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('.music-grid .pcard')).toHaveLength(3)
+    expect(wrapper.find('.music-head__desc').text()).toContain('共 3 张专辑')
     expect(mockedApi).toHaveBeenCalledWith('/libraries/mu/items', {
       query: { sort: 'recent', page: 2, page_size: 100 },
     })

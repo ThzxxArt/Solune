@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import case, func, literal, or_, select
@@ -111,6 +112,64 @@ async def item_accessible(
             return False
     effective = await effective_age_rating(db, item)
     return age_allowed(item, user, public_only=public_only, rating=effective)
+
+
+async def accessible_item_conditions(db: AsyncSession, user: Any, *, public_only: bool = False) -> list[Any]:
+    """SQL conditions equivalent to :func:`item_accessible` for list and search queries.
+
+    Applying the visibility, deletion and inherited-rating rules once in SQL avoids the
+    per-item ``item_accessible`` round trips that previously dominated history, favorites,
+    collections and search responses.
+    """
+
+    conditions: list[Any] = [MediaItem.deleted_at.is_(None)]
+    visible = await visible_library_ids(db, user, public_only=public_only)
+    if visible is not None:
+        if visible:
+            conditions.append(or_(MediaItem.library_id.is_(None), MediaItem.library_id.in_(visible)))
+        else:
+            conditions.append(MediaItem.library_id.is_(None))
+    age_filter = age_condition(user, public_only=public_only)
+    if age_filter is not None:
+        conditions.append(age_filter)
+    return conditions
+
+
+async def filter_accessible_items(
+    db: AsyncSession,
+    items: Sequence[MediaItem],
+    user: Any,
+    *,
+    public_only: bool = False,
+) -> list[MediaItem]:
+    """Filter already-loaded items consistently with :func:`item_accessible`.
+
+    Preserves input order while replacing per-item ancestor walks with one visibility query
+    and one inherited-rating query.
+    """
+
+    candidates = [item for item in items if item is not None and item.deleted_at is None]
+    if not candidates:
+        return []
+    visible = await visible_library_ids(db, user, public_only=public_only)
+    if visible is not None:
+        candidates = [item for item in candidates if not item.library_id or item.library_id in visible]
+        if not candidates:
+            return []
+    age_filter = age_condition(user, public_only=public_only)
+    if age_filter is not None:
+        allowed_ids: set[str] = set()
+        ids = [item.id for item in candidates]
+        for start in range(0, len(ids), 400):
+            chunk = ids[start : start + 400]
+            rows = (
+                (await db.execute(select(MediaItem.id).where(MediaItem.id.in_(chunk), age_filter)))
+                .scalars()
+                .all()
+            )
+            allowed_ids.update(str(item_id) for item_id in rows)
+        candidates = [item for item in candidates if item.id in allowed_ids]
+    return candidates
 
 
 def _effective_age_condition(limit: int):

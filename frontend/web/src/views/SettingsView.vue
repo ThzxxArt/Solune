@@ -44,6 +44,9 @@ const savingName = ref(false)
 const autoplayNext = ref(auth.user?.preferences?.autoplayNext !== false)
 const tvMode = ref(isTvMode())
 const savingAutoplay = ref(false)
+const savingTheme = ref(false)
+const savingLocale = ref(false)
+const savingTvMode = ref(false)
 const parentalMaxAge = ref(Math.max(0, Number(auth.user?.preferences?.parentalMaxAge || 0)))
 const savingParental = ref(false)
 
@@ -89,11 +92,16 @@ async function savePreferences(patch: Record<string, any>, message = t('偏好�
 }
 
 async function chooseTheme(theme: ThemeName) {
-  if (ui.theme === theme) return
+  if (savingTheme.value || ui.theme === theme) return
   const previous = ui.theme
+  savingTheme.value = true
   ui.setTheme(theme)
-  const ok = await savePreferences({ theme }, theme === 'light' ? t('已切换到宣纸白主题') : t('已切换到墨夜主题'))
-  if (!ok) ui.setTheme(previous)
+  try {
+    const ok = await savePreferences({ theme }, theme === 'light' ? t('已切换到宣纸白主题') : t('已切换到墨夜主题'))
+    if (!ok) ui.setTheme(previous)
+  } finally {
+    savingTheme.value = false
+  }
 }
 
 async function saveAutoplay() {
@@ -111,17 +119,23 @@ async function saveAutoplay() {
 }
 
 async function toggleTvMode() {
+  if (savingTvMode.value) return
   const next = !tvMode.value
   const previous = tvMode.value
+  savingTvMode.value = true
   tvMode.value = next
   setTvMode(next)
-  const ok = await savePreferences(
-    { tvMode: next },
-    next ? t('已开启 TV 焦点模式') : t('已关闭 TV 焦点模式'),
-  )
-  if (!ok) {
-    tvMode.value = previous
-    setTvMode(previous)
+  try {
+    const ok = await savePreferences(
+      { tvMode: next },
+      next ? t('已开启 TV 焦点模式') : t('已关闭 TV 焦点模式'),
+    )
+    if (!ok) {
+      tvMode.value = previous
+      setTvMode(previous)
+    }
+  } finally {
+    savingTvMode.value = false
   }
 }
 
@@ -147,14 +161,19 @@ async function chooseParental(next: number) {
 }
 
 async function chooseLocale(next: 'zh-CN' | 'en') {
-  if (locale.value === next) return
+  if (savingLocale.value || locale.value === next) return
   const previous = locale.value
+  savingLocale.value = true
   setLocale(next)
-  const ok = await savePreferences(
-    { language: next },
-    next === 'en' ? t('界面语言已切换为 English') : t('界面语言已切换为简体中文'),
-  )
-  if (!ok) setLocale(previous)
+  try {
+    const ok = await savePreferences(
+      { language: next },
+      next === 'en' ? t('界面语言已切换为 English') : t('界面语言已切换为简体中文'),
+    )
+    if (!ok) setLocale(previous)
+  } finally {
+    savingLocale.value = false
+  }
 }
 
 async function saveName() {
@@ -308,12 +327,12 @@ async function restartOnboarding() {
         </div>
       </div>
       <div class="lang-options">
-        <button class="lang-option" :class="{ active: locale === 'zh-CN' }" type="button" @click="chooseLocale('zh-CN')">
+        <button class="lang-option" :class="{ active: locale === 'zh-CN' }" type="button" :disabled="savingLocale" @click="chooseLocale('zh-CN')">
           <strong>{{ t('简体中文') }}</strong>
           <small>Chinese (Simplified)</small>
           <Check v-if="locale === 'zh-CN'" :size="15" :stroke-width="3" />
         </button>
-        <button class="lang-option" :class="{ active: locale === 'en' }" type="button" @click="chooseLocale('en')">
+        <button class="lang-option" :class="{ active: locale === 'en' }" type="button" :disabled="savingLocale" @click="chooseLocale('en')">
           <strong>English</strong>
           <small>English (US)</small>
           <Check v-if="locale === 'en'" :size="15" :stroke-width="3" />
@@ -338,6 +357,7 @@ async function restartOnboarding() {
           :class="{ active: ui.theme === themeOption.id }"
           type="button"
           :aria-pressed="ui.theme === themeOption.id"
+          :disabled="savingTheme"
           @click="chooseTheme(themeOption.id)"
         >
           <span class="theme-option__swatch" :class="`swatch--${themeOption.id}`">
@@ -391,6 +411,7 @@ async function restartOnboarding() {
           role="switch"
           :aria-label="t('TV 焦点模式')"
           :aria-checked="tvMode"
+          :disabled="savingTvMode"
           @click="toggleTvMode"
         >
           <span></span>
@@ -451,7 +472,7 @@ async function restartOnboarding() {
         <span class="set-card__icon"><ShieldCheck :size="19" /></span>
         <div>
           <h2>{{ t('修改密码') }}</h2>
-          <p>{{ t('修改后，其他设备上的登录会话会全部失效，仅当前设备保持登录。') }}</p>
+          <p>{{ t('修改后，其他设备上的登录会话与个人 API 密钥会全部失效，仅当前设备保持登录。') }}</p>
         </div>
       </div>
       <form class="password-form" @submit.prevent="changePassword">

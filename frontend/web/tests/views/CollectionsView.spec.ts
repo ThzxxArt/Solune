@@ -266,6 +266,49 @@ describe('CollectionsView', () => {
     expect(mockedApi.mock.calls.length).toBe(callsBefore)
   })
 
+  it('rejects oversized import files without reading them', async () => {
+    const { wrapper } = await mountView()
+    await flushPromises()
+    const input = wrapper.find('.import-input')
+    const inputEl = input.element as HTMLInputElement
+    const hugeFile = {
+      name: 'huge.json',
+      size: 6 * 1024 * 1024,
+      text: vi.fn(async () => '{}'),
+    }
+    Object.defineProperty(inputEl, 'files', { configurable: true, value: [hugeFile] })
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    await input.trigger('change')
+    await flushPromises()
+    expect(hugeFile.text).not.toHaveBeenCalled()
+    expect(toastSpy).toHaveBeenCalledWith('片单文件不能超过 5 MB', 'error')
+    expect(mockedApi).not.toHaveBeenCalledWith('/me/collections/import', expect.anything())
+    expect(wrapper.findAll('.collection-card')).toHaveLength(2)
+  })
+
+  it('ignores duplicate create submissions while the first request is pending', async () => {
+    const { wrapper } = await mountView()
+    await flushPromises()
+    let resolveCreate!: (value: any) => void
+    mockedApi.mockImplementationOnce(() => new Promise((resolve) => (resolveCreate = resolve)))
+    await wrapper.find('.page-head .btn-primary').trigger('click')
+    const input = wrapper.find('.create-card input')
+    await input.setValue('防重复片单')
+    await wrapper.find('.create-card').trigger('submit')
+    await wrapper.find('.create-card').trigger('submit')
+    const postCalls = mockedApi.mock.calls.filter(
+      ([path, options]) => path === '/me/collections' && options?.method === 'POST',
+    )
+    expect(postCalls).toHaveLength(1)
+    resolveCreate({
+      collection: { ...colWithCover, id: 'c-new', name: '防重复片单', itemCount: 0, items: [] },
+    })
+    await flushPromises()
+    expect(wrapper.findAll('.collection-card')).toHaveLength(3)
+    expect(wrapper.findAll('.collection-card strong')[0].text()).toBe('防重复片单')
+  })
+
   it('ignores a stale initial list response that resolves after an import', async () => {
     let resolveLoad!: (value: any) => void
     mockedApi.mockImplementation((path: string, options?: any) => {

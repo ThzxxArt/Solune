@@ -193,6 +193,38 @@ describe('CollectionDetailView', () => {
     expect(wrapper.find('.collection-hero h1').text()).toBe('新片单')
   })
 
+  it('does not let a stale mutation overwrite the newly opened collection', async () => {
+    let resolveDelete!: (value: any) => void
+    const { wrapper, router, push } = await mountView(async (path: string, options?: any) => {
+      if (path === '/me/collections/c1' && !options?.method) return { collection: makeCollection() }
+      if (path === '/me/collections/c1/items/m1' && options?.method === 'DELETE') {
+        return new Promise((resolve) => (resolveDelete = resolve))
+      }
+      if (path === '/me/collections/c2' && !options?.method) {
+        return {
+          collection: makeCollection({ id: 'c2', name: '新片单', items: [photo], itemCount: 1 }),
+        }
+      }
+      return {}
+    })
+    await flushPromises()
+    push.mockRestore()
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    await wrapper.findAll('.collection-item__remove')[3].trigger('click')
+    await router.push('/collections/c2')
+    await flushPromises()
+    expect(wrapper.find('.collection-hero h1').text()).toBe('新片单')
+
+    resolveDelete({
+      collection: makeCollection({ items: [photo, music, short], itemCount: 3 }),
+    })
+    await flushPromises()
+    expect(wrapper.find('.collection-hero h1').text()).toBe('新片单')
+    expect(wrapper.findAll('.collection-item')).toHaveLength(1)
+    expect(toastSpy).not.toHaveBeenCalledWith('已从片单移除「电影一」', 'success', 1800)
+  })
+
   it('has no play button when all items are photos', async () => {
     const collection = makeCollection({ items: [photo, { id: 'p2', kind: 'photo.image', title: '图' }], itemCount: 2 })
     const { wrapper } = await mountView(async () => ({ collection }))

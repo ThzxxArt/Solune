@@ -284,10 +284,15 @@ describe('BrowseView', () => {
   })
 
   it('shows error state and retries loading everything', async () => {
-    let fail = true
+    let metaFailed = false
+    let itemsFailed = false
     const apiImpl = async (path: string, options?: any) => {
-      if (fail) {
-        fail = false
+      if (path === '/libraries/lib1' && !metaFailed) {
+        metaFailed = true
+        throw new Error('加载失败')
+      }
+      if (path === '/libraries/lib1/items' && !itemsFailed) {
+        itemsFailed = true
         throw new Error('加载失败')
       }
       if (path === '/libraries/lib1') return { library: makeLibrary() }
@@ -328,16 +333,28 @@ describe('BrowseView', () => {
     expect(wrapper.find('.browse__count').text()).toBe('已显示 3 / 5 部')
     expect(wrapper.find('.browse__foot button').text()).toContain('加载更多')
 
-    // metadata error only
+    // metadata error only: items remain usable and the warning offers an inline retry
     pinia = freshPinia()
+    let metaAttempts = 0
     const metaError = await mountView('/browse/lib1', async (path: string) => {
-      if (path === '/libraries/lib1') throw new Error('元数据失败')
+      if (path === '/libraries/lib1') {
+        metaAttempts += 1
+        if (metaAttempts === 1) throw new Error('元数据失败')
+        return { library: makeLibrary() }
+      }
       if (path === '/libraries/lib1/items') return { items: movies, total: 2 }
       return {}
     })
     await flushPromises()
-    expect(metaError.wrapper.find('.browse__empty h3').text()).toBe('加载失败')
-    expect(metaError.wrapper.text()).toContain('元数据失败')
+    expect(metaError.wrapper.findAll('.pcard')).toHaveLength(2)
+    expect(metaError.wrapper.find('.browse__empty').exists()).toBe(false)
+    const metaWarning = metaError.wrapper.find('.browse__meta-warning')
+    expect(metaWarning.text()).toContain('元数据失败')
+    await metaWarning.find('button').trigger('click')
+    await flushPromises()
+    expect(metaAttempts).toBe(2)
+    expect(metaError.wrapper.find('.browse__meta-warning').exists()).toBe(false)
+    expect(metaError.wrapper.find('.browse__title').text()).toBe('我的电影')
   })
 
   it('reloads when the route library id changes and ignores stale results', async () => {

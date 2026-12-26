@@ -23,7 +23,7 @@ import httpx
 from solune_plugin_sdk import Plugin, PluginContext
 from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
 
-USER_AGENT = "Solune/0.1.16"
+USER_AGENT = "Solune/0.1.17"
 MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
 
 

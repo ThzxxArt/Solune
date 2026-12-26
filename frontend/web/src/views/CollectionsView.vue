@@ -21,6 +21,7 @@ const newDesc = ref('')
 const saving = ref(false)
 const importing = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024
 
 let loadSeq = 0
 
@@ -48,6 +49,7 @@ async function load() {
 onMounted(load)
 
 async function create() {
+  if (saving.value) return
   const name = newName.value.trim()
   if (!name) {
     ui.toast(t('请填写片单名称'), 'info')
@@ -98,6 +100,10 @@ async function onImportFile(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  if (Number(file.size || 0) > MAX_IMPORT_BYTES) {
+    ui.toast(t('片单文件不能超过 5 MB'), 'error')
+    return
+  }
   importing.value = true
   try {
     let payload: any

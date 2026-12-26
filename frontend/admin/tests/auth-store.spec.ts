@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 const mocks = vi.hoisted(() => ({
   api: vi.fn(),
   refreshSession: vi.fn(),
+  refreshSessionWithStatus: vi.fn(),
   tokenStore: {
     get: vi.fn(),
     set: vi.fn(),
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/api', () => ({
   api: mocks.api,
   refreshSession: mocks.refreshSession,
+  refreshSessionWithStatus: mocks.refreshSessionWithStatus,
   tokenStore: mocks.tokenStore,
   ApiError: class ApiError extends Error {},
   errorText: (e: unknown) => (e instanceof Error ? e.message : '操作失败'),
@@ -41,6 +43,11 @@ describe('stores/auth', () => {
     setActivePinia(createPinia())
     mocks.api.mockReset()
     mocks.refreshSession.mockReset()
+    mocks.refreshSessionWithStatus.mockReset()
+    mocks.refreshSessionWithStatus.mockImplementation(async () => ({
+      data: await mocks.refreshSession(),
+      transient: false,
+    }))
     mocks.tokenStore.get.mockReset()
     mocks.tokenStore.set.mockReset()
     mocks.tokenStore.clear.mockReset()
@@ -132,6 +139,40 @@ describe('stores/auth', () => {
     } finally {
       window.removeEventListener('solune:admin-session-restored', restored)
     }
+  })
+
+  it('recovers a transient refresh failure online and cancels pending retry on logout', async () => {
+    mocks.tokenStore.get.mockReturnValue('')
+    mocks.refreshSessionWithStatus.mockResolvedValueOnce({ data: null, transient: true })
+    const auth = useAuthStore()
+    const restored = vi.fn()
+    window.addEventListener('solune:admin-session-restored', restored)
+    try {
+      await auth.bootstrap()
+      expect(auth.user).toBeNull()
+      expect(auth.ready).toBe(true)
+      mocks.refreshSessionWithStatus.mockResolvedValueOnce({
+        data: { accessToken: 'new', user: adminUser },
+        transient: false,
+      })
+      window.dispatchEvent(new Event('online'))
+      await vi.waitFor(() => expect(auth.user).toEqual(adminUser))
+      expect(restored).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('solune:admin-session-restored', restored)
+    }
+
+    mocks.refreshSessionWithStatus.mockReset()
+    mocks.refreshSessionWithStatus.mockResolvedValueOnce({ data: null, transient: true })
+    auth.ready = false
+    auth.user = null
+    await auth.bootstrap()
+    mocks.api.mockResolvedValueOnce({})
+    await auth.logout()
+    window.dispatchEvent(new Event('online'))
+    await Promise.resolve()
+    expect(mocks.refreshSessionWithStatus).toHaveBeenCalledTimes(1)
+    expect(auth.user).toBeNull()
   })
 
   it('deduplicates concurrent bootstrap calls', async () => {

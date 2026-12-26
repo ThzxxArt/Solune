@@ -428,6 +428,40 @@ describe('DetailView', () => {
     expect(wrapper.find('.modal-card').exists()).toBe(false)
   })
 
+  it('ignores stale collection list responses after reopening the modal', async () => {
+    let resolveFirst!: (v: any) => void
+    let calls = 0
+    const { wrapper } = await mountDetail(async (path: string, options?: any) => {
+      if (path === '/items/it1') return { item: { ...movieItem, overview: '短简介' } }
+      if (path === '/items/it1/similar') return { items: [] }
+      if (path === '/me/collections' && !options?.method) {
+        calls += 1
+        if (calls === 1) return new Promise((r) => (resolveFirst = r))
+        return {
+          items: [
+            { id: 'b1', name: '新片单', description: '', isPublic: false, itemCount: 0, items: [] },
+          ],
+        }
+      }
+      return {}
+    })
+    await wrapper.find('.detail__fav[aria-label="加入片单"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.modal-card__loading').exists()).toBe(true)
+    await wrapper.find('.modal-card__close').trigger('click')
+    await wrapper.find('.detail__fav[aria-label="加入片单"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.collection-option')).toHaveLength(1)
+    expect(wrapper.find('.collection-option').text()).toContain('新片单')
+
+    resolveFirst({
+      items: [{ id: 'a1', name: '旧片单', description: '', isPublic: false, itemCount: 0, items: [] }],
+    })
+    await flushPromises()
+    expect(wrapper.findAll('.collection-option')).toHaveLength(1)
+    expect(wrapper.find('.collection-option').text()).toContain('新片单')
+  })
+
   it('shows empty collections and collection load errors', async () => {
     const { wrapper } = await mountDetail(async (path: string, options?: any) => {
       if (path === '/items/it1') return { item: { ...movieItem, overview: '' } }

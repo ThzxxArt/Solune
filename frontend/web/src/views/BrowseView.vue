@@ -22,6 +22,7 @@ const year = ref('')
 const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
+const metaError = ref('')
 const loadMoreError = ref('')
 
 const libraryId = computed(() => String(route.params.libraryId || ''))
@@ -53,8 +54,10 @@ async function fetchMeta() {
     const res = await api(`/libraries/${id}`)
     if (libraryId.value !== id) return
     library.value = res.library
+    metaError.value = ''
   } catch (e) {
-    error.value = errorMessage(e)
+    if (libraryId.value !== id) return
+    metaError.value = errorMessage(e)
   }
 }
 
@@ -95,7 +98,10 @@ async function fetchItems(reset = true) {
       total.value = incoming.length ? (res.total ?? items.value.length) : items.value.length
     }
     page.value = targetPage
-    if (res.library && !library.value) library.value = res.library
+    if (res.library && !library.value) {
+      library.value = res.library
+      metaError.value = ''
+    }
   } catch (e) {
     if (seq !== fetchSeq || libraryId.value !== id) return
     if (reset) error.value = errorMessage(e)
@@ -115,6 +121,7 @@ async function loadAll() {
   items.value = []
   total.value = 0
   error.value = ''
+  metaError.value = ''
   loadMoreError.value = ''
   suppressFilterWatch = true
   sort.value = 'recent'
@@ -156,6 +163,11 @@ const hasMore = computed(() => items.value.length < total.value)
         <template v-if="library"><span class="dot">·</span>{{ t('共 {count} 部作品', { count: library.itemCount }) }}</template>
       </p>
     </header>
+
+    <div v-if="metaError" class="browse__meta-warning" role="status">
+      <span>{{ t('媒体库信息加载失败：{error}', { error: metaError }) }}</span>
+      <button class="btn btn-ghost btn-sm" type="button" @click="fetchMeta">{{ t('重试') }}</button>
+    </div>
 
     <div class="toolbar glass">
       <div class="toolbar__chips">
@@ -287,7 +299,19 @@ const hasMore = computed(() => items.value.length < total.value)
 .dot {
   opacity: 0.5;
 }
-
+.browse__meta-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 9px 14px;
+  border-radius: 13px;
+  font-size: 12.5px;
+  color: #ffd98f;
+  background: rgba(246, 182, 75, 0.08);
+  border: 1px solid rgba(246, 182, 75, 0.24);
+}
 .toolbar {
   display: flex;
   align-items: center;

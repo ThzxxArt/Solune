@@ -25,6 +25,21 @@ const shuffling = ref(false)
 
 const totalTracks = computed(() => albums.value.reduce((sum, album) => sum + Number(album.extra?.trackCount || 0), 0))
 const hasMore = computed(() => albums.value.length < total.value)
+const albumSummary = computed(() => {
+  if (!library.value) return ''
+  if (albums.value.length < total.value) {
+    return totalTracks.value
+      ? t('已加载 {loaded} / {total} 张专辑，共 {tracks} 首曲目。', {
+          loaded: albums.value.length,
+          total: total.value,
+          tracks: totalTracks.value,
+        })
+      : t('已加载 {loaded} / {total} 张专辑。', { loaded: albums.value.length, total: total.value })
+  }
+  return totalTracks.value
+    ? t('共 {albums} 张专辑 · {tracks} 首曲目。', { albums: total.value, tracks: totalTracks.value })
+    : t('共 {count} 张专辑。', { count: total.value })
+})
 
 async function load() {
   loading.value = true
@@ -126,7 +141,7 @@ async function playRandomAlbum() {
         <h1><span class="text-gradient">{{ t('用旋律') }}</span>{{ t('，收留一段时光') }}</h1>
         <p class="music-head__desc">
           {{ t('专辑与曲目自动从 ID3 标签整理，点击任意专辑即可播放全部。') }}
-          <template v-if="library"><template v-if="totalTracks">{{ t('共 {albums} 张专辑 · {tracks} 首曲目。', { albums: library.itemCount, tracks: totalTracks }) }}</template><template v-else>{{ t('共 {count} 张专辑。', { count: library.itemCount }) }}</template></template>
+          <template v-if="library">{{ albumSummary }}</template>
         </p>
       </div>
       <div class="music-head__actions">

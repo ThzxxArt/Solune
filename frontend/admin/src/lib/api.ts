@@ -78,7 +78,7 @@ async function requestRefresh(): Promise<RefreshOutcome> {
   }
 }
 
-async function refreshSessionWithStatus(): Promise<RefreshOutcome> {
+export async function refreshSessionWithStatus(): Promise<RefreshOutcome> {
   if (!refreshPromise) {
     const beforeToken = tokenStore.get()
     refreshPromise = (async (): Promise<RefreshOutcome> => {

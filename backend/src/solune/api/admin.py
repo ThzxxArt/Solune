@@ -55,7 +55,7 @@ _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 
 class LibraryPathInput(BaseModel):
     rootPath: str = Field(min_length=1, max_length=1024)
-    exclude: list[str] | None = None
+    exclude: list[str] | None = Field(default=None, max_length=200)
     storageId: str | None = Field(default=None, max_length=36)
 
 
@@ -76,7 +76,7 @@ class LibraryCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     kind: str = Field(min_length=1, max_length=64)
     icon: str | None = Field(default=None, max_length=64)
-    paths: list[LibraryPathInput] = Field(min_length=1)
+    paths: list[LibraryPathInput] = Field(min_length=1, max_length=64)
     options: dict[str, Any] = Field(default_factory=dict)
     visibility: str = "public"
     allowedUserIds: list[str] = Field(default_factory=list)
@@ -87,7 +87,7 @@ class LibraryUpdateRequest(BaseModel):
     icon: str | None = Field(default=None, max_length=64)
     sortOrder: int | None = None
     options: dict[str, Any] | None = None
-    paths: list[LibraryPathInput] | None = Field(default=None, min_length=1)
+    paths: list[LibraryPathInput] | None = Field(default=None, min_length=1, max_length=64)
     visibility: str | None = None
     allowedUserIds: list[str] | None = None
 
@@ -207,15 +207,19 @@ async def _validate_paths(
         if storage is None:
             raise api_error(422, "invalid_storage", f"存储不存在：{storage_id}")
         if storage.plugin_id in ("", "local"):
-            expanded = Path(raw).expanduser()
-            resolved = str(expanded.resolve())
+            try:
+                expanded = Path(raw).expanduser()
+                resolved = str(expanded.resolve())
+                is_dir = expanded.is_dir()
+            except (OSError, RuntimeError, ValueError):
+                raise api_error(422, "invalid_path", f"媒体目录路径无效：{raw[:200]}") from None
             pair = (storage_id, resolved)
             # An existing unchanged path stays editable/removable even while its storage is disabled;
             # only new paths require an enabled storage and an existing directory.
             if pair not in existing_pairs:
                 if not getattr(storage, "enabled", True):
                     raise api_error(422, "invalid_path", f"存储已停用：{storage.name}")
-                if not expanded.is_dir():
+                if not is_dir:
                     raise api_error(422, "invalid_path", f"路径不存在或不是目录：{raw}")
         else:
             remote_path = raw if raw.startswith("/") else f"/{raw}"
@@ -245,7 +249,11 @@ async def _validate_paths(
         if entry.exclude is None:
             exclude = list(existing_excludes.get(key, []))
         else:
-            exclude = [item.strip() for item in entry.exclude if item.strip()]
+            exclude = []
+            for item in entry.exclude:
+                pattern = item.strip()[:256]
+                if pattern and pattern not in exclude:
+                    exclude.append(pattern)
         out.append((storage_id, resolved, exclude))
     for index, (storage_id, root_path, _exclude) in enumerate(out):
         current = Path(root_path)

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, api, refreshSession, tokenStore } from '@/lib/api'
+import { ApiError, api, refreshSession, refreshSessionWithStatus, tokenStore } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { freshPinia } from '../helpers'
@@ -10,11 +10,13 @@ vi.mock('@/lib/api', async (importOriginal) => {
     ...actual,
     api: vi.fn(),
     refreshSession: vi.fn(),
+    refreshSessionWithStatus: vi.fn(),
   }
 })
 
 const mockedApi = vi.mocked(api)
 const mockedRefresh = vi.mocked(refreshSession)
+const mockedRefreshStatus = vi.mocked(refreshSessionWithStatus)
 let pinia: ReturnType<typeof freshPinia>
 
 const admin = { id: 'u1', username: 'admin', displayName: '管理员', role: 'admin', preferences: { theme: 'light' } }
@@ -25,6 +27,11 @@ beforeEach(() => {
   localStorage.clear()
   mockedApi.mockReset()
   mockedRefresh.mockReset()
+  mockedRefreshStatus.mockReset()
+  mockedRefreshStatus.mockImplementation(async () => ({
+    data: await mockedRefresh(),
+    transient: false,
+  }))
   document.documentElement.dataset.theme = ''
 })
 
@@ -78,11 +85,68 @@ describe('useAuthStore', () => {
     expect(tokenStore.get()).toBe('keep-me')
   })
 
+  it('retries transient refresh failures when the network returns', async () => {
+    mockedRefreshStatus.mockResolvedValueOnce({ data: null, transient: true })
+    const auth = useAuthStore(pinia)
+    const restored = vi.fn()
+    window.addEventListener('solune:session-restored', restored)
+    try {
+      await auth.bootstrap()
+      expect(auth.user).toBeNull()
+      expect(auth.ready).toBe(true)
+      expect(mockedRefreshStatus).toHaveBeenCalledTimes(1)
+
+      mockedRefreshStatus.mockResolvedValueOnce({
+        data: { accessToken: 'fresh', user: member },
+        transient: false,
+      })
+      window.dispatchEvent(new Event('online'))
+      await vi.waitFor(() => expect(auth.user).toEqual(member))
+      expect(restored).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('solune:session-restored', restored)
+    }
+  })
+
+  it('recovers a kept token online and dispatches the session-restored event', async () => {
+    tokenStore.set('keep-online')
+    mockedApi.mockRejectedValueOnce(new ApiError(0, 'network_error', 'offline'))
+    const auth = useAuthStore(pinia)
+    const restored = vi.fn()
+    window.addEventListener('solune:session-restored', restored)
+    try {
+      await auth.bootstrap()
+      expect(auth.user).toBeNull()
+      expect(tokenStore.get()).toBe('keep-online')
+
+      mockedApi.mockResolvedValueOnce({ user: admin })
+      window.dispatchEvent(new Event('online'))
+      await vi.waitFor(() => expect(auth.user).toEqual(admin))
+      expect(restored).toHaveBeenCalledTimes(1)
+      expect(tokenStore.get()).toBe('keep-online')
+    } finally {
+      window.removeEventListener('solune:session-restored', restored)
+    }
+  })
+
+  it('cancels a pending online retry after logout', async () => {
+    mockedRefreshStatus.mockResolvedValueOnce({ data: null, transient: true })
+    const auth = useAuthStore(pinia)
+    await auth.bootstrap()
+    mockedApi.mockResolvedValueOnce({})
+    await auth.logout()
+    expect(mockedRefreshStatus).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new Event('online'))
+    await Promise.resolve()
+    expect(mockedRefreshStatus).toHaveBeenCalledTimes(1)
+    expect(auth.user).toBeNull()
+  })
+
   it('sends a platform-specific device name when signing in', async () => {
     const original = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
-      value: 'Mozilla/5.0 SoluneMobile/0.1.16 Android',
+      value: 'Mozilla/5.0 SoluneMobile/0.1.17 Android',
     })
     try {
       mockedApi.mockResolvedValueOnce({ accessToken: 'phone-token', user: admin })

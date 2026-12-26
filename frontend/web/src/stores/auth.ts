@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { ApiError, api, refreshSession, tokenStore } from '@/lib/api'
+import { ApiError, api, refreshSessionWithStatus, tokenStore } from '@/lib/api'
 import { applyLocalePreference } from '@/lib/i18n'
 import { nativePlatform } from '@/lib/native'
 import { resetPluginUi } from '@/lib/plugins'
@@ -14,6 +14,30 @@ export const useAuthStore = defineStore('auth', () => {
   const isAdmin = computed(() => user.value?.role === 'admin')
   const ui = useUiStore()
   let bootstrapping: Promise<void> | null = null
+  let onlineRetryHandler: (() => void) | null = null
+
+  function detachOnlineRetry() {
+    if (onlineRetryHandler && typeof window !== 'undefined') {
+      window.removeEventListener('online', onlineRetryHandler)
+    }
+    onlineRetryHandler = null
+  }
+
+  function attachOnlineRetry() {
+    if (onlineRetryHandler || typeof window === 'undefined') return
+    const retry = async () => {
+      detachOnlineRetry()
+      if (user.value) return
+      try {
+        await bootstrap(true)
+      } catch {
+        /* still offline: the next online event will retry again */
+      }
+      if (user.value) window.dispatchEvent(new Event('solune:session-restored'))
+    }
+    onlineRetryHandler = retry
+    window.addEventListener('online', retry)
+  }
 
   function syncPreferences(preferences?: Record<string, any> | null) {
     ui.syncPreferences(preferences)
@@ -23,6 +47,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function apply(payload: { accessToken: string; user: User }) {
+    detachOnlineRetry()
     tokenStore.set(payload.accessToken)
     user.value = payload.user
     syncPreferences(payload.user?.preferences)
@@ -58,11 +83,13 @@ export const useAuthStore = defineStore('auth', () => {
             } else {
               // Mobile networks drop frequently; keep the token so online recovery can retry.
               transientFailure = true
+              attachOnlineRetry()
             }
           }
         }
         if (!user.value && !transientFailure) {
-          const data = await refreshSession()
+          const outcome = await refreshSessionWithStatus()
+          const data = outcome.data
           if (data?.user) user.value = data.user
           else if (data?.accessToken || tokenStore.get()) {
             try {
@@ -72,11 +99,16 @@ export const useAuthStore = defineStore('auth', () => {
               if (isAuthFailure(error)) {
                 tokenStore.clear()
                 user.value = null
+              } else {
+                attachOnlineRetry()
               }
             }
+          } else if (outcome.transient) {
+            attachOnlineRetry()
           }
         }
         syncPreferences(user.value?.preferences)
+        if (user.value) detachOnlineRetry()
       } finally {
         ready.value = true
         bootstrapping = null
@@ -123,6 +155,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function clearSession() {
+    detachOnlineRetry()
     tokenStore.clear()
     user.value = null
     resetPluginUi()

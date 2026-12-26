@@ -2,6 +2,25 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.17] - 2026-12-26
+
+管理侧与用户侧体验优化及缺陷修复版本：聚焦断网 / 5xx 时会话刷新恢复与登录状态重试、搜索 / 历史 / 收藏 / 片单的批量访问过滤、片单与详情页并发竞态、音乐与相册分页统计、管理接口输入边界与个人 API 密钥上限、偏好保存并发锁以及系统页审计日志刷新；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **会话恢复与登录体验**：用户侧 `api.ts` 新增 `refreshSessionWithStatus`，401 后刷新遇到网络错误、429 或 5xx 时保留 access token 且不派发 `solune:unauthorized`，仅确证的 401 / 403 才清理会话；用户侧与管理侧 auth store 在瞬时失败后挂接 `online` 重试并分别派发 `solune:session-restored` / `solune:admin-session-restored`，显式退出时解除挂起重试；用户侧登录页支持服务状态检查失败后的内联重试（失败期间禁用提交）、在恢复事件后按安全的 `redirect` 目标自动跳转并防重复提交；Toast 最多保留 5 条避免刷屏堆积。
+- **访问控制查询与分页性能**：新增 `accessible_item_conditions` / `filter_accessible_items` 批量访问过滤助手（公开库 / 受限库白名单、删除状态、递归继承年龄分级一次 SQL 判定，结果与逐条 `item_accessible` 一致并保持顺序）；应用 `/search`、`/search/suggest`（隐藏候选不再消耗配额）、`/me/home` 继续观看 / 收藏、`/me/history`、`/me/favorites`（改为数据库层过滤 / 计数 / 分页并批量加载剧集）、片单列表 / 公开分享页 / 添加条目 / 导入匹配，消除逐条访问检查的 N+1 查询。
+- **用户侧交互与竞态**：`BrowseView` 媒体库元信息加载失败不再以整页错误遮蔽已加载条目，改为顶部警告条 + 内联重试，条目请求返回的 library 信息可自动清除警告；`SearchView` 在新搜索加载期间忽略加载更多请求，清空查询时重置错误与 AI 解释；`CollectionsView` 防重复创建并拒绝超过 5 MB 的片单导入文件（读取前拦截）；`CollectionDetailView` 所有更新操作校验来源片单 ID，避免切到新片单后被旧请求覆盖，单次只允许一个条目移除并重置编辑 / 协作者输入状态；`DetailView` 加入片单弹窗使用请求序号防过期响应，同一时刻仅允许一个片单增删 / 新建操作；`MyView` 追更列表独立加载并提供失败重试（不再拖垮历史 / 收藏），空昵称给出提示并防止重复保存；`SettingsView` 主题 / 语言 / TV 模式 / 自动连播 / 家长控制写偏好期间忽略重复点击并在失败时回滚，密码卡片明确提示修改密码会一并删除个人 API 密钥；`MusicView` / `PhotosView` 页头统计改用实际总数并在分页未加载完时显示已加载 / 总数；播放器跳过标记探测与保存 / 清除互斥，在线字幕下载同一时间只处理一项。
+- **管理侧体验与 API 边界**：`/admin/libraries` 与 `PATCH` 的路径列表最多 64 条、排除模式最多 200 个（清理空白、去重、截断至 256 字符），本地路径解析遇到 NUL、符号链接循环等异常返回 422 `invalid_path` 而非 500；个人 API 密钥每账号上限 50 个（超出 422 `api_key_limit`），设置页文案同步；`SystemView` 为审计日志请求增加序号防乱序，顶部「刷新」同时刷新系统信息与当前审计日志页并在加载中禁用翻页；`UsersView` 防过期列表响应 / 重复保存与删除、更新删除确认文案说明会删除历史 / 收藏 / 片单 / 追更 / API 密钥，编辑自己时提示重置密码会退出其他设备并删除 API 密钥；`StoragesView` 删除确认文案与实际引用校验一致，启停 / 删除 / 保存加入并发与重复提交保护；`PluginsView` 在加载或切换期间忽略重复启停 / 重启；媒体库 / 条目 / 待确认编辑保存防重复提交。
+- **兼容与测试**：保持 73 个源码版本标记同步为 `0.1.17`（Android `versionCode 18` / iOS `CURRENT_PROJECT_VERSION 18`、Logo、锁文件、compose 默认标签），API 契约不新增不兼容变更；新增 `backend/tests/test_v0117_interface_improvements.py` 验证批量访问过滤与逐条判定一致（管理员 / 普通 / 家长限制 / 匿名公开分享 / 空库 / 继承分级）、路径非法字符 / 路径与排除上限 / 清理，以及 API 密钥上限；更新前端 API / 认证 / 登录 / 浏览 / 搜索 / 片单 / 详情 / 我的 / 设置 / 音乐 / 相册 / 系统页 / 用户管理测试与 i18n 词典。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 与三个 `package-lock.json` 统一升级为 `0.1.17`；Android `versionCode 18` / `versionName 0.1.17`，iOS `CURRENT_PROJECT_VERSION 18` / `MARKETING_VERSION 0.1.17`；`deploy/compose.yaml` 默认标签升级为 `0.1.17`。
+- **测试**：后端 367 项 pytest、前端 657 项 Vitest（Web 468 + Admin 189）、Playwright E2E / 视觉 / 验收 / 原生壳测试与新增访问过滤 / 会话恢复 / 片单竞态 / 系统页回归测试全部通过，完整记录见 `docs/测试报告.md`。
+
+[0.1.17]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.17
+
 ## [0.1.16] - 2026-12-26
 
 内核、插件运行时、一起看同步与一键安装器加固版本：聚焦继承年龄分级过滤一致性、插件 SQL / HTTP / 进程边界与资源上限、在线字幕 / 弹幕 / 推荐提供方超时、字幕文件与内封提取大小限制、市场索引与下载安全、前端竞态与一起看重连同步、安装器卸载与输入校验加固；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。

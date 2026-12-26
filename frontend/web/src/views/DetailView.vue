@@ -178,6 +178,8 @@ const trackList = computed<Track[]>(() =>
 let loadSeq = 0
 let seasonSeq = 0
 let subscriptionSeq = 0
+let collectionsSeq = 0
+let collectionOpSeq = 0
 const favoriteBusy = ref(false)
 const photoImages = computed<LightboxImage[]>(() => {
   const current = item.value
@@ -266,7 +268,11 @@ async function load(id: string) {
   similar.value = []
   overviewOpen.value = false
   posterOpen.value = false
+  collectionsSeq += 1
+  collectionOpSeq += 1
   collectionsOpen.value = false
+  collections.value = []
+  collectionBusy.value = ''
   lightbox.value = null
   seasonId.value = ''
   seasonDetail.value = null
@@ -471,23 +477,29 @@ function playEpisode(ep: Item) {
 }
 
 async function openCollections() {
-  if (!item.value) return
+  const current = item.value
+  if (!current) return
+  const seq = ++collectionsSeq
   collectionsOpen.value = true
   collectionsLoading.value = true
+  collections.value = []
   try {
-    const res = await api('/me/collections', { query: { itemId: item.value.id } })
+    const res = await api('/me/collections', { query: { itemId: current.id } })
+    if (seq !== collectionsSeq || item.value?.id !== current.id) return
     collections.value = res.items || []
   } catch (e) {
+    if (seq !== collectionsSeq) return
     ui.toast(errorMessage(e), 'error')
     collections.value = []
   } finally {
-    collectionsLoading.value = false
+    if (seq === collectionsSeq) collectionsLoading.value = false
   }
 }
 
 async function toggleCollection(collection: Collection) {
   const current = item.value
-  if (!current) return
+  if (!current || collectionBusy.value) return
+  const op = ++collectionOpSeq
   collectionBusy.value = collection.id
   try {
     if (collection.contains) {
@@ -504,14 +516,15 @@ async function toggleCollection(collection: Collection) {
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
-    collectionBusy.value = ''
+    if (collectionOpSeq === op) collectionBusy.value = ''
   }
 }
 
 async function createCollectionAndAdd() {
   const current = item.value
   const name = newCollectionName.value.trim()
-  if (!current || !name || collectionBusy.value === 'create') return
+  if (!current || !name || collectionBusy.value) return
+  const op = ++collectionOpSeq
   collectionBusy.value = 'create'
   try {
     const created = await api('/me/collections', { method: 'POST', body: { name } })
@@ -523,11 +536,11 @@ async function createCollectionAndAdd() {
       ui.toast(errorMessage(e), 'error')
     }
     const res = await api('/me/collections', { query: { itemId: current.id } })
-    collections.value = res.items || []
+    if (item.value?.id === current.id && collectionsOpen.value) collections.value = res.items || []
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
-    collectionBusy.value = ''
+    if (collectionOpSeq === op) collectionBusy.value = ''
   }
 }
 
@@ -895,7 +908,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onModalKeydown))
                     class="collection-option"
                     :class="{ active: collection.contains }"
                     type="button"
-                    :disabled="collectionBusy === collection.id || collectionBusy === 'create'"
+                    :disabled="!!collectionBusy"
                     @click="toggleCollection(collection)"
                   >
                     <span class="collection-option__check">
@@ -913,7 +926,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onModalKeydown))
 
               <form class="collection-create" @submit.prevent="createCollectionAndAdd">
                 <input v-model="newCollectionName" type="text" maxlength="120" :placeholder="t('新建片单名称')" :aria-label="t('新建片单名称')" />
-                <button class="btn btn-primary btn-sm" type="submit" :disabled="!newCollectionName.trim() || collectionBusy === 'create'">
+                <button class="btn btn-primary btn-sm" type="submit" :disabled="!newCollectionName.trim() || !!collectionBusy">
                   <Plus :size="15" /> {{ t('新建并加入') }}
                 </button>
               </form>

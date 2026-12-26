@@ -47,6 +47,8 @@ async function runSearch() {
     total.value = 0
     serverHasMore.value = null
     searched.value = false
+    error.value = ''
+    aiInterpretation.value = null
     loading.value = false
     return
   }
@@ -87,7 +89,7 @@ async function runSearch() {
 
 async function loadMore() {
   const q = queryText.value
-  if (!q || aiMode.value || loadingMore.value || !hasMore.value) return
+  if (!q || aiMode.value || loadingMore.value || loading.value || !hasMore.value) return
   const seq = searchSeq
   loadingMore.value = true
   try {

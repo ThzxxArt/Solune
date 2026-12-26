@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..access import item_accessible
+from ..access import filter_accessible_items
 from ..models import MediaItem
 from ..serializers import item_brief
 from .deps import CtxDep, CurrentUser, DbDep
@@ -72,7 +72,7 @@ async def _search_visible(
     while True:
         ids = await ctx.search.search_ids(db, query, limit=window)
         rows_by_id = await _rows_by_id(db, ids)
-        visible: list[MediaItem] = []
+        candidates: list[MediaItem] = []
         for item_id in ids:
             row = rows_by_id.get(item_id)
             if row is None:
@@ -86,11 +86,10 @@ async def _search_visible(
                 continue
             if accept is not None and not accept(row):
                 continue
-            if not await item_accessible(db, row, user):
-                continue
-            visible.append(row)
-            if len(visible) >= limit:
-                return visible, len(ids) >= window
+            candidates.append(row)
+        visible = await filter_accessible_items(db, candidates, user)
+        if len(visible) >= limit:
+            return visible[:limit], len(ids) >= window
         full_window = len(ids) >= window
         if not full_window or window >= _MAX_SEARCH_SCAN:
             return visible, full_window

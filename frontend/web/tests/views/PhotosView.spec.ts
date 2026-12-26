@@ -97,9 +97,11 @@ describe('PhotosView', () => {
     })
     await flushPromises()
     expect(wrapper.findAll('.album-card')).toHaveLength(2)
+    expect(wrapper.find('.photos-head__desc').text()).toContain('已加载 2 / 3 个相册。')
     await wrapper.find('.grid-more button').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('.album-card')).toHaveLength(3)
+    expect(wrapper.find('.photos-head__desc').text()).toContain('共 3 个相册。')
     expect(mockedApi).toHaveBeenCalledWith('/libraries/ph/items', {
       query: { sort: 'recent', page: 2, page_size: 100 },
     })

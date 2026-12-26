@@ -1,16 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, refreshSession } from '@/lib/api'
+import { api, refreshSession, refreshSessionWithStatus } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
 import router from '@/router'
 import { freshPinia } from './helpers'
 
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
-  return { ...actual, api: vi.fn(), refreshSession: vi.fn() }
+  return {
+    ...actual,
+    api: vi.fn(),
+    refreshSession: vi.fn(),
+    refreshSessionWithStatus: vi.fn(),
+  }
 })
 
 const mockedApi = vi.mocked(api)
 const mockedRefresh = vi.mocked(refreshSession)
+const mockedRefreshStatus = vi.mocked(refreshSessionWithStatus)
 
 const admin = { id: 'u1', username: 'admin', displayName: 'Admin', role: 'admin' }
 
@@ -19,6 +25,11 @@ beforeEach(() => {
   localStorage.clear()
   mockedApi.mockReset()
   mockedRefresh.mockReset()
+  mockedRefreshStatus.mockReset()
+  mockedRefreshStatus.mockImplementation(async () => ({
+    data: await mockedRefresh(),
+    transient: false,
+  }))
 })
 
 describe('router', () => {

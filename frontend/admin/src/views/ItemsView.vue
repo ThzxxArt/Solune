@@ -128,6 +128,7 @@ function splitList(value: string): string[] {
 }
 
 async function saveEdit() {
+  if (saving.value) return
   const current = editing.value
   if (!current) return
   if (!form.title.trim()) {

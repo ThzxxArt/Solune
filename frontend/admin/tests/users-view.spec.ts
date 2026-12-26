@@ -372,7 +372,7 @@ describe('UsersView.vue', () => {
     await flushPromises()
     expect(mockApi).toHaveBeenCalledWith('/admin/users/u2', { method: 'DELETE' })
     expect(message.success).toHaveBeenCalledWith('用户已删除')
-    expect(wrapper.text()).toContain('确定删除用户「alice」及其播放记录吗')
+    expect(wrapper.text()).toContain('确定删除用户「alice」及其播放历史、收藏、片单、追更与 API 密钥吗')
 
     failDelete = true
     await wrapper.findAll('.n-data-table-row')[2].find('.popconfirm-confirm').trigger('click')

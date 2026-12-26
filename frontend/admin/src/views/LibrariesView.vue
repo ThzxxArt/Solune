@@ -154,6 +154,7 @@ function removePath(index: number) {
 }
 
 async function save() {
+  if (saving.value) return
   const name = form.name.trim()
   const paths = form.paths
     .map((p) => {

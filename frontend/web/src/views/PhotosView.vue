@@ -20,6 +20,13 @@ const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
 const hasMore = computed(() => albums.value.length < total.value)
+const albumSummary = computed(() => {
+  if (!library.value) return ''
+  if (albums.value.length < total.value) {
+    return t('已加载 {loaded} / {total} 个相册。', { loaded: albums.value.length, total: total.value })
+  }
+  return t('共 {count} 个相册。', { count: total.value })
+})
 
 async function load() {
   loading.value = true
@@ -82,7 +89,7 @@ watch(
       <h1>{{ t('把走过的风景，') }}<span class="text-gradient">{{ t('装进相册') }}</span></h1>
       <p class="photos-head__desc">
         {{ t('按文件夹自动成册，支持 JPG / PNG / WebP / GIF 以及 HEIC，缩略图按需生成。') }}
-        <template v-if="library">{{ t('共 {count} 个相册。', { count: library.itemCount }) }}</template>
+        <template v-if="library">{{ albumSummary }}</template>
       </p>
     </header>
 

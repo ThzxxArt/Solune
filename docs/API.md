@@ -34,7 +34,7 @@
 | 403 | `forbidden`、`account_disabled`、`registration_disabled` |
 | 404 | `not_found`、`library_not_found`、`collection_not_found`、`file_missing`、`room_not_found`、`session_not_found`、`subtitle_not_found` |
 | 409 | `already_initialized`、`username_taken`、`setup_required`、`not_cancellable`、`not_retryable` |
-| 422 | `validation_error`、`unknown_kind`、`invalid_path`、`duplicate_path`、`storage_in_use`、`invalid_kind`、`invalid_mark`、`invalid_name`、`not_playable`、`not_a_series`、`last_admin`、`cannot_disable_self`、`cannot_demote_self`、`subtitle_unsupported`、`translate_unavailable`、`invalid_action`、`invalid_year_range`、`invalid_preferences`、`invalid_locked`、`invalid_user`、`market_error` |
+| 422 | `validation_error`、`unknown_kind`、`invalid_path`、`duplicate_path`、`storage_in_use`、`invalid_kind`、`invalid_mark`、`invalid_name`、`not_playable`、`not_a_series`、`last_admin`、`cannot_disable_self`、`cannot_demote_self`、`subtitle_unsupported`、`translate_unavailable`、`invalid_action`、`invalid_year_range`、`invalid_preferences`、`invalid_locked`、`invalid_user`、`api_key_limit`、`market_error` |
 | 429 | `too_many_attempts` |
 | 502 | `subtitle_download_failed`、`translate_failed`、`cast_failed`、`market_unavailable` |
 
@@ -51,7 +51,7 @@
 | GET | `/auth/me` | 登录 | `{ user, permissions: { isAdmin }, server }` |
 | PATCH | `/auth/me` | 登录 | 修改 `displayName`、合并 `preferences`（仅接受 `theme: "dark" \| "light"`、`autoplayNext`、`tvMode`、`onboardingDone` 布尔值、`language: "zh-CN" \| "en"`、`parentalMaxAge: 0–21` 整数；未知键/类型错误/越界返回 422 `invalid_preferences`） |
 | POST | `/auth/me/password` | 登录 | `{ currentPassword, newPassword }` → 撤销该用户全部旧刷新令牌、删除其全部个人 API Key、断开该用户全部 WebSocket 与一起看连接并返回新令牌对（无状态 JWT access token 在有效期届满前仍可用） |
-| GET / POST | `/auth/me/api-keys` | 登录 | 列出 / 创建个人 API Key（密钥仅创建时返回一次；名称去除首尾空白后不能为空，否则 422 `invalid_name`） |
+| GET / POST | `/auth/me/api-keys` | 登录 | 列出 / 创建个人 API Key（密钥仅创建时返回一次；名称去除首尾空白后不能为空，否则 422 `invalid_name`；每个账号最多 50 个，超出返回 422 `api_key_limit`） |
 | DELETE | `/auth/me/api-keys/{id}` | 登录 | 删除 API Key |
 
 请求字段限制：登录 `username` ≤ 64、`password` ≤ 128、`deviceName` ≤ 120；修改密码 `currentPassword` ≤ 128、`newPassword` 8–128；初始化/管理员创建用户沿用用户名 3–32、密码 8–128。超限返回 `422 validation_error`。
@@ -270,7 +270,7 @@ WebSocket 消息（JSON 文本帧）：
 
 ## 8. 插件与前端扩展
 
-> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.16" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
+> 健康检查：`GET /healthz`（无需认证）返回 `{ "status": "ok", "version": "0.1.17" }`，带 CORS 与 `Cache-Control: no-store`（原生壳探测与部署探活使用）。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
@@ -283,8 +283,8 @@ WebSocket 消息（JSON 文本帧）：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/admin/overview` | 仪表盘聚合数据：`stats`（含 `activeJobs` 待处理/运行中任务数）、`activeSessionsTotal`（活跃播放会话总数）、媒体库分布、最近入库、活跃会话列表、任务、插件概况、系统健康 |
-| GET / POST | `/admin/libraries` | 列表（含 `paths`、`scanJob`、`storages`） / 新建 `{ name, kind, paths: [{ rootPath, exclude?, storageId? }], options?, visibility?, allowedUserIds? }`（`allowedUserIds` 必须引用现有用户，否则 422 `invalid_user`；名称空白 422 `invalid_name`） |
-| PATCH / DELETE | `/admin/libraries/{id}` | 更新名称/路径（路径不可为空、不可重复或相互包含；名称空白 422 `invalid_name`；已有路径在存储停用后仍可保留/移除，新增或替换路径继续校验存储启用与远程存在性；移除的路径下文件会被标记缺失；`fileCount` 不统计软删除条目） / 删除媒体库（不删磁盘文件） |
+| GET / POST | `/admin/libraries` | 列表（含 `paths`、`scanJob`、`storages`） / 新建 `{ name, kind, paths: [{ rootPath, exclude?, storageId? }], options?, visibility?, allowedUserIds? }`（`allowedUserIds` 必须引用现有用户，否则 422 `invalid_user`；名称空白 422 `invalid_name`；单库最多 64 条路径、每条路径最多 200 个排除模式且单个模式截断至 256 字符；非法本地路径字符返回 422 `invalid_path` 而非 500） |
+| PATCH / DELETE | `/admin/libraries/{id}` | 更新名称/路径（路径不可为空、最多 64 条、不可重复或相互包含；排除模式清理空白 / 去重 / 限长；名称空白 422 `invalid_name`；已有路径在存储停用后仍可保留/移除，新增或替换路径继续校验存储启用与远程存在性；移除的路径下文件会被标记缺失；`fileCount` 不统计软删除条目） / 删除媒体库（不删磁盘文件） |
 | POST | `/admin/libraries/{id}/scan` | `{ full?: false }` → `{ jobId, job }`（按 libraryId 去重；`full=true` 强制重新探测全部文件） |
 | GET / POST | `/admin/storages` | 存储后端实例与可用插件（内置 `local`、`storage.webdav`、`storage.smb`、`storage.cloud`） / 新建 `{ pluginId, name, config, enabled? }`（名称空白 422 `invalid_name`；`enabled=false` 的存储不可用于新增媒体库路径、扫描或文件解析；仅内置 `id="local"` 的本地存储受删除保护） |
 | PATCH / DELETE | `/admin/storages/{id}` | 修改名称/配置/启停 / 删除（内置 `local` 不可停用，422 `local_storage_protected`，且仍受路径引用保护） |

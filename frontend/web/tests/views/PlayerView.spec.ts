@@ -81,7 +81,7 @@ vi.mock('hls.js', () => ({ default: hlsState.FakeHls }))
 
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
-  return { ...actual, api: vi.fn(), refreshSession: vi.fn() }
+  return { ...actual, api: vi.fn(), refreshSession: vi.fn(), refreshSessionWithStatus: vi.fn() }
 })
 
 const mockedApi = vi.mocked(api)

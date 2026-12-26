@@ -44,6 +44,11 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true
   error.value = ''
+  busy.value = ''
+  collabBusy.value = false
+  editingMeta.value = false
+  collabName.value = ''
+  copyState.value = false
   try {
     const id = String(route.params.id || '')
     if (!id) return
@@ -66,28 +71,41 @@ watch(
   { immediate: true },
 )
 
+function mergeCollection(incoming: Collection) {
+  collection.value = { ...(collection.value || {}), ...incoming, role: collection.value?.role || incoming.role }
+}
+
+function applyCollection(sourceId: string, incoming: Collection): boolean {
+  if (!collection.value || collection.value.id !== sourceId) return false
+  mergeCollection(incoming)
+  return true
+}
+
 async function removeItem(itemId: string, title: string) {
-  if (!collection.value) return
+  const current = collection.value
+  if (!current || busy.value) return
+  const sourceId = current.id
   busy.value = itemId
   try {
-    const res = await api(`/me/collections/${collection.value.id}/items/${itemId}`, { method: 'DELETE' })
-    collection.value = res.collection
+    const res = await api(`/me/collections/${sourceId}/items/${itemId}`, { method: 'DELETE' })
+    if (!applyCollection(sourceId, res.collection)) return
     ui.toast(t('已从片单移除「{title}」', { title }), 'success', 1800)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
-    busy.value = ''
+    if (busy.value === itemId && collection.value?.id === sourceId) busy.value = ''
   }
 }
 
 async function removeCollection() {
   const current = collection.value
   if (!current) return
+  const sourceId = current.id
   if (!window.confirm(t('确定删除片单「{name}」吗？（不会删除作品本身）', { name: current.name }))) return
   try {
-    await api(`/me/collections/${current.id}`, { method: 'DELETE' })
+    await api(`/me/collections/${sourceId}`, { method: 'DELETE' })
     ui.toast(t('片单已删除'), 'success')
-    await router.push('/collections')
+    if (collection.value?.id === sourceId) await router.push('/collections')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   }
@@ -104,6 +122,7 @@ function startEditMeta() {
 async function saveMeta() {
   const current = collection.value
   if (!current || metaSaving.value) return
+  const sourceId = current.id
   const name = metaName.value.trim()
   if (!name) {
     ui.toast(t('片单名称不能为空'), 'info')
@@ -111,11 +130,11 @@ async function saveMeta() {
   }
   metaSaving.value = true
   try {
-    const res = await api(`/me/collections/${current.id}`, {
+    const res = await api(`/me/collections/${sourceId}`, {
       method: 'PATCH',
       body: { name, description: metaDescription.value.trim() },
     })
-    mergeCollection(res.collection)
+    if (!applyCollection(sourceId, res.collection)) return
     editingMeta.value = false
     ui.toast(t('片单信息已更新'), 'success')
   } catch (e) {
@@ -131,20 +150,18 @@ function playAll() {
   router.push(`/play/${first.id}?collection=${collection.value.id}`)
 }
 
-function mergeCollection(incoming: Collection) {
-  collection.value = { ...(collection.value || {}), ...incoming, role: collection.value?.role || incoming.role }
-}
-
 async function toggleShare() {
   const current = collection.value
   if (!current || shareBusy.value || !isOwner.value) return
+  const sourceId = current.id
+  const wasShared = current.shared
   shareBusy.value = true
   try {
-    const res = current.shared
-      ? await api(`/me/collections/${current.id}/share`, { method: 'DELETE' })
-      : await api(`/me/collections/${current.id}/share`, { method: 'POST' })
-    mergeCollection(res.collection)
-    ui.toast(t(current.shared ? '已关闭分享链接' : '分享链接已开启，复制发给朋友吧'), 'success', 2200)
+    const res = wasShared
+      ? await api(`/me/collections/${sourceId}/share`, { method: 'DELETE' })
+      : await api(`/me/collections/${sourceId}/share`, { method: 'POST' })
+    if (!applyCollection(sourceId, res.collection)) return
+    ui.toast(t(wasShared ? '已关闭分享链接' : '分享链接已开启，复制发给朋友吧'), 'success', 2200)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
   } finally {
@@ -155,11 +172,12 @@ async function toggleShare() {
 async function regenerateShare() {
   const current = collection.value
   if (!current || shareBusy.value || !isOwner.value) return
+  const sourceId = current.id
   if (!window.confirm(t('重新生成分享链接后，旧链接会立即失效，确定继续吗？'))) return
   shareBusy.value = true
   try {
-    const res = await api(`/me/collections/${current.id}/share`, { method: 'POST' })
-    mergeCollection(res.collection)
+    const res = await api(`/me/collections/${sourceId}/share`, { method: 'POST' })
+    if (!applyCollection(sourceId, res.collection)) return
     ui.toast(t('已重新生成分享链接，旧链接已失效'), 'success', 2200)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
@@ -183,13 +201,14 @@ async function addCollaborator() {
   const current = collection.value
   const username = collabName.value.trim()
   if (!current || !username || collabBusy.value) return
+  const sourceId = current.id
   collabBusy.value = true
   try {
-    const res = await api(`/me/collections/${current.id}/collaborators`, {
+    const res = await api(`/me/collections/${sourceId}/collaborators`, {
       method: 'POST',
       body: { username },
     })
-    mergeCollection(res.collection)
+    if (!applyCollection(sourceId, res.collection)) return
     collabName.value = ''
     ui.toast(t('已邀请 @{username} 协作', { username }), 'success', 2000)
   } catch (e) {
@@ -201,13 +220,17 @@ async function addCollaborator() {
 
 async function removeCollaborator(userId: string) {
   const current = collection.value
-  if (!current) return
+  if (!current || collabBusy.value) return
+  const sourceId = current.id
+  collabBusy.value = true
   try {
-    const res = await api(`/me/collections/${current.id}/collaborators/${userId}`, { method: 'DELETE' })
-    mergeCollection(res.collection)
+    const res = await api(`/me/collections/${sourceId}/collaborators/${userId}`, { method: 'DELETE' })
+    if (!applyCollection(sourceId, res.collection)) return
     ui.toast(t('已移除协作者'), 'info', 1600)
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
+  } finally {
+    collabBusy.value = false
   }
 }
 
@@ -312,7 +335,7 @@ async function exportCollection() {
           <div class="collab-chips">
             <span v-for="member in collection.collaborators || []" :key="member.id" class="collab-chip">
               {{ member.displayName || member.username }}
-              <button v-if="isOwner" type="button" :aria-label="t('移除协作者 {username}', { username: member.username })" @click="removeCollaborator(member.id)">
+              <button v-if="isOwner" type="button" :disabled="collabBusy" :aria-label="t('移除协作者 {username}', { username: member.username })" @click="removeCollaborator(member.id)">
                 <X :size="12" />
               </button>
             </span>
@@ -344,7 +367,7 @@ async function exportCollection() {
             type="button"
             :title="t('从片单移除 {title}', { title: entry.title })"
             :aria-label="t('从片单移除 {title}', { title: entry.title })"
-            :disabled="busy === entry.id"
+            :disabled="!!busy"
             @click="removeItem(entry.id, entry.title)"
           >
             <X :size="13" :stroke-width="2.5" />
