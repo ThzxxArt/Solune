@@ -18,7 +18,7 @@
 ### 版本与质量
 
 - **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 与三个 `package-lock.json` 统一升级为 `0.1.18`；Android `versionCode 19` / `versionName 0.1.18`，iOS `CURRENT_PROJECT_VERSION 19` / `MARKETING_VERSION 0.1.18`；`deploy/compose.yaml` 默认标签升级为 `0.1.18`。
-- **测试**：后端 371 项 pytest、前端 660 项 Vitest（Web 471 + Admin 189）、Playwright E2E / 视觉 / 验收 / 原生壳测试、12 项 Rust 单测与 11 项 Android JVM 单测通过；完整本地与发布验证记录见 `docs/测试报告.md`。
+- **测试**：后端 371 项 pytest、前端 660 项 Vitest（Web 471 + Admin 189）、72 项 Playwright E2E / 视觉 / 验收 / 原生壳测试、12 项 Rust 单测与 11 项 Android JVM 单测通过；完整本地与发布验证记录见 `docs/测试报告.md`。
 
 [0.1.18]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.18
 
