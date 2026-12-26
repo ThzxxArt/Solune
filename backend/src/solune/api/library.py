@@ -531,7 +531,7 @@ async def similar_items(
             try:
                 value = impl.score(base, cand)
                 if inspect.isawaitable(value):
-                    value = await value
+                    value = await asyncio.wait_for(value, timeout=5.0)
                 score = float(value)
                 if not math.isfinite(score):
                     raise ValueError("non-finite similarity score")

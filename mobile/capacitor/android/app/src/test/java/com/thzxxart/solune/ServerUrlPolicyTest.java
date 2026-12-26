@@ -48,7 +48,7 @@ public class ServerUrlPolicyTest {
     public void detectsBundledLocalhostPages() {
         assertTrue(ServerUrlPolicy.isLocalPage("http://localhost/"));
         assertTrue(ServerUrlPolicy.isLocalPage("http://localhost/index.html?setup=1"));
-        assertTrue(ServerUrlPolicy.isLocalPage("https://LOCALHOST/error.html"));
+        assertFalse(ServerUrlPolicy.isLocalPage("https://LOCALHOST/error.html"));
         assertFalse(ServerUrlPolicy.isLocalPage("http://localhost:8000/"));
         assertFalse(ServerUrlPolicy.isLocalPage("ftp://localhost/"));
         assertFalse(ServerUrlPolicy.isLocalPage("http://127.0.0.1:8000/"));
@@ -56,7 +56,7 @@ public class ServerUrlPolicyTest {
         assertFalse(ServerUrlPolicy.isLocalPage(""));
         assertFalse(ServerUrlPolicy.isLocalPage(null));
         assertTrue(ServerUrlPolicy.isErrorPage("http://localhost/error.html"));
-        assertTrue(ServerUrlPolicy.isErrorPage("https://localhost/error.html?x=1"));
+        assertFalse(ServerUrlPolicy.isErrorPage("https://localhost/error.html?x=1"));
         assertFalse(ServerUrlPolicy.isErrorPage("http://localhost/index.html?setup=1"));
         assertFalse(ServerUrlPolicy.isErrorPage("http://localhost:8000/error.html"));
     }

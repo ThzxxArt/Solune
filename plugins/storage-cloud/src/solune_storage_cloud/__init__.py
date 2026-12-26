@@ -23,7 +23,15 @@ import httpx
 from solune_plugin_sdk import Plugin, PluginContext
 from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
 
-USER_AGENT = "Solune/0.1.15"
+USER_AGENT = "Solune/0.1.16"
+MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
+
+
+def _checked_json(response: Any, label: str) -> Any:
+    body = getattr(response, "content", None)
+    if isinstance(body, (bytes, bytearray)) and len(body) > MAX_JSON_RESPONSE_BYTES:
+        raise RuntimeError(f"{label}响应超过 4 MiB 大小限制")
+    return response.json()
 
 
 def _timeout_seconds(config: dict[str, Any]) -> float:
@@ -192,7 +200,7 @@ class AliyunAdapter(CloudAdapter):
             )
             if response.status_code >= 400:
                 raise RuntimeError(f"阿里云盘刷新令牌失败（HTTP {response.status_code}）")
-            data = response.json()
+            data = _checked_json(response, "云盘接口")
             token = data.get("access_token")
             if not token:
                 raise RuntimeError("阿里云盘未返回 access_token")
@@ -237,7 +245,7 @@ class AliyunAdapter(CloudAdapter):
             response = self._post_api(f"{self.base_url}/adrive/v3/file/list", body)
             if response.status_code >= 400:
                 raise RuntimeError(f"阿里云盘列目录失败（HTTP {response.status_code}）")
-            data = response.json()
+            data = _checked_json(response, "云盘接口")
             if not isinstance(data, dict):
                 raise RuntimeError("阿里云盘返回了无效的目录数据")
             batch = data.get("items")
@@ -315,7 +323,7 @@ class AliyunAdapter(CloudAdapter):
         )
         if response.status_code >= 400:
             raise RuntimeError(f"阿里云盘获取下载地址失败（HTTP {response.status_code}）")
-        data = response.json()
+        data = _checked_json(response, "云盘接口")
         url = (data.get("url") or data.get("download_url")) if isinstance(data, dict) else None
         if not url:
             raise RuntimeError("阿里云盘未返回下载地址")
@@ -362,7 +370,7 @@ class Cloud115Adapter(CloudAdapter):
             )
             if response.status_code >= 400:
                 raise RuntimeError(f"115 列目录失败（HTTP {response.status_code}）")
-            data = response.json()
+            data = _checked_json(response, "云盘接口")
             if isinstance(data, dict) and data.get("state") is False:
                 raise RuntimeError(
                     f"115 接口返回错误：{data.get('error') or data.get('message') or 'unknown'}"
@@ -548,7 +556,7 @@ class QuarkAdapter(CloudAdapter):
             )
             if response.status_code >= 400:
                 raise RuntimeError(f"夸克网盘列目录失败（HTTP {response.status_code}）")
-            data = response.json()
+            data = _checked_json(response, "云盘接口")
             if not isinstance(data, dict):
                 raise RuntimeError("夸克网盘返回了无效的目录数据")
             if data.get("code") not in (None, 0):
@@ -636,7 +644,7 @@ class QuarkAdapter(CloudAdapter):
         )
         if response.status_code >= 400:
             raise RuntimeError(f"夸克网盘获取下载地址失败（HTTP {response.status_code}）")
-        data = response.json()
+        data = _checked_json(response, "云盘接口")
         if not isinstance(data, dict) or data.get("code") not in (None, 0):
             message = data.get("message") if isinstance(data, dict) else None
             raise RuntimeError(f"夸克网盘下载接口返回错误：{message or '未知错误'}")

@@ -28,6 +28,28 @@ export const usePartyStore = defineStore('party', () => {
   let ws: WebSocket | null = null
   let syncHandler: SyncHandler | null = null
   let pendingOpen: { resolve: (ok: boolean) => void; timer: number } | null = null
+  let reconnectTimer: number | undefined
+  let reconnectAttempts = 0
+  const RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 15000]
+
+  function clearReconnect(resetAttempts = true) {
+    if (reconnectTimer !== undefined) {
+      window.clearTimeout(reconnectTimer)
+      reconnectTimer = undefined
+    }
+    if (resetAttempts) reconnectAttempts = 0
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer !== undefined || !active.value || !roomId.value) return
+    const delay = RECONNECT_DELAYS[Math.min(reconnectAttempts, RECONNECT_DELAYS.length - 1)]
+    reconnectAttempts += 1
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = undefined
+      if (!active.value || !roomId.value) return
+      void reconnect()
+    }, delay)
+  }
 
   function settlePending(ok: boolean) {
     const pending = pendingOpen
@@ -91,30 +113,39 @@ export const usePartyStore = defineStore('party', () => {
     }
   }
 
-  function closeSocket() {
+  function discardSocket(socket: WebSocket | null) {
+    if (!socket) return
+    socket.onopen = null
+    socket.onmessage = null
+    socket.onclose = null
+    socket.onerror = null
+    try {
+      socket.close()
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function closeSocket(resetBackoff = true) {
     settlePending(false)
+    if (resetBackoff) clearReconnect(true)
     if (ws) {
-      ws.onopen = null
-      ws.onmessage = null
-      ws.onclose = null
-      ws.onerror = null
-      try {
-        ws.close()
-      } catch {
-        /* ignore */
-      }
+      discardSocket(ws)
       ws = null
     }
     connected.value = false
   }
 
-  async function connect(): Promise<boolean> {
-    closeSocket()
+  async function openSocket(reconnecting = false): Promise<boolean> {
     let ticket: { ticket: string }
     try {
       ticket = await api('/ws/ticket', { method: 'POST' })
     } catch (e) {
       lastError.value = String((e as any)?.message || '') || t('无法连接放映厅')
+      return false
+    }
+    if (!active.value && !reconnecting) {
+      // The room was left while the ticket request was in flight.
       return false
     }
     let socket: WebSocket
@@ -126,18 +157,25 @@ export const usePartyStore = defineStore('party', () => {
     }
     ws = socket
     socket.onmessage = (event) => {
+      if (ws !== socket) return
       try {
         handleMessage(JSON.parse(event.data))
       } catch {
         /* ignore malformed frames */
       }
     }
-    socket.onclose = () => {
-      if (ws === socket) connected.value = false
+    socket.onclose = (event) => {
+      if (ws !== socket) return
+      ws = null
+      connected.value = false
       settlePending(false)
+      const code = (event as CloseEvent | undefined)?.code
+      if (active.value && roomId.value && ![4401, 4403, 4404].includes(Number(code || 0))) {
+        scheduleReconnect()
+      }
     }
     socket.onerror = () => {
-      settlePending(false)
+      if (ws === socket) settlePending(false)
     }
     const opened = await new Promise<boolean>((resolve) => {
       const timer = window.setTimeout(() => {
@@ -145,17 +183,42 @@ export const usePartyStore = defineStore('party', () => {
       }, 5000)
       pendingOpen = { resolve, timer }
       socket.onopen = () => {
+        if (ws !== socket) {
+          settlePending(false)
+          return
+        }
         connected.value = true
+        reconnectAttempts = 0
         settlePending(true)
+        if (reconnecting) socket.send(JSON.stringify({ type: 'sync_request' }))
       }
     })
     if (!opened) {
       // A timed-out/errored handshake must not leave a live socket that later starts applying sync.
-      closeSocket()
+      if (ws === socket) ws = null
+      discardSocket(socket)
+      connected.value = false
       lastError.value = t('无法连接放映厅')
       return false
     }
     return true
+  }
+
+  async function connect(): Promise<boolean> {
+    closeSocket(true)
+    return openSocket(false)
+  }
+
+  async function reconnect(): Promise<boolean> {
+    if (!active.value || !roomId.value) return false
+    closeSocket(false)
+    const ok = await openSocket(true)
+    if (ok) {
+      lastError.value = ''
+    } else if (active.value) {
+      scheduleReconnect()
+    }
+    return ok
   }
 
   /** Create a new room for an item; the caller becomes host. */
@@ -197,6 +260,7 @@ export const usePartyStore = defineStore('party', () => {
     lastError.value = ''
     selfId.value = userId
     roomId.value = code.trim().toUpperCase()
+    active.value = true
     const ok = await connect()
     if (!ok) {
       const reason = lastError.value || t('无法加入放映厅')
@@ -204,7 +268,6 @@ export const usePartyStore = defineStore('party', () => {
       lastError.value = reason
       return false
     }
-    active.value = true
     socketSend({ type: 'sync_request' })
     return true
   }
@@ -232,7 +295,8 @@ export const usePartyStore = defineStore('party', () => {
   }
 
   function leave() {
-    closeSocket()
+    clearReconnect(true)
+    closeSocket(true)
     active.value = false
     roomId.value = ''
     itemId.value = ''
@@ -264,5 +328,6 @@ export const usePartyStore = defineStore('party', () => {
     requestSync,
     sendChat,
     handleMessage,
+    reconnect,
   }
 })

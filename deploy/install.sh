@@ -90,7 +90,7 @@ Solune (拾光) 一键在线安装脚本
   # PyPI + systemd 模式（裸机，自动安装 ffmpeg / uv / Python 3.13 / venv / systemd 服务）
   curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd
   # GitHub Release wheel + systemd（固定版本）
-  curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd --source release --version 0.1.15
+  curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd --source release --version 0.1.16
   curl -fsSL .../install.sh | sudo bash -s -- [选项]
 
 选项：
@@ -100,7 +100,8 @@ Solune (拾光) 一键在线安装脚本
   --index-url URL    systemd 模式使用 PyPI 镜像源（如 https://pypi.tuna.tsinghua.edu.cn/simple）
   --dir DIR          安装目录（默认 /opt/solune；systemd 模式存放 venv / python / app.env）
   --port PORT        Web 端口（默认 8000；systemd 模式以非 root 用户运行，需 1024-65535）
-  --version TAG      Docker 镜像标签或 systemd 包版本（默认最新；如 0.1.15）
+  --version TAG      Docker 镜像标签或 systemd 包版本（默认最新；如 0.1.16）
+
   --image IMAGE      仅 Docker 模式：完整镜像地址（默认 ghcr.io/thzxxart/solune:<version>；
                      重跑时官方镜像默认升级到 latest，自定义镜像地址会被保留）
   --data-dir DIR     数据目录（默认 <安装目录>/data）
@@ -151,15 +152,26 @@ validate_abs_dir() {
 }
 
 canonical_path() {
-  local value="$1" resolved=""
+  local value="$1" resolved="" parent_dir base existing
   if command -v realpath >/dev/null 2>&1; then
     resolved="$(realpath -m -- "$value" 2>/dev/null || true)"
   fi
-  if [ -n "$resolved" ]; then
-    printf '%s' "$resolved"
-  else
-    printf '%s' "$value"
+  if [ -z "$resolved" ] && command -v readlink >/dev/null 2>&1; then
+    resolved="$(readlink -m -- "$value" 2>/dev/null || true)"
   fi
+  if [ -z "$resolved" ]; then
+    parent_dir="$(dirname -- "$value")"
+    base="$(basename -- "$value")"
+    if [ -d "$parent_dir" ] && existing="$(cd -P -- "$parent_dir" 2>/dev/null && pwd -P)"; then
+      resolved="${existing%/}/$base"
+    else
+      resolved="$value"
+      while [[ "$resolved" == *//* ]]; do
+        resolved="${resolved//\/\//\/}"
+      done
+    fi
+  fi
+  printf '%s' "${resolved:-$value}"
 }
 
 file_is_managed() {
@@ -216,17 +228,55 @@ is_installer_env_key() {
   return 1
 }
 
+validate_bool_env() {
+  local label="$1" value="$2" lower
+  lower="${value,,}"
+  case "$lower" in
+    true|false|1|0|yes|no|on|off) ;;
+    *) die "${label} 必须是布尔值（true / false）：$value" ;;
+  esac
+}
+
+validate_hwaccel_env() {
+  local value="$1" lower
+  lower="${value,,}"
+  case "$lower" in
+    auto|none|nvenc|qsv|amf|vaapi|videotoolbox) ;;
+    *) die "SOLUNE_HWACCEL 取值不合法：$value（可选 auto / none / nvenc / qsv / amf / vaapi / videotoolbox）" ;;
+  esac
+}
+
+validate_transcode_concurrency() {
+  local value="$1"
+  if ! [[ "$value" =~ ^[1-9][0-9]?$ ]] || [ "$value" -gt 64 ]; then
+    die "SOLUNE_TRANSCODE_MAX_CONCURRENT 必须是 1-64 之间的整数：$value"
+  fi
+}
+
 validate_app_env_inputs() {
   local site="${SITE_NAME:-$DEFAULT_SITE_NAME}"
+  local base_path="${SOLUNE_BASE_PATH:-}"
   validate_env_value "SOLUNE_SITE_NAME" "$site"
   validate_env_value "SOLUNE_ALLOW_REGISTRATION" "${SOLUNE_ALLOW_REGISTRATION:-false}"
   validate_env_value "SOLUNE_HWACCEL" "${SOLUNE_HWACCEL:-auto}"
   validate_env_value "SOLUNE_TRANSCODE_MAX_CONCURRENT" "${SOLUNE_TRANSCODE_MAX_CONCURRENT:-2}"
   validate_env_value "SOLUNE_CAST_ENABLED" "${SOLUNE_CAST_ENABLED:-true}"
-  validate_env_value "SOLUNE_BASE_PATH" "${SOLUNE_BASE_PATH:-}"
-  case "${SOLUNE_BASE_PATH:-}" in
+  validate_env_value "SOLUNE_BASE_PATH" "$base_path"
+  case "$base_path" in
     *[[:space:]]*) die "SOLUNE_BASE_PATH 不能包含空白字符" ;;
   esac
+  if [ -n "$base_path" ]; then
+    if ! [[ "$base_path" =~ ^/[A-Za-z0-9._~/-]+$ ]]; then
+      die "SOLUNE_BASE_PATH 语法不合法：$base_path（示例：/solune）"
+    fi
+    case "$base_path" in
+      *//*|*/../*|*/..|*/./*|*/.) die "SOLUNE_BASE_PATH 不能包含 .、.. 路径段或重复斜杠：$base_path" ;;
+    esac
+  fi
+  validate_bool_env "SOLUNE_ALLOW_REGISTRATION" "${SOLUNE_ALLOW_REGISTRATION:-false}"
+  validate_bool_env "SOLUNE_CAST_ENABLED" "${SOLUNE_CAST_ENABLED:-true}"
+  validate_hwaccel_env "${SOLUNE_HWACCEL:-auto}"
+  validate_transcode_concurrency "${SOLUNE_TRANSCODE_MAX_CONCURRENT:-2}"
   local key value
   for key in $(compgen -e | sort); do
     case "$key" in
@@ -255,6 +305,11 @@ validate_directory_layout() {
     "/media" "/mnt" "/opt" "/proc" "/root" "/run" "/sbin" "/srv" "/sys" "/tmp"
     "/usr" "/var"
   )
+  local protected_prefixes=(
+    "/bin" "/boot" "/dev" "/etc" "/lib" "/lib32" "/lib64" "/libx32"
+    "/proc" "/run" "/sbin" "/sys" "/usr"
+  )
+  local prefix
   install_c="$(canonical_path "$INSTALL_DIR")"
   data_c="$(canonical_path "$DATA_DIR")"
   media_c="$(canonical_path "$MEDIA_DIR")"
@@ -268,16 +323,32 @@ validate_directory_layout() {
     if [ "$data_c" = "$path" ]; then die "数据目录不能是系统目录：$DATA_DIR"; fi
     if [ "$media_c" = "$path" ]; then die "媒体目录不能是系统目录：$MEDIA_DIR"; fi
   done
-  if [ "$data_c" = "$install_c" ] || [[ "$install_c" == "$data_c/"* ]]; then
-    die "数据目录不能是安装目录或其上级目录：$DATA_DIR"
-  fi
-  if [ "$media_c" = "$install_c" ] || [[ "$install_c" == "$media_c/"* ]]; then
-    die "媒体目录不能是安装目录或其上级目录：$MEDIA_DIR"
-  fi
-  if [ "$data_c" = "$media_c" ] || [[ "$data_c" == "$media_c/"* ]] || [[ "$media_c" == "$data_c/"* ]]; then
-    die "数据目录与媒体目录不能相同或互相包含：$DATA_DIR / $MEDIA_DIR"
+  for prefix in "${protected_prefixes[@]}"; do
+    if [[ "$install_c" == "$prefix/"* ]]; then
+      die "安装目录不能位于系统目录 ${prefix} 下：$INSTALL_DIR"
+    fi
+    if [[ "$data_c" == "$prefix/"* ]]; then
+      die "数据目录不能位于系统目录 ${prefix} 下：$DATA_DIR"
+    fi
+    if [[ "$media_c" == "$prefix/"* ]]; then
+      die "媒体目录不能位于系统目录 ${prefix} 下：$MEDIA_DIR"
+    fi
+  done
+  if [ "$UNINSTALL" != "1" ]; then
+    if [ "$data_c" = "$install_c" ] || [[ "$install_c" == "$data_c/"* ]]; then
+      die "数据目录不能是安装目录或其上级目录：$DATA_DIR"
+    fi
+    if [ "$media_c" = "$install_c" ] || [[ "$install_c" == "$media_c/"* ]]; then
+      die "媒体目录不能是安装目录或其上级目录：$MEDIA_DIR"
+    fi
+    if [ "$data_c" = "$media_c" ] || [[ "$data_c" == "$media_c/"* ]] || [[ "$media_c" == "$data_c/"* ]]; then
+      die "数据目录与媒体目录不能相同或互相包含：$DATA_DIR / $MEDIA_DIR"
+    fi
   fi
   if [ "$MODE" = "systemd" ]; then
+    if [ "$UNINSTALL" = "1" ]; then
+      return 0
+    fi
     local venv_c python_c
     venv_c="$(canonical_path "$VENV_DIR")"
     python_c="$(canonical_path "$PYTHON_DIR")"
@@ -318,7 +389,7 @@ validate_no_whitespace() {
 validate_systemd_version() {
   local value="$1"
   if [ -n "$value" ] && ! [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$ ]]; then
-    die "systemd 模式的版本号不合法：$value（示例：0.1.15）"
+    die "systemd 模式的版本号不合法：$value（示例：0.1.16）"
   fi
 }
 
@@ -514,7 +585,14 @@ resolve_install_paths() {
   fi
   case "$MODE" in
     docker|systemd) ;;
-    *) die "不支持的安装模式：$MODE（可选 docker / systemd）" ;;
+    *)
+      if [ "$UNINSTALL" = "1" ]; then
+        warn "已有配置中的安装模式无效（$MODE），卸载时按 docker 模式处理"
+        MODE="docker"
+      else
+        die "不支持的安装模式：$MODE（可选 docker / systemd）"
+      fi
+      ;;
   esac
   if [ -n "$existing_mode" ] && [ "$existing_mode" != "$MODE" ]; then
     if [ "$UNINSTALL" = "1" ]; then
@@ -533,7 +611,13 @@ resolve_install_paths() {
   fi
   case "$SOURCE" in
     pypi|release) ;;
-    *) die "不支持的安装来源：$SOURCE（可选 pypi / release）" ;;
+    *)
+      if [ "$UNINSTALL" = "1" ]; then
+        SOURCE="pypi"
+      else
+        die "不支持的安装来源：$SOURCE（可选 pypi / release）"
+      fi
+      ;;
   esac
 
   if [ -z "$INDEX_URL" ]; then
@@ -542,7 +626,9 @@ resolve_install_paths() {
   if [ -z "$INDEX_URL" ]; then
     INDEX_URL="${existing_index:-}"
   fi
-  validate_index_url "$INDEX_URL"
+  if [ "$UNINSTALL" != "1" ]; then
+    validate_index_url "$INDEX_URL"
+  fi
 
   if [ -z "$PORT" ]; then
     PORT="${SOLUNE_PORT:-${existing_port:-$DEFAULT_PORT}}"
@@ -569,10 +655,25 @@ resolve_install_paths() {
     SITE_NAME="${SOLUNE_SITE_NAME:-}"
   fi
 
-  validate_port "$PORT"
-  validate_abs_dir "数据目录" "$DATA_DIR"
-  validate_abs_dir "媒体目录" "$MEDIA_DIR"
-  validate_single_line "站点名称" "$SITE_NAME"
+  if [ "$UNINSTALL" = "1" ]; then
+    if ! [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$PORT" -gt 65535 ]; then
+      warn "已有配置中的端口无效（$PORT），卸载时忽略并使用默认端口用于展示"
+      PORT="$DEFAULT_PORT"
+    fi
+    if ! (validate_abs_dir "数据目录" "$DATA_DIR") 2>/dev/null; then
+      warn "已有配置中的数据目录无效（$DATA_DIR），按默认路径展示保留目录"
+      DATA_DIR="$INSTALL_DIR/data"
+    fi
+    if ! (validate_abs_dir "媒体目录" "$MEDIA_DIR") 2>/dev/null; then
+      warn "已有配置中的媒体目录无效（$MEDIA_DIR），按默认路径展示保留目录"
+      MEDIA_DIR="$INSTALL_DIR/media"
+    fi
+  else
+    validate_port "$PORT"
+    validate_abs_dir "数据目录" "$DATA_DIR"
+    validate_abs_dir "媒体目录" "$MEDIA_DIR"
+    validate_single_line "站点名称" "$SITE_NAME"
+  fi
   while [ "${DATA_DIR%/}" != "$DATA_DIR" ]; do
     DATA_DIR="${DATA_DIR%/}"
   done
@@ -580,7 +681,21 @@ resolve_install_paths() {
     MEDIA_DIR="${MEDIA_DIR%/}"
   done
   if [ -z "$DATA_DIR" ] || [ -z "$MEDIA_DIR" ]; then
-    die "数据目录与媒体目录不能是根目录 /"
+    if [ "$UNINSTALL" = "1" ]; then
+      DATA_DIR="$INSTALL_DIR/data"
+      MEDIA_DIR="$INSTALL_DIR/media"
+    else
+      die "数据目录与媒体目录不能是根目录 /"
+    fi
+  fi
+  if [ "$UNINSTALL" = "1" ]; then
+    if [ "$DATA_DIR" = "$MEDIA_DIR" ]; then
+      warn "已有配置中的数据目录与媒体目录相同，卸载仅按默认路径展示保留目录"
+      DATA_DIR="$INSTALL_DIR/data"
+      MEDIA_DIR="$INSTALL_DIR/media"
+    fi
+    validate_directory_layout
+    return 0
   fi
   if [ "$DATA_DIR" = "$MEDIA_DIR" ]; then
     die "数据目录与媒体目录不能相同：$DATA_DIR"
@@ -630,7 +745,9 @@ resolve_install_paths() {
     if [ "$VERSION" = "latest" ]; then
       VERSION=""
     fi
-    validate_systemd_version "$VERSION"
+    if [ "$UNINSTALL" != "1" ]; then
+      validate_systemd_version "$VERSION"
+    fi
     if [ -n "$VERSION" ]; then
       EXPECTED_VERSION="$VERSION"
     fi
@@ -757,7 +874,7 @@ install_docker() {
   info "未检测到 Docker，正在自动安装 Docker Engine（官方脚本）…"
   TMP_DIR="$(mktemp -d)"
   local installed=0
-  if curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 120 https://get.docker.com -o "$TMP_DIR/get-docker.sh"; then
+  if curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --max-time 120 https://get.docker.com -o "$TMP_DIR/get-docker.sh"; then
     if sh "$TMP_DIR/get-docker.sh"; then
       installed=1
     else
@@ -812,7 +929,7 @@ install_compose_binary() {
   local tmp
   tmp="$(mktemp "${plugin_dir}/.docker-compose.XXXXXX")" || return 1
   TEMP_FILES+=("$tmp")
-  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 180 \
+  if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --max-time 180 \
     "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-${arch}" \
     -o "$tmp"; then
     rm -f "$tmp"
@@ -1038,8 +1155,17 @@ ProtectSystem=strict
 ReadWritePaths=${DATA_DIR}
 ProtectKernelTunables=true
 ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
 RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
 LockPersonality=true
 
 [Install]
@@ -1057,6 +1183,18 @@ ensure_systemd() {
   if [ ! -d /run/systemd/system ]; then
     die "systemd 模式需要 systemd 作为 init 系统（未检测到 /run/systemd/system）；容器环境请使用默认 Docker 模式"
   fi
+}
+
+ensure_bubblewrap() {
+  if command -v bwrap >/dev/null 2>&1; then
+    return 0
+  fi
+  info "未检测到 bubblewrap，尝试安装以启用插件进程沙箱…"
+  if install_packages bubblewrap >/dev/null 2>&1 && command -v bwrap >/dev/null 2>&1; then
+    return 0
+  fi
+  warn "bubblewrap 未安装；进程外插件将退回资源限制（rlimits）沙箱"
+  return 0
 }
 
 ensure_ffmpeg() {
@@ -1081,7 +1219,7 @@ ensure_uv() {
   fi
   info "未检测到 uv，正在自动安装（用于提供 Python 3.13 运行时与虚拟环境）…"
   ensure_tmp_dir
-  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 120 https://astral.sh/uv/install.sh -o "$TMP_DIR/get-uv.sh"; then
+  if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --max-time 120 https://astral.sh/uv/install.sh -o "$TMP_DIR/get-uv.sh"; then
     die "无法下载 uv 安装脚本（网络受限？）；可预先安装 uv 后重试"
   fi
   if ! env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh "$TMP_DIR/get-uv.sh"; then
@@ -1143,7 +1281,7 @@ resolve_release_version() {
   fi
   info "正在解析最新 GitHub Release 版本…"
   local effective tag
-  if ! effective="$(curl -fsSL -o /dev/null -w '%{url_effective}' --connect-timeout 20 --max-time 60 https://github.com/ThzxxArt/Solune/releases/latest)"; then
+  if ! effective="$(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' --connect-timeout 20 --max-time 60 https://github.com/ThzxxArt/Solune/releases/latest)"; then
     die "无法获取最新 GitHub Release（网络受限？）；请使用 --version 指定版本"
   fi
   tag="${effective##*/}"
@@ -1162,10 +1300,10 @@ download_release_wheel() {
   local expected actual
   ensure_tmp_dir
   info "正在下载 GitHub Release wheel：${wheel_name}"
-  if ! curl -fsSL --connect-timeout 20 --max-time 180 "${base_url}/${wheel_name}" -o "${TMP_DIR}/${wheel_name}"; then
+  if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --max-time 180 "${base_url}/${wheel_name}" -o "${TMP_DIR}/${wheel_name}"; then
     die "无法下载 Release wheel：${base_url}/${wheel_name}"
   fi
-  if ! curl -fsSL --connect-timeout 20 --max-time 60 "${base_url}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; then
+  if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --max-time 60 "${base_url}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; then
     die "无法下载 Release 校验文件：${base_url}/SHA256SUMS.txt"
   fi
   expected="$(awk -v f="$wheel_name" '{ name = $2; sub(/^\*/, "", name); if (name == f) { print $1; exit } }' "${TMP_DIR}/SHA256SUMS.txt")"
@@ -1258,6 +1396,7 @@ create_systemd_admin() {
 run_systemd_install() {
   ensure_systemd
   ensure_ffmpeg
+  ensure_bubblewrap
   ensure_uv
   ensure_service_user
   prepare_systemd_venv
@@ -1330,12 +1469,28 @@ wait_for_health() {
 }
 
 detect_lan_ip() {
-  local ip=""
+  local ip="" candidate
+  is_lan_ipv4() {
+    local value="$1"
+    [[ "$value" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    case "$value" in
+      0.*|127.*|169.254.*) return 1 ;;
+    esac
+    return 0
+  }
   if command -v ip >/dev/null 2>&1; then
     ip="$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i == "src") {print $(i+1); exit}}' || true)"
+    if ! is_lan_ipv4 "$ip"; then
+      ip=""
+    fi
   fi
-  if [ -z "$ip" ]; then
-    ip="$(hostname -I 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i !~ /^169\.254\./ && $i !~ /^172\.(1[6-9]|2[0-9]|3[01])\./) {print $i; exit}}' || true)"
+  if [ -z "$ip" ] && command -v hostname >/dev/null 2>&1; then
+    for candidate in $(hostname -I 2>/dev/null || true); do
+      if is_lan_ipv4 "$candidate"; then
+        ip="$candidate"
+        break
+      fi
+    done
   fi
   if [ -z "$ip" ]; then
     ip="127.0.0.1"
@@ -1423,9 +1578,10 @@ uninstall_solune() {
   else
     if [ -e "$UNIT_PREVIEW" ] || [ -L "$UNIT_PREVIEW" ]; then
       if [ -L "$UNIT_PREVIEW" ] || ! file_is_managed "$UNIT_PREVIEW" unit; then
-        die "检测到未被安装器管理的 systemd 预览文件：$UNIT_PREVIEW；拒绝卸载"
+        warn "检测到未被安装器管理的 systemd 预览文件：$UNIT_PREVIEW；卸载时将保留该文件"
+      else
+        has_preview=1
       fi
-      has_preview=1
     fi
     if systemd_unit_matches_install "$SYSTEMD_UNIT_FILE"; then
       has_unit=1
@@ -1482,30 +1638,37 @@ uninstall_solune() {
     return 0
   fi
 
-  if command -v docker >/dev/null 2>&1 && [ "$has_compose" = "1" ] && [ "$has_host" = "1" ]; then
-    info "正在停止并移除 Solune 容器…"
-    local down_args=()
-    local compose_ready=0
-    if docker compose version >/dev/null 2>&1; then
-      down_args=(docker compose)
-      compose_ready=1
-    elif command -v docker-compose >/dev/null 2>&1; then
-      down_args=(docker-compose)
-      compose_ready=1
-    fi
-    if [ "$compose_ready" = "1" ]; then
-      down_args+=(--project-name solune --env-file "$HOST_ENV" --project-directory "$INSTALL_DIR" -f "$COMPOSE_FILE")
-      if [ -f "$INSTALL_DIR/compose.override.yaml" ]; then
-        down_args+=(-f "$INSTALL_DIR/compose.override.yaml")
-      elif [ -f "$INSTALL_DIR/compose.override.yml" ]; then
-        down_args+=(-f "$INSTALL_DIR/compose.override.yml")
+  if command -v docker >/dev/null 2>&1; then
+    if [ "$has_compose" = "1" ] && [ "$has_host" = "1" ]; then
+      info "正在停止并移除 Solune 容器…"
+      local down_args=()
+      local compose_ready=0
+      if docker compose version >/dev/null 2>&1; then
+        down_args=(docker compose)
+        compose_ready=1
+      elif command -v docker-compose >/dev/null 2>&1 &&
+        docker-compose version 2>/dev/null | grep -q 'v2\.'; then
+        down_args=(docker-compose)
+        compose_ready=1
       fi
-      "${down_args[@]}" down --remove-orphans >/dev/null 2>&1 || true
-    else
-      warn "未找到 Docker Compose v2，无法自动停止容器；请手动移除 solune 容器"
+      if [ "$compose_ready" = "1" ]; then
+        down_args+=(--project-name solune --env-file "$HOST_ENV" --project-directory "$INSTALL_DIR" -f "$COMPOSE_FILE")
+        if [ -f "$INSTALL_DIR/compose.override.yaml" ]; then
+          down_args+=(-f "$INSTALL_DIR/compose.override.yaml")
+        elif [ -f "$INSTALL_DIR/compose.override.yml" ]; then
+          down_args+=(-f "$INSTALL_DIR/compose.override.yml")
+        fi
+        "${down_args[@]}" down --remove-orphans >/dev/null 2>&1 || true
+      else
+        warn "未找到 Docker Compose v2，将尝试直接移除 solune 容器"
+      fi
     fi
-  elif [ "$has_compose" = "1" ]; then
-    warn "未找到 Docker 命令或宿主机配置，跳过容器停止操作"
+    if docker inspect solune >/dev/null 2>&1; then
+      info "正在移除残留的 solune 容器…"
+      docker rm -f solune >/dev/null 2>&1 || warn "无法移除 solune 容器，请手动执行：docker rm -f solune"
+    fi
+  elif [ "$has_compose" = "1" ] || [ "$has_host" = "1" ] || [ "$has_app" = "1" ]; then
+    warn "未找到 Docker 命令，跳过容器停止操作"
   fi
   if [ "$has_compose" = "1" ]; then rm -f "$COMPOSE_FILE"; fi
   if [ "$has_host" = "1" ]; then rm -f "$HOST_ENV"; fi

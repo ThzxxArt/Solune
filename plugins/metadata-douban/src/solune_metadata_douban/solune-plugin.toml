@@ -1,7 +1,7 @@
 [plugin]
 id = "metadata.douban"
 name = "豆瓣刮削源（实验性）"
-version = "0.1.15"
+version = "0.1.16"
 solune_api = ">=1.0,<2.0"
 type = ["code"]
 entry = "solune_metadata_douban:plugin"

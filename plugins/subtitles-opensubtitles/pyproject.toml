@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-subtitles-opensubtitles"
-version = "0.1.15"
+version = "0.1.16"
 description = "OpenSubtitles.com subtitle search provider for Solune"
 requires-python = ">=3.13"
 license = "MIT"

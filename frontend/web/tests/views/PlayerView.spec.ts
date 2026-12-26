@@ -1452,6 +1452,42 @@ describe('PlayerView', () => {
     art2.currentTime
   })
 
+  it('buffers party sync before player ready and ignores server clock skew', async () => {
+    let handler: any = null
+    const mounted = await mountPlayer({
+      path: '/play/it1?party=room1',
+      beforeMount: ({ party }) => {
+        const original = party.setSyncHandler.bind(party)
+        vi.spyOn(party, 'setSyncHandler').mockImplementation((next) => {
+          handler = next
+          original(next)
+        })
+        vi.spyOn(party, 'join').mockImplementation(async () => {
+          party.active = true
+          party.isHost = false
+          party.roomId = 'ROOM1'
+          party.itemId = 'it1'
+          return true
+        })
+      },
+    })
+    expect(handler).toBeTypeOf('function')
+    const art = lastArt()
+    const vs = controlVideo(art)
+    vs.setPaused(true)
+    vs.setReadyState(4)
+    vs.setDuration(600)
+    // An hour of clock skew must not fling the guest hours into the video.
+    handler({ positionMs: 30000, paused: false, at: Date.now() - 3_600_000, itemId: 'it1' })
+    expect(art.currentTime).toBe(0)
+    const requestSync = vi.spyOn(mounted.party, 'requestSync')
+    art.emit('ready')
+    await flushPromises()
+    expect(vs.play).toHaveBeenCalled()
+    expect(art.currentTime).toBeCloseTo(30, 1)
+    expect(requestSync).toHaveBeenCalled()
+  })
+
   it('host progress timer sends seek sync control', async () => {
     const { party } = await mountPlayer()
     const art = lastArt()

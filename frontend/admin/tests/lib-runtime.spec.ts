@@ -21,7 +21,7 @@ describe('admin runtime helpers', () => {
     delete window.__SOLUNE_CONFIG__
     vi.resetModules()
     const runtime = await import('@/lib/runtime')
-    expect(runtime.APP_VERSION).toBe('0.1.15')
+    expect(runtime.APP_VERSION).toBe('0.1.16')
     expect(runtime.BASE_PATH).toBe('')
     expect(runtime.ADMIN_PATH).toBe('/admin/')
   })

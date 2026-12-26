@@ -198,13 +198,14 @@ fn toggle_fullscreen(app: &AppHandle) {
 fn handle_download(event: DownloadEvent<'_>) -> bool {
     match event {
         DownloadEvent::Requested { destination, .. } => {
-            if !destination.is_absolute() {
-                let name = destination
-                    .file_name()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("solune-download"));
-                *destination = default_download_dir().join(name);
-            }
+            let name = destination
+                .file_name()
+                .filter(|name| !name.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("solune-download"));
+            // Always keep downloads inside the managed download directory, even when the
+            // webview supplies an absolute path or directory components.
+            *destination = default_download_dir().join(name);
             if let Some(parent) = destination.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }

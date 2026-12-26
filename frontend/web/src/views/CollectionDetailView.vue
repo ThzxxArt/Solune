@@ -38,16 +38,23 @@ const shareLink = computed(() =>
 )
 const playableFirst = computed(() => collection.value?.items.find((item) => item.kind !== 'photo' && item.kind !== 'photo.image'))
 
+let loadSeq = 0
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    const res = await api(`/me/collections/${route.params.id}`)
+    const id = String(route.params.id || '')
+    if (!id) return
+    const res = await api(`/me/collections/${id}`)
+    if (seq !== loadSeq) return
     collection.value = res.collection
   } catch (e) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

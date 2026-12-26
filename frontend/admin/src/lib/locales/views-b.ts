@@ -269,6 +269,10 @@ const dict: Record<string, string> = {
   '索引源不可用': 'Index source unavailable',
   '自动刷新失败：{error}': 'Auto-refresh failed: {error}',
   '配置已保存，但插件重启失败：{error}': 'Configuration saved, but plugin restart failed: {error}',
+  '超时时间（秒）': 'Timeout (seconds)',
+  'client_id（阿里云盘）': 'client_id (Aliyun Drive)',
+  'auth_url（阿里云盘）': 'auth_url (Aliyun Drive)',
+  'access_token（阿里云盘，可选）': 'access_token (Aliyun Drive, optional)',
   '扫描、刮削与后台作业都通过持久化队列执行：重启可恢复、失败可重试、运行中可取消。每 2 秒自动刷新。':
     'Scanning, scraping, and background jobs run through a persistent queue: resumable after restart, retryable on failure, and cancellable while running. Auto-refreshes every 2 seconds.',
 }

@@ -73,6 +73,43 @@ _SQL_WORDS = {
     "not",
     "exists",
 }
+_FORBIDDEN_SQL_FUNCTIONS = {
+    # SQLite extension / file helpers
+    "load_extension",
+    "readfile",
+    "writefile",
+    "edit",
+    "fts3_tokenizer",
+    # PostgreSQL server-side file / process / admin helpers
+    "pg_read_file",
+    "pg_read_binary_file",
+    "pg_ls_dir",
+    "pg_stat_file",
+    "pg_ls_logdir",
+    "pg_ls_waldir",
+    "pg_ls_archive_statusdir",
+    "lo_import",
+    "lo_export",
+    "lo_get",
+    "lo_put",
+    "lo_from_bytea",
+    "dblink",
+    "dblink_exec",
+    "dblink_connect",
+    "dblink_send_query",
+    "pg_terminate_backend",
+    "pg_cancel_backend",
+    "pg_reload_conf",
+    "pg_rotate_logfile",
+    "pg_switch_wal",
+    "pg_create_restore_point",
+    "pg_advisory_lock",
+    "pg_advisory_xact_lock",
+    "pg_try_advisory_lock",
+    "pg_try_advisory_xact_lock",
+    "pg_sleep",
+    "set_config",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -299,6 +336,9 @@ class PluginDB:
         tokens = [(kind, value) for kind, value, _start, _end in lexed]
         if not tokens:
             raise PermissionError("SQL statement is empty")
+        for kind, value in tokens:
+            if kind == "word" and value.lower() in _FORBIDDEN_SQL_FUNCTIONS:
+                raise PermissionError(f"plugin {self.plugin_id!r} may not call SQL function {value.lower()}")
 
         semicolons = [index for index, (kind, value) in enumerate(tokens) if kind == "punct" and value == ";"]
         if semicolons:
@@ -493,6 +533,8 @@ class GuardedHttp:
     also allowed, scoped to the host parsed from that configuration value.
     """
 
+    MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
     def __init__(self, plugin_id: str, allowed_hosts: list[str] | tuple[str, ...] | str | None) -> None:
         self.plugin_id = plugin_id
         if isinstance(allowed_hosts, str):
@@ -501,7 +543,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.15 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.16 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:
@@ -532,55 +574,88 @@ class GuardedHttp:
                 "(declare it under [permissions].net.outbound)"
             )
 
+    async def _consume_response(self, response: httpx.Response) -> httpx.Response:
+        try:
+            declared = int(response.headers.get("content-length") or 0)
+        except (TypeError, ValueError):
+            declared = 0
+        if declared > self.MAX_RESPONSE_BYTES:
+            raise PermissionError(
+                f"plugin {self.plugin_id!r} HTTP response exceeds {self.MAX_RESPONSE_BYTES} byte limit"
+            )
+        chunks: list[bytes] = []
+        size = 0
+        async for chunk in response.aiter_bytes():
+            size += len(chunk)
+            if size > self.MAX_RESPONSE_BYTES:
+                raise PermissionError(
+                    f"plugin {self.plugin_id!r} HTTP response exceeds {self.MAX_RESPONSE_BYTES} byte limit"
+                )
+            chunks.append(chunk)
+        headers = [
+            (key, value)
+            for key, value in response.headers.items()
+            if key.lower() not in {"content-length", "content-encoding"}
+        ]
+        headers.append(("content-length", str(size)))
+        return httpx.Response(
+            response.status_code,
+            headers=headers,
+            content=b"".join(chunks),
+            request=response.request,
+        )
+
     async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         follow = bool(kwargs.pop("follow_redirects", True))
         current_method = method.upper()
         current_url = str(url)
         request_kwargs = dict(kwargs)
         original_host = (urlparse(current_url).hostname or "").lower().rstrip(".")
-        last_response: httpx.Response | None = None
         for _hop in range(6):
             self._guard(current_url)
-            last_response = await self._client.request(
-                current_method, current_url, follow_redirects=False, **request_kwargs
-            )
-            if not follow or last_response.status_code not in {301, 302, 303, 307, 308}:
-                return last_response
-            location = last_response.headers.get("location")
-            if not location:
-                return last_response
-            next_url = str(httpx.URL(current_url).join(location))
-            # Query parameters belong to the original request. Re-applying ``params`` on every
-            # hop would leak API keys / tokens to the redirect target (even cross-host).
-            request_kwargs.pop("params", None)
-            if last_response.status_code == 303 or (
-                last_response.status_code in {301, 302} and current_method not in {"GET", "HEAD"}
-            ):
-                current_method = "GET"
-                for key in ("json", "content", "data", "files"):
-                    request_kwargs.pop(key, None)
-            next_host = (urlparse(next_url).hostname or "").lower().rstrip(".")
-            if next_host != original_host:
-                headers = request_kwargs.get("headers")
-                if headers is not None:
-                    entries = headers.items() if hasattr(headers, "items") else headers
-                    sensitive = {
-                        "authorization",
-                        "cookie",
-                        "api-key",
-                        "x-api-key",
-                        "x-auth-token",
-                        "proxy-authorization",
-                    }
-                    request_kwargs["headers"] = [
-                        (str(key), str(value)) for key, value in entries if str(key).lower() not in sensitive
-                    ]
-                # Credentials passed as httpx auth/cookies kwargs must not follow a cross-host redirect.
-                request_kwargs.pop("auth", None)
-                request_kwargs.pop("cookies", None)
-            with contextlib.suppress(Exception):
-                await last_response.aclose()
-            current_url = next_url
+            async with self._client.stream(
+                current_method,
+                current_url,
+                follow_redirects=False,
+                **request_kwargs,
+            ) as response:
+                if follow and response.status_code in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("location")
+                    if location:
+                        next_url = str(httpx.URL(current_url).join(location))
+                        # Query parameters belong to the original request. Re-applying ``params`` on every
+                        # hop would leak API keys / tokens to the redirect target (even cross-host).
+                        request_kwargs.pop("params", None)
+                        if response.status_code == 303 or (
+                            response.status_code in {301, 302} and current_method not in {"GET", "HEAD"}
+                        ):
+                            current_method = "GET"
+                            for key in ("json", "content", "data", "files"):
+                                request_kwargs.pop(key, None)
+                        next_host = (urlparse(next_url).hostname or "").lower().rstrip(".")
+                        if next_host != original_host:
+                            headers = request_kwargs.get("headers")
+                            if headers is not None:
+                                entries = headers.items() if hasattr(headers, "items") else headers
+                                sensitive = {
+                                    "authorization",
+                                    "cookie",
+                                    "api-key",
+                                    "x-api-key",
+                                    "x-auth-token",
+                                    "proxy-authorization",
+                                }
+                                request_kwargs["headers"] = [
+                                    (str(key), str(value))
+                                    for key, value in entries
+                                    if str(key).lower() not in sensitive
+                                ]
+                            # Credentials passed as httpx auth/cookies kwargs must not follow a cross-host redirect.
+                            request_kwargs.pop("auth", None)
+                            request_kwargs.pop("cookies", None)
+                        current_url = next_url
+                        continue
+                return await self._consume_response(response)
         raise PermissionError(f"plugin {self.plugin_id!r} exceeded the redirect limit")
 
     async def get(self, url: str, **kwargs: Any) -> httpx.Response:

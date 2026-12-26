@@ -70,7 +70,7 @@ def test_installer_dry_run_generates_complete_configuration(tmp_path: Path):
             "--site-name",
             "测试 站点",
             "--version",
-            "0.1.15",
+            "0.1.16",
         ],
         env={
             "SOLUNE_ALLOW_REGISTRATION": "true",
@@ -103,7 +103,7 @@ def test_installer_dry_run_generates_complete_configuration(tmp_path: Path):
 
     host_env = (install_dir / ".env").read_text(encoding="utf-8")
     assert "SOLUNE_MODE=docker" in host_env
-    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.15" in host_env
+    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.16" in host_env
     assert "SOLUNE_PORT=18080" in host_env
     assert f"SOLUNE_DATA_DIR={data_dir}" in host_env
     assert f"SOLUNE_MEDIA_DIR={media_dir}" in host_env
@@ -135,9 +135,9 @@ def test_installer_upgrade_preserves_app_env_and_reconfigure_regenerates(tmp_pat
     )
 
     # Re-running without --port keeps existing host settings and upgrades the image tag.
-    second = _run(["--dry-run", "--dir", str(install_dir), "--version", "0.1.15"])
+    second = _run(["--dry-run", "--dir", str(install_dir), "--version", "0.1.16"])
     assert second.returncode == 0, second.stderr
-    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.15" in (install_dir / ".env").read_text(encoding="utf-8")
+    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.16" in (install_dir / ".env").read_text(encoding="utf-8")
     assert "SOLUNE_PORT=18080" in (install_dir / ".env").read_text(encoding="utf-8")
     assert "SOLUNE_SITE_NAME=手工修改" in app_env.read_text(encoding="utf-8")
     assert "保留现有应用配置" in second.stdout
@@ -248,7 +248,7 @@ def test_installer_systemd_dry_run_generates_unit_and_host_config(tmp_path: Path
             "--site-name",
             "测试 站点",
             "--version",
-            "0.1.15",
+            "0.1.16",
             "--source",
             "release",
             "--index-url",
@@ -264,7 +264,7 @@ def test_installer_systemd_dry_run_generates_unit_and_host_config(tmp_path: Path
     for line in (
         "SOLUNE_MODE=systemd",
         "SOLUNE_SOURCE=release",
-        "SOLUNE_VERSION=0.1.15",
+        "SOLUNE_VERSION=0.1.16",
         "SOLUNE_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple",
         "SOLUNE_PORT=18080",
         f"SOLUNE_DATA_DIR={data_dir}",
@@ -343,7 +343,7 @@ def test_installer_systemd_validates_inputs_and_mode_conflicts(tmp_path: Path):
             "--port",
             "18080",
             "--version",
-            "0.1.15",
+            "0.1.16",
         ]
     )
     assert generated.returncode == 0, generated.stderr
@@ -373,7 +373,7 @@ def test_installer_systemd_uninstall_dry_run_reports_service_and_runtime_paths(t
             "--port",
             "18080",
             "--version",
-            "0.1.15",
+            "0.1.16",
         ]
     )
     assert generated.returncode == 0, generated.stderr
@@ -690,9 +690,9 @@ def test_installer_env_driven_install_permissions_and_env_filtering(tmp_path: Pa
 
 def test_installer_docker_image_upgrade_rules(tmp_path: Path):
     stack = tmp_path / "image-stack"
-    first = _run(["--dry-run", "--dir", str(stack), "--version", "0.1.15"])
+    first = _run(["--dry-run", "--dir", str(stack), "--version", "0.1.16"])
     assert first.returncode == 0, first.stderr
-    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.15" in (stack / ".env").read_text(encoding="utf-8")
+    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.16" in (stack / ".env").read_text(encoding="utf-8")
 
     upgraded = _run(["--dry-run", "--dir", str(stack)])
     assert upgraded.returncode == 0, upgraded.stderr
@@ -706,9 +706,9 @@ def test_installer_docker_image_upgrade_rules(tmp_path: Path):
     assert preserved.returncode == 0, preserved.stderr
     assert "SOLUNE_IMAGE=registry.example/solune:custom" in (stack / ".env").read_text(encoding="utf-8")
 
-    explicit = _run(["--dry-run", "--dir", str(stack), "--version", "0.1.15"])
+    explicit = _run(["--dry-run", "--dir", str(stack), "--version", "0.1.16"])
     assert explicit.returncode == 0, explicit.stderr
-    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.15" in (stack / ".env").read_text(encoding="utf-8")
+    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.16" in (stack / ".env").read_text(encoding="utf-8")
 
     empty_image = _run(["--dry-run", "--dir", str(stack), "--image", ""])
     assert empty_image.returncode != 0
@@ -746,7 +746,7 @@ printf '%s\\n' "$*" >> "{curl_log}"
 if [ -n "${{FAKE_HEALTH_JSON:-}}" ]; then
   printf '%s\\n' "$FAKE_HEALTH_JSON"
 else
-  printf '%s\\n' '{{"status":"ok","version":"0.1.15"}}'
+  printf '%s\\n' '{{"status":"ok","version":"0.1.16"}}'
 fi
 """,
     )
@@ -773,7 +773,7 @@ fi
             "--port",
             "18100",
             "--version",
-            "0.1.15",
+            "0.1.16",
             "--data-dir",
             str(data_dir),
             "--media-dir",
@@ -822,7 +822,7 @@ fi
             "--port",
             "18101",
             "--version",
-            "0.1.15",
+            "0.1.16",
             "--data-dir",
             str(tmp_path / "mismatch-data"),
             "--media-dir",
@@ -953,3 +953,131 @@ exit 0
     assert f"{tmp_path / 'venv' / 'bin' / 'solune'} create-admin --username admin" in args
     assert "--password-stdin" in args
     assert password not in args
+
+
+def test_installer_v0116_input_validation_systemd_hardening_and_lan_ip(tmp_path: Path):
+    env_cases = [
+        ({"SOLUNE_BASE_PATH": "relative"}, "SOLUNE_BASE_PATH 语法不合法"),
+        ({"SOLUNE_BASE_PATH": "/a/../b"}, "不能包含 .、.. 路径段"),
+        ({"SOLUNE_ALLOW_REGISTRATION": "maybe"}, "必须是布尔值"),
+        ({"SOLUNE_CAST_ENABLED": "nope"}, "必须是布尔值"),
+        ({"SOLUNE_HWACCEL": "bogus"}, "SOLUNE_HWACCEL 取值不合法"),
+        ({"SOLUNE_TRANSCODE_MAX_CONCURRENT": "0"}, "SOLUNE_TRANSCODE_MAX_CONCURRENT"),
+        ({"SOLUNE_TRANSCODE_MAX_CONCURRENT": "abc"}, "SOLUNE_TRANSCODE_MAX_CONCURRENT"),
+    ]
+    for index, (extra, message) in enumerate(env_cases):
+        result = _run(["--dry-run", "--dir", str(tmp_path / f"bad-env-{index}")], env=extra)
+        assert result.returncode != 0, extra
+        assert message in result.stderr, (extra, result.stderr)
+
+    for target in ("/etc/solune", "/usr/local/solune", "/proc/solune"):
+        result = _run(["--dry-run", "--dir", target])
+        assert result.returncode != 0, target
+        assert "系统目录" in result.stderr, (target, result.stderr)
+
+    install_dir = tmp_path / "hardened"
+    generated = _run(["--mode", "systemd", "--dry-run", "--dir", str(install_dir), "--port", "18080"])
+    assert generated.returncode == 0, generated.stderr
+    unit = (install_dir / "solune.service").read_text(encoding="utf-8")
+    for needle in (
+        "ProtectKernelLogs=true",
+        "ProtectClock=true",
+        "ProtectHostname=true",
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+        "CapabilityBoundingSet=",
+        "AmbientCapabilities=",
+        "RestrictNamespaces=true",
+        "RestrictRealtime=true",
+        "UMask=0077",
+    ):
+        assert needle in unit, needle
+    script = SCRIPT.read_text(encoding="utf-8")
+    assert "ensure_bubblewrap" in script and "bubblewrap" in script
+    assert script.count("--proto-redir '=https'") >= 4
+
+    funcs = _install_functions(tmp_path)
+    fake_bin = tmp_path / "lan-bin"
+    fake_bin.mkdir()
+    _write_exec(fake_bin / "ip", "#!/usr/bin/env bash\nexit 1\n")
+    _write_exec(fake_bin / "hostname", "#!/usr/bin/env bash\necho '172.16.5.9 169.254.1.2'\n")
+    env = _clean_env({"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"})
+    harness = f'set -Eeuo pipefail\nsource "{funcs}"\ndetect_lan_ip\n'
+    detected = subprocess.run(["bash", "-c", harness], env=env, capture_output=True, text=True, timeout=60)
+    assert detected.returncode == 0, detected.stderr
+    assert detected.stdout.strip() == "172.16.5.9"
+
+
+def test_installer_v0116_uninstall_tolerates_bad_config_and_unmanaged_preview(tmp_path: Path):
+    stack = tmp_path / "broken-stack"
+    stack.mkdir()
+    (stack / ".env").write_text(
+        "\n".join(
+            [
+                "# Solune installer managed file (do not remove this marker)",
+                "# Solune host configuration (managed by install.sh)",
+                "SOLUNE_MODE=systemd",
+                "SOLUNE_PORT=not-a-port",
+                "SOLUNE_DATA_DIR=/tmp/solune-data",
+                "SOLUNE_MEDIA_DIR=/tmp/solune-media",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (stack / "app.env").write_text(
+        "# Solune installer managed file (do not remove this marker)\nSOLUNE_SITE_NAME=测试\n",
+        encoding="utf-8",
+    )
+    preview = stack / "solune.service"
+    preview.write_text("[Unit]\nDescription=custom preview\n", encoding="utf-8")
+
+    result = _run(["--uninstall", "--dry-run", "--dir", str(stack)])
+    assert result.returncode == 0, result.stderr
+    assert "将保留该文件" in result.stderr
+    assert "端口无效" in result.stderr
+    assert "将停止并禁用" in result.stdout
+    assert preview.is_file() and "custom preview" in preview.read_text(encoding="utf-8")
+
+
+def test_installer_v0116_docker_uninstall_removes_container_without_compose(tmp_path: Path):
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    docker_log = tmp_path / "docker.log"
+    _write_exec(fake_bin / "id", "#!/usr/bin/env bash\necho 0\n")
+    _write_exec(
+        fake_bin / "docker",
+        f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "{docker_log}"
+exit 0
+""",
+    )
+    stack = tmp_path / "orphan-stack"
+    stack.mkdir()
+    data_dir = stack / "data"
+    media_dir = stack / "media"
+    (stack / ".env").write_text(
+        "\n".join(
+            [
+                "# Solune installer managed file (do not remove this marker)",
+                "SOLUNE_MODE=docker",
+                "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.16",
+                "SOLUNE_PORT=18180",
+                f"SOLUNE_DATA_DIR={data_dir}",
+                f"SOLUNE_MEDIA_DIR={media_dir}",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (stack / "app.env").write_text(
+        "# Solune installer managed file (do not remove this marker)\nSOLUNE_SITE_NAME=测试\n",
+        encoding="utf-8",
+    )
+    env = _clean_env({"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"})
+    result = _run(["--uninstall", "--dir", str(stack)], env=env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    log = docker_log.read_text(encoding="utf-8")
+    assert "inspect solune" in log
+    assert "rm -f solune" in log
+    assert not (stack / ".env").exists()
+    assert not (stack / "app.env").exists()

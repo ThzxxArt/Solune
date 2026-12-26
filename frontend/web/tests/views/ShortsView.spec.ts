@@ -225,6 +225,18 @@ describe('ShortsView', () => {
     expect(wrapper.find('.shorts-index').text()).toBe('3 / 3')
   })
 
+  it('does not start playback when unmounted while loading items', async () => {
+    let resolveItems!: (value: any) => void
+    const { wrapper } = await mountView(defaultApi({ items: () => new Promise((r) => (resolveItems = r)) }))
+    await flushPromises()
+    expect(resolveItems).toBeTypeOf('function')
+    wrapper.unmount()
+    resolveItems({ items: shorts })
+    await flushPromises()
+    await flushPromises()
+    expect(mockedApi).not.toHaveBeenCalledWith('/playback/decide', expect.anything())
+  })
+
   it('falls back for missing author/overview and defaults progress styles', async () => {
     const single: Item = { id: 'only', kind: 'short_video', title: '唯一', extra: {} }
     const { wrapper } = await mountView(

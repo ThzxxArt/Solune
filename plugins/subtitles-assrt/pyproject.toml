@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-subtitles-assrt"
-version = "0.1.15"
+version = "0.1.16"
 description = "Assrt (伪射手) subtitle search provider for Solune"
 requires-python = ">=3.13"
 license = "MIT"

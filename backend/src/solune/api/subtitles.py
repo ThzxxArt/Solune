@@ -20,6 +20,7 @@ from .media import resolve_external_subtitle_path
 router = APIRouter(tags=["subtitles"])
 
 MAX_TRANSLATION_BYTES = 5 * 1024 * 1024
+TRANSLATE_TIMEOUT_SECONDS = 60.0
 
 
 class SubtitleDownloadRequest(BaseModel):
@@ -122,24 +123,32 @@ async def translate_subtitle(
     cache_path: Path = cache_dir / f"{stream.id}_{safe_lang}_{stamp}.vtt"
     if cache_path.is_file() and not body.force:
         try:
-            with contextlib.suppress(OSError):
+            raw_cached = await asyncio.to_thread(cache_path.read_bytes)
+            if len(raw_cached) > MAX_TRANSLATION_BYTES:
+                with contextlib.suppress(OSError):
+                    cache_path.unlink()
+            elif raw_cached:
                 return {
-                    "vtt": await asyncio.to_thread(cache_path.read_text, encoding="utf-8"),
+                    "vtt": raw_cached.decode("utf-8", errors="replace"),
                     "language": body.targetLanguage,
                     "provider": "cache",
                     "cached": True,
                 }
-        except Exception:
+        except OSError:
             pass
     vtt = await ctx.subtitle_search.load_stream_vtt(db, stream)
     if not vtt:
         raise api_error(422, "subtitle_missing", "字幕内容不可用或无法提取")
+    if len(vtt.encode("utf-8", errors="replace")) > MAX_TRANSLATION_BYTES:
+        raise api_error(422, "subtitle_too_large", "字幕内容超过 5 MiB 大小限制")
     provider_name = ""
     translated: str | None = None
     provider_errors = 0
     for name, impl in providers:
         try:
-            value = await impl.translate_vtt(vtt, body.targetLanguage)
+            value = await asyncio.wait_for(
+                impl.translate_vtt(vtt, body.targetLanguage), timeout=TRANSLATE_TIMEOUT_SECONDS
+            )
         except Exception:
             provider_errors += 1
             continue

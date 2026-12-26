@@ -235,6 +235,7 @@ describe('usePartyStore', () => {
     expect(party.connected).toBe(true)
     socket.serverClose()
     expect(party.connected).toBe(false)
+    party.leave()
   })
 
   it('resolves join false when socket errors or closes before opening', async () => {
@@ -394,5 +395,49 @@ describe('usePartyStore', () => {
     expect(party.connected).toBe(true)
     socket.serverClose()
     expect(party.connected).toBe(false)
+    party.leave()
+  })
+
+  it('automatically reconnects after an unexpected close and requests a fresh sync', async () => {
+    vi.useFakeTimers()
+    const party = usePartyStore(pinia)
+    const joined = party.join('abc', 'u1')
+    await Promise.resolve()
+    await Promise.resolve()
+    const first = FakeWebSocket.instances[0]
+    first.open()
+    await expect(joined).resolves.toBe(true)
+    first.sent.length = 0
+    first.serverClose()
+    expect(party.connected).toBe(false)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    const second = FakeWebSocket.instances[1]
+    expect(second.readyState).toBe(FakeWebSocket.OPEN)
+    expect(party.connected).toBe(true)
+    expect(second.sent).toContain(JSON.stringify({ type: 'sync_request' }))
+    party.leave()
+    expect(party.connected).toBe(false)
+  })
+
+  it('does not reconnect after an explicit leave or an expired room close code', async () => {
+    vi.useFakeTimers()
+    const party = usePartyStore(pinia)
+    await party.join('abc', 'u1')
+    const first = FakeWebSocket.instances[0]
+    first.serverClose()
+    party.leave()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+
+    await party.join('abc', 'u1')
+    const second = FakeWebSocket.instances[1]
+    second.onclose?.({ code: 4404 } as CloseEvent)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    party.leave()
   })
 })

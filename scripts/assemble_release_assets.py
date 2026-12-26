@@ -38,6 +38,14 @@ def _sha256(path: Path) -> str:
 
 def assemble(input_dir: Path, output_dir: Path, version: str, *, require_ios: bool) -> list[str]:
     errors: list[str] = []
+    input_resolved = input_dir.resolve()
+    output_resolved = output_dir.resolve()
+    if (
+        output_resolved == input_resolved
+        or output_resolved in input_resolved.parents
+        or input_resolved in output_resolved.parents
+    ):
+        return ["output directory must not overlap the input directory"]
     files = sorted(path for path in input_dir.rglob("*") if path.is_file())
     if not files:
         return [f"no files found under {input_dir}"]

@@ -246,8 +246,16 @@ class WebdavBackend(RemoteCacheBackend):
             response = self._propfind(current, depth="1")
             if response.status_code not in (200, 207):
                 raise RuntimeError(f"WebDAV PROPFIND 失败（HTTP {response.status_code}）")
+            body = getattr(response, "content", None)
+            if isinstance(body, (bytes, bytearray)) and len(body) > 8 * 1024 * 1024:
+                raise RuntimeError("WebDAV 目录响应超过 8 MiB 大小限制")
+            text = (
+                body.decode("utf-8", errors="replace")
+                if isinstance(body, (bytes, bytearray))
+                else response.text
+            )
             try:
-                entries = parse_multistatus(response.text, current, root_path_part)
+                entries = parse_multistatus(text, current, root_path_part)
             except ValueError as exc:
                 raise RuntimeError(str(exc)) from exc
             for absolute, rel, is_collection, size, mtime in entries:

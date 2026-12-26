@@ -169,19 +169,18 @@ def verify(dist: Path, repo: Path, version: str) -> list[str]:
                 names = archive.getnames()
                 if not any(n.endswith("/pyproject.toml") for n in names):
                     errors.append(f"{expected_sdist}: pyproject.toml missing")
-                for item in (
-                    "/src/solune/_static/web/index.html",
-                    "/src/solune/_static/admin/index.html",
-                    "/src/solune/migrations/env.py",
-                    "/src/solune_plugin_sdk/py.typed",
-                ):
-                    if not any(n.endswith(item) for n in names):
+                for item in REQUIRED_SOLUNE_ASSETS:
+                    if not any(n.endswith("/src/" + item) for n in names):
                         errors.append(f"{expected_sdist}: missing {item}")
                 for _entry_name, module, _entry_value in plugins:
                     if not any(n.endswith(f"/src/{module}/solune-plugin.toml") for n in names):
                         errors.append(f"{expected_sdist}: missing manifest for {module}")
                     if not any(n.endswith(f"/src/{module}/__init__.py") for n in names):
                         errors.append(f"{expected_sdist}: missing plugin module {module}")
+                    if module == "solune_example_hello_ui" and not any(
+                        n.endswith(f"/src/{module}/ui/entry.js") for n in names
+                    ):
+                        errors.append(f"{expected_sdist}: missing bundled ui/entry.js")
         except tarfile.TarError:
             errors.append(f"{expected_sdist}: invalid tar archive")
 

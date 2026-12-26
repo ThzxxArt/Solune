@@ -265,7 +265,7 @@ class ProcessRpc:
                     process.kill()
                 return
             if not line:
-                reason = "插件进程已退出"
+                reason = self._failed_reason or "插件进程已退出"
                 self._failed_reason = reason
                 self._fail_pending(RuntimeError(reason))
                 return
@@ -299,6 +299,21 @@ class ProcessRpc:
                 future.set_exception(exc)
         self._pending.clear()
 
+    async def _abort_worker(self, reason: str) -> None:
+        """Mark the worker unusable after a timed-out call and terminate it."""
+
+        self._failed_reason = reason
+        self._fail_pending(RuntimeError(reason))
+        process = self.process
+        if process is not None and process.returncode is None:
+            with contextlib.suppress(Exception):
+                if process.stdin is not None:
+                    process.stdin.close()
+            with contextlib.suppress(Exception):
+                process.kill()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(process.wait(), timeout=2.0)
+
     async def call(
         self,
         method: str,
@@ -330,7 +345,9 @@ class ProcessRpc:
             return await asyncio.wait_for(future, timeout=timeout)
         except TimeoutError:
             self._pending.pop(request_id, None)
-            raise RuntimeError(f"插件调用 {method} 超时") from None
+            reason = f"插件调用 {method} 超时"
+            await self._abort_worker(reason)
+            raise RuntimeError(reason) from None
         except BaseException:
             # Caller cancellation must not leave a stale pending future behind until close().
             self._pending.pop(request_id, None)

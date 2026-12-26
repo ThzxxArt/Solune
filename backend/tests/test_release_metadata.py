@@ -181,3 +181,31 @@ def test_single_package_asset_assembly_rejects_extra_python_distributions(tmp_pa
     )
     assert result.returncode != 0
     assert "expected 1 Python wheel" in result.stderr
+
+
+def test_release_asset_assembly_rejects_overlapping_directories(tmp_path: Path):
+    input_dir = tmp_path / "dist"
+    _write_fake_assets(input_dir, VERSION)
+    before = sorted(path.name for path in input_dir.rglob("*") if path.is_file())
+    same = _run_script(
+        "assemble_release_assets.py",
+        "--input",
+        str(input_dir),
+        "--output",
+        str(input_dir),
+        "--version",
+        VERSION,
+    )
+    assert same.returncode != 0 and "overlap" in same.stderr
+    after = sorted(path.name for path in input_dir.rglob("*") if path.is_file())
+    assert after == before
+    nested = _run_script(
+        "assemble_release_assets.py",
+        "--input",
+        str(input_dir),
+        "--output",
+        str(input_dir / "release"),
+        "--version",
+        VERSION,
+    )
+    assert nested.returncode != 0 and "overlap" in nested.stderr

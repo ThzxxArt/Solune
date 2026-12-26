@@ -50,11 +50,11 @@ final class ServerUrlPolicy {
         if (uri == null || uri.getHost() == null || uri.getScheme() == null) return false;
         if (!"localhost".equalsIgnoreCase(uri.getHost())) return false;
         String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
-        if (!scheme.equals("http") && !scheme.equals("https")) return false;
+        if (!scheme.equals("http")) return false;
         int port = normalizedPort(uri);
-        // The bundled shell is served on the default local origin; a self-hosted Solune
-        // instance such as http://localhost:8000 must never be treated as the trusted shell.
-        return scheme.equals("http") ? port == 80 : port == 443;
+        // The bundled shell is served on the default http://localhost origin; a self-hosted
+        // Solune instance (including https://localhost) must never be treated as the trusted shell.
+        return port == 80;
     }
 
     /** Whether the current page is the bundled offline/error recovery screen. */

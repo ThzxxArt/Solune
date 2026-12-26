@@ -32,6 +32,7 @@ logger = structlog.get_logger("solune.market")
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 60 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 400
+MAX_INDEX_BYTES = 2 * 1024 * 1024
 
 
 class MarketError(ValueError):
@@ -183,6 +184,31 @@ class MarketplaceService:
     def _index_sources(self) -> list[str]:
         return [*self.ctx.settings.market_urls, *self.ctx.settings.market_mirrors]
 
+    async def _fetch_index_body(self, client: httpx.AsyncClient, url: str) -> dict[str, Any]:
+        async with client.stream("GET", url) as response:
+            if response.status_code != 200:
+                raise MarketError(f"HTTP {response.status_code}")
+            try:
+                declared = int(response.headers.get("content-length") or 0)
+            except (TypeError, ValueError):
+                declared = 0
+            if declared > MAX_INDEX_BYTES:
+                raise MarketError("索引超过 2 MiB 大小限制")
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in response.aiter_bytes():
+                size += len(chunk)
+                if size > MAX_INDEX_BYTES:
+                    raise MarketError("索引超过 2 MiB 大小限制")
+                chunks.append(chunk)
+        try:
+            data = json.loads(b"".join(chunks).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise MarketError("索引不是有效的 JSON") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("plugins"), list):
+            raise MarketError("索引格式无效")
+        return data
+
     async def fetch_index(self, force: bool = False) -> dict[str, Any]:
         if not force and self._index is not None and time.monotonic() - self._fetched_at < 30.0:
             return self._index
@@ -193,16 +219,9 @@ class MarketplaceService:
         async with httpx.AsyncClient(timeout=httpx.Timeout(12.0), follow_redirects=True) as client:
             for url in sources:
                 try:
-                    response = await client.get(url)
-                    if response.status_code != 200:
-                        errors.append(f"{url} → HTTP {response.status_code}")
-                        continue
-                    data = response.json()
-                    if not isinstance(data, dict) or not isinstance(data.get("plugins"), list):
-                        errors.append(f"{url} → 索引格式无效")
-                        continue
+                    data = await self._fetch_index_body(client, url)
                 except Exception as exc:
-                    errors.append(f"{url} → {type(exc).__name__}: {exc}")
+                    errors.append(f"{url} → {exc}")
                     continue
                 self._index = data
                 self._index_source = url
@@ -297,20 +316,36 @@ class MarketplaceService:
 
     async def _download_package(self, entry: dict[str, Any]) -> bytes:
         urls: list[str] = []
-        direct = entry.get("download_url") or entry.get("url")
+
+        def _safe_url(raw: Any) -> str | None:
+            text = str(raw or "").strip()
+            if not text:
+                return None
+            try:
+                parsed = httpx.URL(text)
+            except Exception:
+                return None
+            if parsed.scheme not in {"http", "https"} or not parsed.host:
+                raise MarketError(f"插件下载地址不支持该协议：{text[:120]}")
+            return text
+
+        direct = _safe_url(entry.get("download_url") or entry.get("url"))
         if direct:
-            urls.append(str(direct))
+            urls.append(direct)
         path = str(entry.get("path") or "").lstrip("/")
         for mirror in self.ctx.settings.market_mirrors:
             if path:
-                urls.append(mirror.rstrip("/") + "/" + path)
+                candidate = _safe_url(mirror.rstrip("/") + "/" + path)
+                if candidate:
+                    urls.append(candidate)
         extra_mirrors = entry.get("mirrors") or []
         if isinstance(extra_mirrors, str):
             extra_mirrors = [extra_mirrors]
         if isinstance(extra_mirrors, (list, tuple)):
             for extra in extra_mirrors:
-                if isinstance(extra, str) and extra.strip():
-                    urls.append(extra.strip())
+                candidate = _safe_url(extra) if isinstance(extra, str) else None
+                if candidate:
+                    urls.append(candidate)
         if not urls:
             raise MarketError("市场条目缺少下载地址")
         errors: list[str] = []
@@ -323,6 +358,12 @@ class MarketplaceService:
                         if response.status_code != 200:
                             errors.append(f"{url} → HTTP {response.status_code}")
                             continue
+                        try:
+                            declared = int(response.headers.get("content-length") or 0)
+                        except (TypeError, ValueError):
+                            declared = 0
+                        if declared > MAX_ARCHIVE_BYTES:
+                            raise MarketError("插件包超过 20MB 大小限制")
                         async for chunk in response.aiter_bytes():
                             size += len(chunk)
                             if size > MAX_ARCHIVE_BYTES:

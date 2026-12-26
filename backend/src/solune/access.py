@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Library, MediaItem
@@ -113,10 +113,50 @@ async def item_accessible(
     return age_allowed(item, user, public_only=public_only, rating=effective)
 
 
+def _effective_age_condition(limit: int):
+    """SQL condition matching ``effective_age_rating(item) <= limit``.
+
+    A recursive CTE propagates each ancestor's rating down both ``parent_id`` and
+    ``series_id`` links, so list/count queries cannot diverge from the per-item
+    ``item_accessible`` check when a season/series carries the rating while its
+    children keep the default ``0``.
+    """
+
+    max_depth = 32
+    tree = (
+        select(
+            MediaItem.id.label("id"),
+            MediaItem.age_rating.label("rating"),
+            literal(0).label("depth"),
+        )
+        .select_from(MediaItem)
+        .cte("age_tree", recursive=True)
+    )
+    descendant = (
+        select(
+            MediaItem.id.label("id"),
+            case(
+                (tree.c.rating > MediaItem.age_rating, tree.c.rating),
+                else_=MediaItem.age_rating,
+            ).label("rating"),
+            (tree.c.depth + 1).label("depth"),
+        )
+        .select_from(MediaItem)
+        .join(tree, or_(MediaItem.parent_id == tree.c.id, MediaItem.series_id == tree.c.id))
+        .where(tree.c.depth < max_depth)
+    )
+    tree = tree.union_all(descendant)
+    allowed_ids = select(tree.c.id).group_by(tree.c.id).having(func.max(tree.c.rating) <= limit)
+    return MediaItem.id.in_(allowed_ids)
+
+
 def age_condition(user: Any, *, public_only: bool = False):
-    """SQLAlchemy condition limiting items by the viewer's parental setting (or ``None``)."""
+    """SQLAlchemy condition limiting items by the viewer's parental setting (or ``None``).
+
+    Uses the same inherited (series/season) rating rules as :func:`item_accessible`.
+    """
 
     if public_only:
-        return MediaItem.age_rating <= 6
+        return _effective_age_condition(6)
     limit = parental_limit(user)
-    return MediaItem.age_rating <= limit if limit > 0 else None
+    return _effective_age_condition(limit) if limit > 0 else None

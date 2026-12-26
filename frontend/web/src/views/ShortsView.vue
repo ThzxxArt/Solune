@@ -47,6 +47,7 @@ let touchStartX = 0
 let lastTap = 0
 let lastTouchLikeAt = 0
 let requestSeq = 0
+let loadSeq = 0
 let disposeMediaActions: (() => void) | null = null
 
 const current = computed<Item | null>(() => items.value[index.value] || null)
@@ -238,10 +239,13 @@ async function activate(target: number) {
 }
 
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
+  loadingMore.value = false
   error.value = ''
   try {
     if (!libraryStore.loaded) await libraryStore.load()
+    if (seq !== loadSeq) return
     const lib = libraryStore.byKind['short_video']
     if (!lib) {
       items.value = []
@@ -250,20 +254,25 @@ async function load() {
       return
     }
     const res = await api(`/libraries/${lib.id}/items`, { query: { sort: 'recent', page_size: 60 } })
+    if (seq !== loadSeq) return
     items.value = res.items || []
     total.value = res.total ?? items.value.length
     page.value = 1
     try {
       const fav = await api<{ items?: Item[] }>('/me/favorites', { query: { page_size: 100 } })
+      if (seq !== loadSeq) return
       const favIds = new Set((fav.items || []).map((entry) => entry.id))
       liked.value = new Set(items.value.filter((entry) => favIds.has(entry.id)).map((entry) => entry.id))
     } catch {
       /* favorites are optional for the first paint */
     }
+    if (seq !== loadSeq) return
     loading.value = false
     await nextTick()
+    if (seq !== loadSeq) return
     await activate(0)
   } catch (e) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(e)
     loading.value = false
   }
@@ -272,12 +281,14 @@ async function load() {
 async function loadMore(): Promise<boolean> {
   const lib = libraryStore.byKind['short_video']
   if (!lib || loadingMore.value || !hasMore.value) return false
+  const seq = loadSeq
   loadingMore.value = true
   try {
     const nextPage = page.value + 1
     const res = await api(`/libraries/${lib.id}/items`, {
       query: { sort: 'recent', page: nextPage, page_size: 60 },
     })
+    if (seq !== loadSeq) return false
     const existing = new Set(items.value.map((entry) => entry.id))
     const incoming = (res.items || []).filter((entry: Item) => !existing.has(entry.id))
     items.value = [...items.value, ...incoming]
@@ -289,10 +300,11 @@ async function loadMore(): Promise<boolean> {
     }
     return true
   } catch (e) {
+    if (seq !== loadSeq) return false
     ui.toast(errorMessage(e), 'error')
     return false
   } finally {
-    loadingMore.value = false
+    if (seq === loadSeq) loadingMore.value = false
   }
 }
 
@@ -304,7 +316,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  loadSeq += 1
   requestSeq += 1
+  loadingMore.value = false
   finishCurrentPlayback(false)
   destroyMedia()
   clearMediaSession()

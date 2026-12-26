@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import itertools
 import math
 import time
 from collections import OrderedDict
@@ -17,6 +19,8 @@ if TYPE_CHECKING:
 logger = structlog.get_logger("solune.danmaku")
 
 MAX_COMMENTS = 8000
+MAX_PROVIDER_ITEMS = MAX_COMMENTS * 2
+PROVIDER_TIMEOUT_SECONDS = 15.0
 CACHE_TTL = 600.0
 MAX_CACHE_ENTRIES = 128
 
@@ -128,15 +132,15 @@ class DanmakuService:
         succeeded = 0
         for name, impl in providers:
             try:
-                raw_list = await impl.fetch_comments(context)
+                raw_list = await asyncio.wait_for(
+                    impl.fetch_comments(context), timeout=PROVIDER_TIMEOUT_SECONDS
+                )
                 if raw_list is None:
-                    items: list[Any] = []
-                elif isinstance(raw_list, (list, tuple)):
-                    items = list(raw_list)
+                    iterator: Any = iter(())
                 else:
-                    items = list(raw_list)
+                    iterator = iter(raw_list)
                 normalized_items: list[dict[str, Any]] = []
-                for raw in items:
+                for raw in itertools.islice(iterator, MAX_PROVIDER_ITEMS):
                     comment = normalize_comment(raw)
                     if comment is not None:
                         normalized_items.append(comment)

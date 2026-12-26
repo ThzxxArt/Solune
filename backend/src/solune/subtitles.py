@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 SUB_EXTENSIONS = {"srt", "ass", "ssa", "vtt", "sub"}
+MAX_SUBTITLE_BYTES = 5 * 1024 * 1024
 
 
 def _legacy_text_score(text: str) -> int:
@@ -264,9 +265,24 @@ def subtitle_to_ass(content: str, fmt: str, *, title: str = "Solune") -> str:
     return srt_to_ass(content, title=title)
 
 
+def read_subtitle_file(path: str | Path, *, max_bytes: int = MAX_SUBTITLE_BYTES) -> bytes:
+    file = Path(path)
+    try:
+        size = file.stat().st_size
+    except OSError as exc:
+        raise ValueError(f"无法读取字幕文件：{exc}") from exc
+    if size > max_bytes:
+        raise ValueError("字幕文件超过 5 MiB 大小限制")
+    with file.open("rb") as handle:
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("字幕文件超过 5 MiB 大小限制")
+    return data
+
+
 def subtitle_to_ass_file(path: str | Path, fmt: str = "", *, title: str = "Solune") -> str:
     file = Path(path)
-    content = decode_subtitle_bytes(file.read_bytes())
+    content = decode_subtitle_bytes(read_subtitle_file(file))
     if not fmt:
         fmt = file.suffix.lower().lstrip(".")
     return subtitle_to_ass(content, fmt, title=title)
@@ -274,7 +290,7 @@ def subtitle_to_ass_file(path: str | Path, fmt: str = "", *, title: str = "Solun
 
 def subtitle_to_vtt_file(path: str | Path, fmt: str = "") -> str:
     file = Path(path)
-    content = decode_subtitle_bytes(file.read_bytes())
+    content = decode_subtitle_bytes(read_subtitle_file(file))
     if not fmt:
         fmt = file.suffix.lower().lstrip(".")
     return subtitle_to_vtt(content, fmt)

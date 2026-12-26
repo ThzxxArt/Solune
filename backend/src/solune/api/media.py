@@ -28,7 +28,7 @@ from ..models import (
 )
 from ..playback import file_stream_response
 from ..storage import safe_join
-from ..subtitles import subtitle_to_ass_file, subtitle_to_vtt_file
+from ..subtitles import MAX_SUBTITLE_BYTES, subtitle_to_ass_file, subtitle_to_vtt_file
 from .deps import CtxDep, CurrentUser, DbDep, OptionalUser, api_error
 
 router = APIRouter(prefix="/media", tags=["media"])
@@ -95,7 +95,7 @@ async def _image_key_accessible(db: DbDep, key: str, user: object | None) -> boo
                     MediaItem.deleted_at.is_(None),
                     or_(MediaItem.poster == key, MediaItem.backdrop == key, MediaItem.logo == key),
                 )
-                .limit(20)
+                .order_by(MediaItem.id)
             )
         )
         .scalars()
@@ -107,7 +107,7 @@ async def _image_key_accessible(db: DbDep, key: str, user: object | None) -> boo
             return True
     # Cast portraits are stored on Person.avatar and may be fetched by viewers who can
     # access at least one item the person is credited on.
-    person_ids = (await db.execute(select(Person.id).where(Person.avatar == key).limit(20))).scalars().all()
+    person_ids = (await db.execute(select(Person.id).where(Person.avatar == key))).scalars().all()
     if person_ids:
         credited_items = (
             (
@@ -115,7 +115,7 @@ async def _image_key_accessible(db: DbDep, key: str, user: object | None) -> boo
                     select(MediaItem)
                     .join(MediaCredit, MediaCredit.item_id == MediaItem.id)
                     .where(MediaCredit.person_id.in_(person_ids), MediaItem.deleted_at.is_(None))
-                    .limit(40)
+                    .distinct()
                 )
             )
             .scalars()
@@ -230,6 +230,31 @@ def _file_stamp(file: MediaFile) -> str:
     return f"{int(file.size or 0):x}-{int(float(file.mtime or 0) * 1_000_000):x}"
 
 
+class _SubtitleExtractionTooLarge(Exception):
+    pass
+
+
+async def _read_limited_stream(stream: asyncio.StreamReader, limit: int) -> bytes:
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > limit:
+            raise _SubtitleExtractionTooLarge
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _kill_process(proc: asyncio.subprocess.Process) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        proc.kill()
+    with contextlib.suppress(Exception):
+        await proc.wait()
+
+
 async def _extract_embedded_subtitle(
     ctx: CtxDep,
     source: Path,
@@ -240,11 +265,18 @@ async def _extract_embedded_subtitle(
 ) -> str | None:
     if cache_path.is_file():
         try:
-            cached = await asyncio.to_thread(cache_path.read_text, encoding="utf-8")
-        except (OSError, UnicodeError):
-            cached = ""
-        if cached.strip():
-            return cached
+            cached_bytes = await asyncio.to_thread(
+                lambda: cache_path.read_bytes() if cache_path.stat().st_size <= MAX_SUBTITLE_BYTES else b""
+            )
+            if not cached_bytes:
+                with contextlib.suppress(OSError):
+                    cache_path.unlink()
+            else:
+                cached = cached_bytes.decode("utf-8", errors="replace")
+                if cached.strip():
+                    return cached
+        except OSError:
+            pass
 
     args = [
         ctx.settings.ffmpeg,
@@ -272,18 +304,23 @@ async def _extract_embedded_subtitle(
         )
     except (FileNotFoundError, OSError):
         return None
+    if proc.stdout is None:
+        await _kill_process(proc)
+        return None
     try:
-        out, _err = await asyncio.wait_for(proc.communicate(), timeout=25)
+        out = await asyncio.wait_for(
+            _read_limited_stream(proc.stdout, MAX_SUBTITLE_BYTES),
+            timeout=25,
+        )
+        await asyncio.wait_for(proc.wait(), timeout=5)
     except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        await proc.wait()
+        await _kill_process(proc)
+        return None
+    except _SubtitleExtractionTooLarge:
+        await _kill_process(proc)
         return None
     except BaseException:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
+        await _kill_process(proc)
         raise
     if proc.returncode != 0 or not out:
         return None
@@ -321,16 +358,19 @@ async def get_subtitle(
         path = await resolve_external_subtitle_path(ctx, file, stream, db)
         if path is None or not path.is_file():
             raise api_error(404, "subtitle_missing", "外挂字幕文件不存在")
-        if want_ass:
-            text = await asyncio.to_thread(
-                subtitle_to_ass_file, path, stream.format or "", title=file.container or "Solune"
-            )
-            return PlainTextResponse(
-                text,
-                media_type="text/x-ssa; charset=utf-8",
-                headers=_SUBTITLE_CACHE,
-            )
-        text = await asyncio.to_thread(subtitle_to_vtt_file, path, stream.format or "")
+        try:
+            if want_ass:
+                text = await asyncio.to_thread(
+                    subtitle_to_ass_file, path, stream.format or "", title=file.container or "Solune"
+                )
+                return PlainTextResponse(
+                    text,
+                    media_type="text/x-ssa; charset=utf-8",
+                    headers=_SUBTITLE_CACHE,
+                )
+            text = await asyncio.to_thread(subtitle_to_vtt_file, path, stream.format or "")
+        except ValueError:
+            raise api_error(422, "subtitle_too_large", "字幕文件超过 5 MiB 大小限制") from None
         return PlainTextResponse(text, media_type="text/vtt; charset=utf-8", headers=_SUBTITLE_CACHE)
     source = await ctx.storages.path_for(db, file)
     if not source.is_file():

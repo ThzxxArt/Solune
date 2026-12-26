@@ -2,6 +2,27 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.16] - 2026-12-26
+
+内核、插件运行时、一起看同步与一键安装器加固版本：聚焦继承年龄分级过滤一致性、插件 SQL / HTTP / 进程边界与资源上限、在线字幕 / 弹幕 / 推荐提供方超时、字幕文件与内封提取大小限制、市场索引与下载安全、前端竞态与一起看重连同步、安装器卸载与输入校验加固；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **一键安装器校验与卸载**：`validate_app_env_inputs` 增加 `SOLUNE_BASE_PATH` 语法与路径段校验、布尔开关 / `SOLUNE_HWACCEL` 枚举 / 转码并发的取值范围校验；安装 / 数据 / 媒体目录保护扩展到 `/etc`、`/usr`、`/proc`、`/sys` 等系统目录的子目录；`canonical_path` 在缺少 `realpath` 时回退 `readlink -m` / 父目录解析并规范化重复斜杠；所有 GitHub / uv / Docker / Compose 外部下载增加 `--proto '=https' --proto-redir '=https'`。卸载容忍损坏的端口 / 数据目录 / 来源 / 版本配置，未受管的 systemd 预览文件不再阻断卸载（保留文件并警告），Docker 卸载在 `compose.yaml` 缺失时仍通过 `docker rm -f solune` 清理残留容器，并仅接受 Docker Compose v2；`detect_lan_ip` 不再误排除 `172.16/12` 局域网地址。
+- **systemd 单元与服务安装**：新增 `ProtectKernelLogs` / `ProtectClock` / `ProtectHostname` / `RestrictNamespaces` / `RestrictRealtime` / `RestrictAddressFamilies` / 空 `CapabilityBoundingSet` 与 `AmbientCapabilities` / `UMask=0077` 加固；systemd 模式尝试安装 `bubblewrap`（失败仅告警并回退 rlimits）。
+- **访问控制与图片权限**：`age_condition` 改为递归 CTE 沿 `parent_id` 与 `series_id` 传播祖先链最高年龄分级，与 `item_accessible` 的有效分级保持一致；`_image_key_accessible` 不再只检查前 20 个引用条目 / 40 条演职员引用，共享海报或被前序受限条目占用时不再误拒合法用户。
+- **插件运行时、SQL 与 HTTP 边界**：`PluginDB` 额外拒绝 PostgreSQL 服务端文件 / 管理函数（`pg_read_file`、`pg_ls_dir`、`lo_import`、`dblink`、`pg_sleep` 等）与 SQLite 文件 / 扩展函数（`load_extension`、`readfile`、`writefile` 等）；`GuardedHttp` 改为流式读取响应并限制单个响应不超过 16 MiB（同时保留逐跳白名单与跨主机凭据剥离）；`ProcessRpc` 调用超时后标记 worker 不可用、终止子进程并保留超时原因，后续调用立即失败而不再复用卡死 worker。
+- **提供方超时与资源上限**：在线字幕搜索 / 下载、AI 字幕翻译、自然语言搜索助手与相似推荐插件调用增加统一超时；在线字幕下载在解码前拒绝超过 2 MiB 的字节或字符串内容，外挂与翻译字幕文件统一限制 5 MiB；内封字幕 ffmpeg 提取改为分块读取并限制 5 MiB 输出与进程清理；弹幕提供方调用增加 15 秒超时与单项 16,000 条上限后再排序截断 8,000 条；云盘 / WebDAV 响应与投屏设备描述增加大小上限并使用流式读取；市场索引响应限制 2 MiB 并拒绝非 `http(s)` 下载地址。
+- **前端会话与页面竞态**：一起看 store 在非主动断开时按 1s / 2s / 4s / 8s / 15s 退避自动重连并发送 `sync_request`，显式离开或房间失效（4401 / 4403 / 4404）停止重连；播放器在 `ready` 前缓存并延后应用房主同步、使用本地接收时间并对齐服务端 `at` 时钟（偏差超过 30 秒不采用服务端时间）、重连后房主重播当前状态 / 访客重新请求同步、访客就绪跳过本地续播覆盖、切到非放映厅条目自动离开放映厅；`ShortsView` 加载 / 分页与卸载增加序号保护，`CollectionDetailView` 路由切换忽略过期响应；管理侧补全云存储表单英文词典，桌面端下载目标始终限制在下载目录内，Android `ServerUrlPolicy.isLocalPage` 不再将 `https://localhost` 视为受信本地壳。
+- **工程与质量**：CI 顶层增加 `permissions: contents: read`，PyPI Trusted Publishing 增加 `attestations: write`；`verify_release.py` 严格解析 Tauri CSP 指令并校验 iOS 后台音频 / 加密声明，安装器契约新增 systemd 加固与 `bubblewrap` 检查；`verify_python_dist.py` 对 sdist 同步检查全部前端 / 迁移 / SDK / 插件资源；`assemble_release_assets.py` 拒绝输出目录与输入目录重叠，避免误删下载制品。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 的 `solune-desktop` 与三个 `package-lock.json` 统一升级为 `0.1.16`；Android `versionCode 17` / `versionName 0.1.16`，iOS `CURRENT_PROJECT_VERSION 17` / `MARKETING_VERSION 0.1.16`；`deploy/compose.yaml` 默认标签升级为 `0.1.16`。
+- **测试**：新增 `backend/tests/test_v0116_kernel_plugin_improvements.py` 覆盖继承年龄分级 / 共享图片权限、插件 SQL / HTTP 响应上限 / RPC 超时终止、字幕与弹幕超时和大小上限、市场索引与下载协议；扩展 `backend/tests/test_install_script.py`（输入校验、systemd 加固、局域网 IP、损坏配置卸载、无 compose 残留容器清理）与前端一起看重连 / 缓冲同步 / 时钟偏差 / 页面竞态测试；完整后端 / 前端 / E2E / 系统测试与发布记录见 `docs/测试报告.md`。
+
+[0.1.16]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.16
+
 ## [0.1.15] - 2026-12-26
 
 内核、内置插件与一键在线安装器加固与缺陷修复版本：聚焦安装器路径 / 配置归属 / 管理员密码传递安全、插件 SQL 命名空间与进程 / 队列并发可靠性、元数据 / 扫描 / 命名 / 播放容错、字幕路径边界与 API / 前端会话安全；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。

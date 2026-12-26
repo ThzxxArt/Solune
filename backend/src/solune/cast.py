@@ -233,10 +233,32 @@ class CastService:
                     if parsed_location.scheme not in {"http", "https"} or not parsed_location.hostname:
                         continue
                     try:
-                        response = await client.get(location)
-                        if response.status_code != 200 or len(response.text) > 256 * 1024:
-                            continue
-                        device = parse_device_description(response.text, location)
+                        if hasattr(client, "stream"):
+                            async with client.stream("GET", location) as response:
+                                if response.status_code != 200:
+                                    continue
+                                try:
+                                    declared = int(response.headers.get("content-length") or 0)
+                                except (TypeError, ValueError):
+                                    declared = 0
+                                if declared > 256 * 1024:
+                                    continue
+                                chunks: list[bytes] = []
+                                size = 0
+                                async for chunk in response.aiter_bytes():
+                                    size += len(chunk)
+                                    if size > 256 * 1024:
+                                        raise ValueError("device description too large")
+                                    chunks.append(chunk)
+                            text = b"".join(chunks).decode("utf-8", errors="replace")
+                        else:
+                            response = await client.get(location)
+                            if response.status_code != 200:
+                                continue
+                            text = response.text
+                            if len(text.encode("utf-8", errors="replace")) > 256 * 1024:
+                                continue
+                        device = parse_device_description(text, location)
                     except Exception as exc:
                         logger.warning("cast device description failed", location=location, error=str(exc))
                         continue
@@ -256,11 +278,16 @@ class CastService:
             "SOAPACTION": f'"{AVTRANSPORT_TYPE}#{action}"',
         }
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(6.0)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(6.0), follow_redirects=False) as client:
+                if hasattr(client, "stream"):
+                    async with client.stream(
+                        "POST", device.control_url, content=body.encode("utf-8"), headers=headers
+                    ) as response:
+                        return 200 <= response.status_code < 300
                 response = await client.post(
                     device.control_url, content=body.encode("utf-8"), headers=headers
                 )
-            return 200 <= response.status_code < 300
+                return 200 <= response.status_code < 300
         except Exception as exc:
             logger.warning("cast command failed", device=device.name, action=action, error=str(exc))
             return False

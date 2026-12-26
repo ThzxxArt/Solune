@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/verify_release.py
-    python3 scripts/verify_release.py --version 0.1.15
-    python3 scripts/verify_release.py --tag v0.1.15
+    python3 scripts/verify_release.py --version 0.1.16
+    python3 scripts/verify_release.py --tag v0.1.16
     python3 scripts/verify_release.py --print-version
 """
 
@@ -295,7 +295,12 @@ def _native_client_errors(repo: Path) -> list[str]:
         try:
             data = _read_json(tauri_conf)
             csp = str((data.get("app") or {}).get("security", {}).get("csp") or "")
-            if "script-src 'self'" not in csp or "default-src 'self'" not in csp:
+            directives: dict[str, list[str]] = {}
+            for part in csp.split(";"):
+                tokens = part.strip().split()
+                if tokens:
+                    directives[tokens[0].lower()] = tokens[1:]
+            if directives.get("default-src") != ["'self'"] or directives.get("script-src") != ["'self'"]:
                 errors.append("desktop Tauri CSP must keep default-src and script-src restricted to 'self'")
         except ValueError as error:
             errors.append(f"desktop/tauri/src-tauri/tauri.conf.json is invalid JSON: {error}")
@@ -305,10 +310,14 @@ def _native_client_errors(repo: Path) -> list[str]:
         errors.append("iOS Info.plist is missing")
     else:
         text = plist.read_text(encoding="utf-8")
-        if "<key>UIBackgroundModes</key>" not in text or "<string>audio</string>" not in text:
+        if not re.search(
+            r"<key>UIBackgroundModes</key>\s*<array>(?:(?!</array>).)*<string>audio</string>",
+            text,
+            re.S,
+        ):
             errors.append("iOS Info.plist must keep the background audio declaration")
-        if "<key>ITSAppUsesNonExemptEncryption</key>" not in text:
-            errors.append("iOS Info.plist must declare ITSAppUsesNonExemptEncryption")
+        if not re.search(r"<key>ITSAppUsesNonExemptEncryption</key>\s*<false\s*/>", text):
+            errors.append("iOS Info.plist must declare ITSAppUsesNonExemptEncryption as false")
 
     manifest = repo / "frontend" / "web" / "public" / "manifest.webmanifest"
     if not manifest.is_file():

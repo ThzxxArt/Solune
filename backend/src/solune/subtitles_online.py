@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 
 from .metadata import normalize_external_provider
 from .models import ExternalId, MediaFile, MediaItem, MediaStream
-from .subtitles import decode_subtitle_bytes, subtitle_to_vtt
+from .subtitles import decode_subtitle_bytes, read_subtitle_file, subtitle_to_vtt
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 logger = structlog.get_logger("solune.subtitles")
 
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
+PROVIDER_TIMEOUT_SECONDS = 15.0
+DOWNLOAD_TIMEOUT_SECONDS = 30.0
+MAX_PROVIDER_RESULTS = 200
 _FORMAT_BY_EXT = {"vtt": "vtt", "srt": "srt", "ass": "ass", "ssa": "ass"}
 
 
@@ -116,12 +119,16 @@ class SubtitleSearchService:
         searched: list[str] = []
         for name, impl in providers:
             try:
-                found = await impl.search(context)
+                found = await asyncio.wait_for(impl.search(context), timeout=PROVIDER_TIMEOUT_SECONDS)
             except Exception as exc:
                 logger.warning("subtitle provider search failed", provider=name, error=str(exc))
                 continue
             searched.append(name)
-            for entry in found or []:
+            try:
+                found_items = list(found or [])[:MAX_PROVIDER_RESULTS]
+            except TypeError:
+                found_items = []
+            for entry in found_items:
                 if not isinstance(entry, dict):
                     continue
                 try:
@@ -169,11 +176,17 @@ class SubtitleSearchService:
         )
         if file is None:
             raise ValueError("该条目没有可挂载字幕的媒体文件")
-        downloaded = await impl.download(result_id, payload or {})
+        downloaded = await asyncio.wait_for(
+            impl.download(result_id, payload or {}), timeout=DOWNLOAD_TIMEOUT_SECONDS
+        )
         if not isinstance(downloaded, dict):
             raise RuntimeError("字幕提供方返回了无效内容")
         raw = downloaded.get("content")
-        text = decode_subtitle_bytes(raw) if isinstance(raw, bytes) else str(raw or "")
+        if isinstance(raw, (bytes, bytearray)) and len(raw) > MAX_SUBTITLE_BYTES:
+            raise RuntimeError("字幕内容超过 2 MiB 大小限制")
+        if isinstance(raw, str) and len(raw.encode("utf-8", errors="replace")) > MAX_SUBTITLE_BYTES:
+            raise RuntimeError("字幕内容超过 2 MiB 大小限制")
+        text = decode_subtitle_bytes(bytes(raw)) if isinstance(raw, (bytes, bytearray)) else str(raw or "")
         if not text.strip():
             raise RuntimeError("字幕内容为空")
         filename = str(downloaded.get("filename") or f"{provider}_{result_id}.srt")[:255]
@@ -256,7 +269,10 @@ class SubtitleSearchService:
             path = await resolve_external_subtitle_path(self.ctx, file, stream, db)
             if path is None or not path.is_file():
                 return None
-            raw = await asyncio.to_thread(path.read_bytes)
+            try:
+                raw = await asyncio.to_thread(read_subtitle_file, path)
+            except (OSError, ValueError):
+                return None
             return subtitle_to_vtt(decode_subtitle_bytes(raw), stream.format or path.suffix.lstrip("."))
         from .api.media import _extract_embedded_subtitle, _file_stamp
 
@@ -385,7 +401,7 @@ class AssistantService:
     async def interpret(self, query: str) -> dict[str, Any]:
         for name, impl in self.providers():
             try:
-                result = await impl.interpret(query)
+                result = await asyncio.wait_for(impl.interpret(query), timeout=PROVIDER_TIMEOUT_SECONDS)
             except Exception as exc:
                 logger.warning("search assistant failed", provider=name, error=str(exc))
                 continue

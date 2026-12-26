@@ -172,6 +172,27 @@ describe('CollectionDetailView', () => {
     expect(wrapper.find('.meta-edit').exists()).toBe(true)
   })
 
+  it('ignores stale collection responses after navigating to another collection', async () => {
+    let resolveOld!: (value: any) => void
+    let resolveNew!: (value: any) => void
+    const router = await makeTestRouter('/collections/c1')
+    mockedApi.mockImplementation((path: string) => {
+      if (path === '/me/collections/c1') return new Promise((resolve) => (resolveOld = resolve))
+      if (path === '/me/collections/c2') return new Promise((resolve) => (resolveNew = resolve))
+      return Promise.resolve({})
+    })
+    const wrapper = mount(CollectionDetailView, { global: { plugins: [pinia, router] } })
+    await flushPromises()
+    await router.push('/collections/c2')
+    await flushPromises()
+    resolveNew({ collection: makeCollection({ id: 'c2', name: '新片单' }) })
+    await flushPromises()
+    expect(wrapper.find('.collection-hero h1').text()).toBe('新片单')
+    resolveOld({ collection: makeCollection({ id: 'c1', name: '旧片单' }) })
+    await flushPromises()
+    expect(wrapper.find('.collection-hero h1').text()).toBe('新片单')
+  })
+
   it('has no play button when all items are photos', async () => {
     const collection = makeCollection({ items: [photo, { id: 'p2', kind: 'photo.image', title: '图' }], itemCount: 2 })
     const { wrapper } = await mountView(async () => ({ collection }))

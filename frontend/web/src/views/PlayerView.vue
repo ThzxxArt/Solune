@@ -159,6 +159,11 @@ let onlineSubSeq = 0
 let translateSeq = 0
 let finished = false
 let readyHandler: (() => void) | null = null
+let playerReady = false
+let lastPartySync: (PartySync & { itemId?: string }) | null = null
+let partySyncReceivedAt = 0
+let partySyncInitialElapsed = 0
+let applyingRemoteTimer: number | undefined
 let disposeMediaActions: (() => void) | null = null
 const translatedUrls = new Set<string>()
 let attachedVideo: HTMLVideoElement | null = null
@@ -400,6 +405,12 @@ function destroyPlayer() {
     }
   }
   readyHandler = null
+  playerReady = false
+  if (applyingRemoteTimer) {
+    window.clearTimeout(applyingRemoteTimer)
+    applyingRemoteTimer = undefined
+  }
+  applyingRemote = false
   detachVideoListeners()
   if (hls) {
     hls.destroy()
@@ -471,29 +482,61 @@ function applySubtitle(id: string) {
 /* 一起看 (Watch Party)                                                      */
 /* ------------------------------------------------------------------------- */
 
-function applyPartySync(sync: PartySync & { itemId?: string }) {
-  if (sync.itemId && item.value && sync.itemId !== item.value.id) {
-    void router.replace(`/play/${sync.itemId}?party=${party.roomId}`)
-    return
-  }
-  if (party.isHost || !art) return
+function applyPendingPartySync() {
+  const sync = lastPartySync
+  if (!sync || party.isHost || !art || !playerReady) return
+  if (sync.itemId && item.value && sync.itemId !== item.value.id) return
   const video = art.video
+  if (!video) return
   applyingRemote = true
-  const now = Date.now()
-  const at = Number.isFinite(sync.at) ? sync.at : now
-  const target = (sync.positionMs + (sync.paused ? 0 : Math.max(0, now - at))) / 1000
-  if (sync.paused && !video.paused) video.pause()
-  if (!sync.paused && video.paused && video.readyState >= 2) video.play().catch(() => undefined)
-  if (Number.isFinite(video.duration) && video.duration > 0 && Math.abs(video.currentTime - target) > 1.5) {
+  if (applyingRemoteTimer) window.clearTimeout(applyingRemoteTimer)
+  // Prefer an elapsed value derived from the server's `at` timestamp when both clocks are
+  // reasonably aligned, and fall back to local receipt time when the clocks skew apart.
+  const localElapsed = Math.max(0, Date.now() - partySyncReceivedAt)
+  const elapsed = partySyncInitialElapsed + localElapsed
+  const target = (sync.positionMs + (sync.paused ? 0 : elapsed)) / 1000
+  if (sync.paused) {
+    if (!video.paused) video.pause()
+  } else if (video.paused) {
+    video.play().catch(() => undefined)
+  }
+  const duration = Number(video.duration)
+  if (Number.isFinite(duration) && duration > 0) {
+    if (Math.abs((Number(art.currentTime) || 0) - target) > 1.5) {
+      try {
+        art.currentTime = target
+      } catch {
+        video.currentTime = target
+      }
+    }
+  } else if (target > 0) {
     try {
       art.currentTime = target
     } catch {
       video.currentTime = target
     }
   }
-  window.setTimeout(() => {
+  applyingRemoteTimer = window.setTimeout(() => {
+    applyingRemoteTimer = undefined
     applyingRemote = false
   }, 300)
+}
+
+function applyPartySync(sync: PartySync & { itemId?: string }) {
+  lastPartySync = sync
+  const receivedAt = Date.now()
+  partySyncReceivedAt = receivedAt
+  const serverAt = Number(sync.at)
+  partySyncInitialElapsed =
+    Number.isFinite(serverAt) && Math.abs(serverAt - receivedAt) <= 30_000
+      ? Math.max(0, receivedAt - serverAt)
+      : 0
+  if (sync.itemId && item.value && sync.itemId !== item.value.id) {
+    void router.replace(`/play/${sync.itemId}?party=${party.roomId}`)
+    return
+  }
+  if (party.isHost || !art || !playerReady) return
+  applyPendingPartySync()
 }
 
 function queueGuestResync() {
@@ -573,6 +616,9 @@ async function toggleParty() {
 function leaveParty(showToast = false, stripQuery = false) {
   const wasActive = party.active
   party.leave()
+  lastPartySync = null
+  partySyncReceivedAt = 0
+  partySyncInitialElapsed = 0
   showParty.value = false
   chatDraft.value = ''
   if (stripQuery && typeof route.query.party === 'string') {
@@ -1289,11 +1335,15 @@ function mountPlayer(d: PlaybackDecision) {
 
   const player = art
   readyHandler = () => {
+    playerReady = true
     const p = d.progress
     const totalMs = d.source.durationMs || 0
     const resumeQuality = pendingResume && pendingResume.itemId === d.itemId ? pendingResume.seconds : null
     pendingResume = null
-    if (resumeQuality !== null) {
+    const guestFollowingParty = party.active && !party.isHost
+    if (guestFollowingParty) {
+      // The host's latest sync wins over any local resume position.
+    } else if (resumeQuality !== null) {
       player.currentTime = resumeQuality
     } else if (p && !p.finished && p.positionMs > 5000 && (!totalMs || p.positionMs < totalMs - 5000)) {
       player.currentTime = p.positionMs / 1000
@@ -1318,6 +1368,15 @@ function mountPlayer(d: PlaybackDecision) {
     danmakuRenderer?.setComments(danmakuComments.value)
     danmakuRenderer?.setSettings({ ...danmakuSettings.value })
     danmakuRenderer?.start()
+    if (party.active) {
+      if (party.isHost) {
+        const position = Math.max(0, (player.currentTime || 0) * 1000)
+        party.sendControl(player.video?.paused ? 'pause' : 'play', position)
+      } else {
+        applyPendingPartySync()
+        party.requestSync()
+      }
+    }
     wake()
   }
   player.on('ready', readyHandler)
@@ -1424,7 +1483,8 @@ async function load(rawId: string, keepParty = false) {
   await syncCollection(rawId, seq)
   if (seq !== loadSeq) return
   stopActiveCastSilently()
-  if (!keepParty) leaveParty()
+  const keepForParty = party.active ? !party.itemId || party.itemId === rawId : keepParty
+  if (!keepForParty) leaveParty()
   finished = false
   showInfo.value = false
   showSubs.value = false
@@ -1553,7 +1613,22 @@ onBeforeUnmount(() => void leave())
 watch(
   () => route.params.itemId,
   (id) => {
-    if (route.name === 'play' && id) void load(String(id), !!route.query.party || party.active)
+    if (route.name === 'play' && id) {
+      void load(String(id), !!route.query.party || party.active)
+    }
+  },
+)
+
+watch(
+  () => party.connected,
+  (connected) => {
+    if (!connected || !party.active || !art || !playerReady) return
+    if (party.isHost) {
+      const position = Math.max(0, (art.currentTime || 0) * 1000)
+      party.sendControl(art.video?.paused ? 'pause' : 'play', position)
+    } else {
+      party.requestSync()
+    }
   },
 )
 
