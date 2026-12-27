@@ -384,16 +384,30 @@ async def get_me(user: CurrentUser, ctx: CtxDep) -> dict[str, Any]:
 
 
 @router.patch("/me")
-async def update_me(body: UpdateMeRequest, user: CurrentUser, db: DbDep) -> dict[str, Any]:
-    if body.displayName is not None and body.displayName.strip():
-        user.display_name = body.displayName.strip()[:64]
-    if body.preferences is not None:
-        merged = dict(user.preferences or {})
-        merged.update(sanitize_preferences(body.preferences))
-        user.preferences = merged
-    await db.commit()
-    await db.refresh(user)
+async def update_me(body: UpdateMeRequest, user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
+    async with ctx.admin_lock:
+        await _reload_active_user(db, user)
+        if body.displayName is not None and body.displayName.strip():
+            user.display_name = body.displayName.strip()[:64]
+        if body.preferences is not None:
+            # Refresh above so concurrent preference patches merge instead of overwriting each other.
+            merged = dict(user.preferences or {})
+            merged.update(sanitize_preferences(body.preferences))
+            user.preferences = merged
+        await db.commit()
+        await db.refresh(user)
     return {"user": user_public(user)}
+
+
+async def _reload_active_user(db: AsyncSession, user: User) -> None:
+    """Reload the account under ``admin_lock`` so disabled/deleted state cannot slip through."""
+
+    try:
+        await db.refresh(user)
+    except Exception:
+        raise api_error(401, "unauthorized", "登录已失效，请重新登录") from None
+    if user.disabled:
+        raise api_error(401, "unauthorized", "登录已失效，请重新登录")
 
 
 @router.post("/me/password")
@@ -405,16 +419,19 @@ async def change_password(
     ctx: CtxDep,
     db: DbDep,
 ) -> dict[str, Any]:
-    if not await asyncio.to_thread(verify_password, user.password_hash, body.currentPassword):
-        raise api_error(400, "invalid_password", "当前密码不正确")
-    user.password_hash = await asyncio.to_thread(hash_password, body.newPassword)
-    await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
-    await db.execute(delete(ApiKey).where(ApiKey.user_id == user.id))
-    await db.commit()
+    async with ctx.admin_lock:
+        await _reload_active_user(db, user)
+        if not await asyncio.to_thread(verify_password, user.password_hash, body.currentPassword):
+            raise api_error(400, "invalid_password", "当前密码不正确")
+        user.password_hash = await asyncio.to_thread(hash_password, body.newPassword)
+        await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
+        await db.execute(delete(ApiKey).where(ApiKey.user_id == user.id))
+        await db.commit()
+        result = await _issue_tokens(ctx, db, user, request, response, "password-change")
     # Other devices must lose live realtime/party sockets in addition to refresh tokens.
     await ctx.ws.disconnect_user(user.id)
     await ctx.party.disconnect_user(user.id)
-    return await _issue_tokens(ctx, db, user, request, response, "password-change")
+    return result
 
 
 # -- personal API keys ----------------------------------------------------------
@@ -442,26 +459,28 @@ async def list_api_keys(user: CurrentUser, db: DbDep) -> dict[str, Any]:
 
 
 @router.post("/me/api-keys")
-async def create_api_key(body: ApiKeyRequest, user: CurrentUser, db: DbDep) -> dict[str, Any]:
+async def create_api_key(body: ApiKeyRequest, user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
     name = body.name.strip()[:120]
     if not name:
         raise api_error(422, "invalid_name", "API 密钥名称不能为空")
-    existing = int(
-        (
-            await db.execute(select(func.count()).select_from(ApiKey).where(ApiKey.user_id == user.id))
-        ).scalar_one()
-    )
-    if existing >= MAX_API_KEYS_PER_USER:
-        raise api_error(
-            422,
-            "api_key_limit",
-            f"个人 API 密钥数量已达上限（{MAX_API_KEYS_PER_USER}），请先删除不用的密钥",
+    async with ctx.admin_lock:
+        await _reload_active_user(db, user)
+        existing = int(
+            (
+                await db.execute(select(func.count()).select_from(ApiKey).where(ApiKey.user_id == user.id))
+            ).scalar_one()
         )
-    raw, prefix, key_hash = new_api_key()
-    row = ApiKey(user_id=user.id, name=name, prefix=prefix, key_hash=key_hash)
-    db.add(row)
-    await db.commit()
-    await db.refresh(row)
+        if existing >= MAX_API_KEYS_PER_USER:
+            raise api_error(
+                422,
+                "api_key_limit",
+                f"个人 API 密钥数量已达上限（{MAX_API_KEYS_PER_USER}），请先删除不用的密钥",
+            )
+        raw, prefix, key_hash = new_api_key()
+        row = ApiKey(user_id=user.id, name=name, prefix=prefix, key_hash=key_hash)
+        db.add(row)
+        await db.commit()
+        await db.refresh(row)
     return {
         "id": row.id,
         "name": row.name,

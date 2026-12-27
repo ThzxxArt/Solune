@@ -20,7 +20,11 @@ final class ServerUrlPolicy {
         if (host == null || host.isEmpty()) return false;
         if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) return false;
         if (uri.getRawQuery() != null || uri.getRawFragment() != null) return false;
-        if (hasDotSegment(uri.getRawPath())) return false;
+        String rawPath = uri.getRawPath();
+        String decodedPath = uri.getPath();
+        if (hasDotSegment(rawPath) || hasDotSegment(decodedPath) || hasUnsafePathChars(decodedPath)) {
+            return false;
+        }
         int port = uri.getPort();
         return port == -1 || (port >= 1 && port <= 65535);
     }
@@ -133,6 +137,22 @@ final class ServerUrlPolicy {
         String[] parts = rawPath.split("/", -1);
         for (String part : parts) {
             if (part.equals(".") || part.equals("..")) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasUnsafePathChars(String path) {
+        if (path == null || path.isEmpty()) return false;
+        for (int index = 0; index < path.length(); index++) {
+            char ch = path.charAt(index);
+            if (
+                Character.isWhitespace(ch)
+                    || Character.isSpaceChar(ch)
+                    || Character.isISOControl(ch)
+                    || ch == '\\'
+            ) {
+                return true;
+            }
         }
         return false;
     }

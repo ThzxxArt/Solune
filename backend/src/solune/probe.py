@@ -28,6 +28,7 @@ _SUB_CODEC_MAP = {
 _IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "heic", "heif", "avif"}
 MAX_PROBE_BYTES = 4 * 1024 * 1024
 MAX_PROBE_STREAMS = 128
+MAX_DB_INT = 2_147_483_647
 
 
 class _ProbeOutputTooLarge(Exception):
@@ -111,9 +112,10 @@ def _to_int(value: Any) -> int:
     if not math.isfinite(number):
         return 0
     try:
-        return int(number)
+        parsed = int(number)
     except (OverflowError, ValueError):
         return 0
+    return max(-MAX_DB_INT - 1, min(MAX_DB_INT, parsed))
 
 
 def _tags(stream: dict[str, Any]) -> dict[str, Any]:
@@ -122,7 +124,7 @@ def _tags(stream: dict[str, Any]) -> dict[str, Any]:
 
 
 def _lang(stream: dict[str, Any]) -> str:
-    return str(_tags(stream).get("language") or "").strip()
+    return str(_tags(stream).get("language") or "").strip()[:32]
 
 
 def _title(stream: dict[str, Any]) -> str:
@@ -247,8 +249,9 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
         duration_ms = max(0, int(float(fmt.get("duration") or 0) * 1000))
     except (TypeError, ValueError, OverflowError):
         duration_ms = 0
+    duration_ms = min(duration_ms, MAX_DB_INT)
     result = ProbeResult(
-        container=normalize_container(str(fmt.get("format_name") or ""), Path(path).suffix),
+        container=normalize_container(str(fmt.get("format_name") or ""), Path(path).suffix)[:32],
         duration_ms=duration_ms,
         bitrate=_to_int(fmt.get("bit_rate")),
         raw=_probe_raw_summary(data, fmt),
@@ -267,8 +270,8 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
             info = StreamInfo(
                 idx=index,
                 kind="video",
-                codec=str(stream.get("codec_name") or ""),
-                profile=str(stream.get("profile") or ""),
+                codec=str(stream.get("codec_name") or "")[:64],
+                profile=str(stream.get("profile") or "")[:64],
                 width=_to_int(stream.get("width")),
                 height=_to_int(stream.get("height")),
                 bitrate=_to_int(stream.get("bit_rate")),
@@ -277,7 +280,7 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
                 is_default=bool(disposition.get("default")),
             )
             if not result.video_codec:
-                result.video_codec = info.codec
+                result.video_codec = info.codec[:32]
                 result.width = info.width
                 result.height = info.height
             result.streams.append(info)
@@ -286,8 +289,8 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
                 StreamInfo(
                     idx=index,
                     kind="audio",
-                    codec=str(stream.get("codec_name") or ""),
-                    profile=str(stream.get("profile") or ""),
+                    codec=str(stream.get("codec_name") or "")[:64],
+                    profile=str(stream.get("profile") or "")[:64],
                     channels=_to_int(stream.get("channels")),
                     sample_rate=_to_int(stream.get("sample_rate")),
                     bitrate=_to_int(stream.get("bit_rate")),
@@ -297,7 +300,7 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
                 )
             )
         elif ctype == "subtitle":
-            raw_codec = str(stream.get("codec_name") or "").lower()
+            raw_codec = str(stream.get("codec_name") or "").lower()[:64]
             result.streams.append(
                 StreamInfo(
                     idx=index,
@@ -307,13 +310,13 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
                     title=_title(stream),
                     is_default=bool(disposition.get("default")),
                     is_forced=bool(disposition.get("forced")),
-                    format=_SUB_CODEC_MAP.get(raw_codec, raw_codec or "srt"),
+                    format=_SUB_CODEC_MAP.get(raw_codec, raw_codec or "srt")[:16],
                 )
             )
     if not result.audio_codec:
         for info in result.streams:
             if info.kind == "audio":
-                result.audio_codec = info.codec
+                result.audio_codec = info.codec[:32]
                 break
     return result
 
@@ -350,11 +353,11 @@ def read_audio_tags(path: str | Path) -> dict[str, Any]:
             return None
         if isinstance(value, (list, tuple)):
             for entry in value:
-                text = str(entry).strip()
+                text = str(entry).strip()[:512]
                 if text:
                     return text
             return None
-        text = str(value).strip()
+        text = str(value).strip()[:512]
         return text or None
 
     def _number(value: Any) -> int | None:
@@ -376,7 +379,7 @@ def read_audio_tags(path: str | Path) -> dict[str, Any]:
         if isinstance(value, bytes):
             value = value.decode("ascii", "ignore")
         match = re.match(r"\s*(\d+)", str(value))
-        if not match:
+        if not match or len(match.group(1)) > 9:
             return None
         number = int(match.group(1))
         return number if number > 0 else None
@@ -396,6 +399,7 @@ def read_audio_tags(path: str | Path) -> dict[str, Any]:
         duration_ms = int(float(getattr(getattr(audio, "info", None), "length", 0) or 0) * 1000)
     except (TypeError, ValueError, OverflowError):
         duration_ms = 0
+    duration_ms = max(0, min(MAX_DB_INT, duration_ms))
 
     # Album artist (TPE2 / aART / albumartist) groups compilation albums; disc numbers keep
     # multi-disc albums in playback order. MP4 atoms (©nam/©ART/aART/©alb/trkn/disk/©day)

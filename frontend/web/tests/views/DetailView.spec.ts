@@ -273,6 +273,52 @@ describe('DetailView', () => {
     expect(wrapper.find('.detail__load-more').exists()).toBe(false)
   })
 
+  it('ignores stale load-more children after navigating to another item', async () => {
+    let resolveMore!: (v: any) => void
+    const albumA: Item = {
+      id: 'pa1',
+      kind: 'photo',
+      title: '相册甲',
+      childrenTotal: 2,
+      library: { id: 'lib-p', name: '图片库', kind: 'photo', kindInfo: photoKind },
+      children: [{ id: 'p1', kind: 'photo.image', title: '甲一', poster: 'file:a1' }],
+    }
+    const albumB: Item = {
+      id: 'pb1',
+      kind: 'photo',
+      title: '相册乙',
+      childrenTotal: 1,
+      library: { id: 'lib-p', name: '图片库', kind: 'photo', kindInfo: photoKind },
+      children: [{ id: 'b1', kind: 'photo.image', title: '乙一', poster: 'file:b1' }],
+    }
+    const { wrapper, router, push } = await mountDetail(
+      async (path: string) => {
+        if (path === '/items/pa1') return { item: albumA }
+        if (path === '/items/pa1/children') return new Promise((resolve) => (resolveMore = resolve))
+        if (path === '/items/pb1') return { item: albumB }
+        return {}
+      },
+      '/item/pa1',
+      [photoKind],
+    )
+    expect(wrapper.find('.detail__title').text()).toBe('相册甲')
+    await wrapper.find('.detail__load-more button').trigger('click')
+    expect(wrapper.find('.detail__load-more button').attributes('disabled')).toBeDefined()
+    push.mockRestore()
+    await router.push('/item/pb1')
+    await flushPromises()
+    expect(wrapper.find('.detail__title').text()).toBe('相册乙')
+    expect(wrapper.find('.detail__load-more').exists()).toBe(false)
+    resolveMore({
+      items: [{ id: 'p2', kind: 'photo.image', title: '甲二', poster: 'file:a2' }],
+      total: 2,
+    })
+    await flushPromises()
+    expect(wrapper.find('.detail__title').text()).toBe('相册乙')
+    expect(wrapper.findAll('.photo-cell')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('甲二')
+  })
+
   it('handles primary play, favorite toggling and goBack history branches', async () => {
     const { wrapper, push, back } = await mountDetail()
     const ui = useUiStore(pinia)

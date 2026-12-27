@@ -251,7 +251,7 @@ describe('api()', () => {
     fetchMock
       .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
       .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
-    await expect(api('/me')).rejects.toMatchObject({ status: 401 })
+    await expect(api('/me')).rejects.toMatchObject({ status: 401, transient: false })
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(tokenStore.get()).toBe('')
     expect(unauthorized).toHaveBeenCalledTimes(1)
@@ -266,14 +266,14 @@ describe('api()', () => {
       fetchMock
         .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
         .mockRejectedValueOnce(new Error('offline'))
-      await expect(api('/me')).rejects.toMatchObject({ status: 401 })
+      await expect(api('/me')).rejects.toMatchObject({ status: 401, transient: true })
       expect(tokenStore.get()).toBe('still-valid')
       expect(unauthorized).not.toHaveBeenCalled()
 
       fetchMock
         .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
         .mockResolvedValueOnce(mockResponse({ status: 503, json: {} }))
-      await expect(api('/me')).rejects.toMatchObject({ status: 401 })
+      await expect(api('/me')).rejects.toMatchObject({ status: 401, transient: true })
       expect(tokenStore.get()).toBe('still-valid')
       expect(unauthorized).not.toHaveBeenCalled()
     } finally {

@@ -13,7 +13,7 @@ export interface AdminUser {
 
 function isTransientAuthError(error: unknown): boolean {
   const status = Number((error as any)?.status)
-  return status === 0 || status === 429 || status >= 500
+  return status === 0 || status === 429 || status >= 500 || (error as any)?.transient === true
 }
 
 export const useAuthStore = defineStore('auth', () => {

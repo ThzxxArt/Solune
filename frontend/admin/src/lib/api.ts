@@ -31,10 +31,12 @@ export const tokenStore = {
 export class ApiError extends Error {
   status: number
   code: string
-  constructor(status: number, code: string, message: string) {
+  transient: boolean
+  constructor(status: number, code: string, message: string, transient = false) {
     super(message)
     this.status = status
     this.code = code
+    this.transient = transient
   }
 }
 
@@ -141,8 +143,8 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
   } catch {
     throw new ApiError(0, 'network_error', t('无法连接到 Solune 服务'))
   }
+  let transientRefresh = false
   if (res.status === 401 && auth && requiresRefreshOn401(path)) {
-    let transientRefresh = false
     if (retry) {
       const refreshed = await refreshSessionWithStatus()
       if (refreshed.data) return api<T>(path, { ...options, retry: false })
@@ -175,7 +177,7 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
       tokenStore.clear()
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('solune:admin-unauthorized'))
     }
-    throw new ApiError(res.status, code, message)
+    throw new ApiError(res.status, code, message, transientRefresh)
   }
   if (res.status === 204) return undefined as T
   const text = await res.text()

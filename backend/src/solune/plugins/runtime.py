@@ -550,7 +550,7 @@ class GuardedHttp:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=8.0),
             follow_redirects=False,
-            headers={"User-Agent": "Solune/0.1.20 (+https://github.com/ThzxxArt/Solune)"},
+            headers={"User-Agent": "Solune/0.1.21 (+https://github.com/ThzxxArt/Solune)"},
         )
 
     def is_allowed(self, url: str) -> bool:

@@ -181,6 +181,7 @@ let seasonSeq = 0
 let subscriptionSeq = 0
 let collectionsSeq = 0
 let collectionOpSeq = 0
+let childMoreSeq = 0
 const favoriteBusy = ref(false)
 const photoImages = computed<LightboxImage[]>(() => {
   const current = item.value
@@ -279,6 +280,9 @@ async function load(id: string) {
   seasonDetail.value = null
   seasonError.value = ''
   loadingMoreChildren.value = false
+  favoriteBusy.value = false
+  subscriptionBusy.value = false
+  childMoreSeq += 1
   subscriptionSeq += 1
   subscription.value = false
   try {
@@ -457,20 +461,23 @@ function primaryPlay() {
 async function loadMoreChildren() {
   const owner = childrenOwner.value
   if (!owner || loadingMoreChildren.value || !hasMoreChildren.value) return
+  const seq = loadSeq
+  const token = ++childMoreSeq
   loadingMoreChildren.value = true
   try {
     const offset = owner.children?.length || 0
     const res = await api<{ items: Item[]; total: number }>(`/items/${owner.id}/children`, {
       query: { offset, page_size: 100 },
     })
+    if (seq !== loadSeq || token !== childMoreSeq || childrenOwner.value !== owner) return
     const existingIds = new Set((owner.children || []).map((child) => child.id))
     const incoming = (res.items || []).filter((child) => !existingIds.has(child.id))
     owner.children = [...(owner.children || []), ...incoming]
     owner.childrenTotal = incoming.length ? (res.total ?? owner.children.length) : owner.children.length
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (seq === loadSeq && token === childMoreSeq) ui.toast(errorMessage(e), 'error')
   } finally {
-    loadingMoreChildren.value = false
+    if (token === childMoreSeq) loadingMoreChildren.value = false
   }
 }
 

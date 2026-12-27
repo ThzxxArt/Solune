@@ -54,7 +54,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function isAuthFailure(error: unknown): boolean {
-    return error instanceof ApiError && (error.status === 401 || error.status === 403)
+    return error instanceof ApiError && (error.status === 401 || error.status === 403) && !error.transient
   }
 
   function deviceName(): string {

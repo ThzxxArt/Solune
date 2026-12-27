@@ -43,8 +43,11 @@ class Settings(BaseSettings):
         text = text.rstrip("/")
         if text == "/":
             return ""
-        if not _BASE_PATH_RE.fullmatch(text) or "//" in text or ".." in text.split("/"):
-            raise ValueError("SOLUNE_BASE_PATH 只能包含字母、数字、点、下划线、短横线和 ~，且不能包含 ..")
+        parts = text.split("/")
+        if not _BASE_PATH_RE.fullmatch(text) or "//" in text or any(part in {".", ".."} for part in parts):
+            raise ValueError(
+                "SOLUNE_BASE_PATH 只能包含字母、数字、点、下划线、短横线和 ~，且不能包含 . 或 .. 路径段"
+            )
         return text
 
     # Plugin marketplace: signed index sources, optional mirrors and the trusted Ed25519 public key (base64 / hex).

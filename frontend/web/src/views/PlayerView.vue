@@ -604,6 +604,7 @@ async function toggleParty() {
     showSkip.value = false
     party.setSyncHandler(applyPartySync)
     const roomId = await party.create(d.itemId, auth.user?.id || '')
+    if (!roomId || !party.active) return
     showParty.value = true
     ui.toast(t('放映厅 {roomId} 已创建，把链接发给朋友一起看吧', { roomId }), 'success', 3200)
   } catch (e) {

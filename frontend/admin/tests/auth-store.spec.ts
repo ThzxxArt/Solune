@@ -141,6 +141,28 @@ describe('stores/auth', () => {
     }
   })
 
+  it('keeps the token when /auth/me returns 401 after a transient refresh failure', async () => {
+    mocks.tokenStore.get.mockReturnValue('tok')
+    const expired = Object.assign(new Error('expired'), { status: 401, transient: true })
+    mocks.api.mockRejectedValueOnce(expired).mockResolvedValueOnce({ user: adminUser })
+    const restored = vi.fn()
+    window.addEventListener('solune:admin-session-restored', restored)
+    const auth = useAuthStore()
+    try {
+      await auth.bootstrap()
+      expect(mocks.tokenStore.clear).not.toHaveBeenCalled()
+      expect(mocks.refreshSession).not.toHaveBeenCalled()
+      expect(auth.user).toBeNull()
+      expect(auth.ready).toBe(true)
+
+      window.dispatchEvent(new Event('online'))
+      await vi.waitFor(() => expect(auth.user).toEqual(adminUser))
+      expect(restored).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('solune:admin-session-restored', restored)
+    }
+  })
+
   it('recovers a transient refresh failure online and cancels pending retry on logout', async () => {
     mocks.tokenStore.get.mockReturnValue('')
     mocks.refreshSessionWithStatus.mockResolvedValueOnce({ data: null, transient: true })

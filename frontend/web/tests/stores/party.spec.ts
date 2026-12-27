@@ -466,6 +466,105 @@ describe('usePartyStore', () => {
     expect(party.connected).toBe(false)
   })
 
+  it('ignores a stale ticket result when a newer join takes over the room', async () => {
+    const party = usePartyStore(pinia)
+    let resolveFirst!: (value: { ticket: string }) => void
+    let ticketCalls = 0
+    mockedApi.mockImplementation((path: string) => {
+      if (path === '/ws/ticket') {
+        ticketCalls += 1
+        if (ticketCalls === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        return Promise.resolve({ ticket: 'second' })
+      }
+      return Promise.resolve({})
+    })
+    const first = party.join('ROOM', 'u1')
+    await Promise.resolve()
+    await Promise.resolve()
+    const second = party.join('ROOM', 'u1')
+    await expect(second).resolves.toBe(true)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(party.connected).toBe(true)
+
+    resolveFirst({ ticket: 'late' })
+    await expect(first).resolves.toBe(false)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(party.active).toBe(true)
+    expect(party.connected).toBe(true)
+    expect(party.roomId).toBe('ROOM')
+    expect(party.lastError).toBe('')
+    party.leave()
+  })
+
+  it('ignores a stale ticket error without clearing the newer room', async () => {
+    const party = usePartyStore(pinia)
+    let rejectFirst!: (error: Error) => void
+    let ticketCalls = 0
+    mockedApi.mockImplementation((path: string) => {
+      if (path === '/ws/ticket') {
+        ticketCalls += 1
+        if (ticketCalls === 1) {
+          return new Promise((_resolve, reject) => {
+            rejectFirst = reject
+          })
+        }
+        return Promise.resolve({ ticket: 'second' })
+      }
+      return Promise.resolve({})
+    })
+    const first = party.join('ROOM', 'u1')
+    await Promise.resolve()
+    await Promise.resolve()
+    await expect(party.join('ROOM', 'u1')).resolves.toBe(true)
+    expect(party.connected).toBe(true)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+
+    rejectFirst(new Error('late ticket failure'))
+    await expect(first).resolves.toBe(false)
+    expect(party.active).toBe(true)
+    expect(party.connected).toBe(true)
+    expect(party.roomId).toBe('ROOM')
+    expect(party.lastError).toBe('')
+    party.leave()
+  })
+
+  it('does not reactivate a room when create resolves after leaving', async () => {
+    const party = usePartyStore(pinia)
+    let resolveParty!: (value: any) => void
+    mockedApi.mockImplementation((path: string) => {
+      if (path === '/party') {
+        return new Promise((resolve) => {
+          resolveParty = resolve
+        })
+      }
+      return Promise.resolve({})
+    })
+    const pending = party.create('item-1', 'u1')
+    await Promise.resolve()
+    await Promise.resolve()
+    party.leave()
+    resolveParty({
+      room: {
+        roomId: 'STALE1',
+        itemId: 'item-1',
+        hostId: 'u1',
+        positionMs: 0,
+        paused: true,
+        at: Date.now(),
+        members: [],
+        chats: [],
+      },
+    })
+    await expect(pending).resolves.toBe('')
+    expect(party.active).toBe(false)
+    expect(party.roomId).toBe('')
+    expect(FakeWebSocket.instances).toHaveLength(0)
+  })
+
   it('stops reconnecting when a handshake is rejected with a terminal close code', async () => {
     vi.useFakeTimers()
     const party = usePartyStore(pinia)

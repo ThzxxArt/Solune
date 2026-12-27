@@ -27,10 +27,12 @@ export const usePartyStore = defineStore('party', () => {
 
   let ws: WebSocket | null = null
   let syncHandler: SyncHandler | null = null
-  let pendingOpen: { resolve: (ok: boolean) => void; timer: number } | null = null
+  let pendingOpen: { resolve: (ok: boolean) => void; timer: number; seq: number } | null = null
   let reconnectTimer: number | undefined
   let reconnectAttempts = 0
   let terminalCode = 0
+  let openSeq = 0
+  let actionSeq = 0
   const RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 15000]
   const TERMINAL_CLOSE_CODES = [4401, 4403, 4404]
 
@@ -53,13 +55,12 @@ export const usePartyStore = defineStore('party', () => {
     }, delay)
   }
 
-  function settlePending(ok: boolean) {
+  function settlePending(ok: boolean, forSeq?: number) {
     const pending = pendingOpen
+    if (!pending || (forSeq !== undefined && pending.seq !== forSeq)) return
     pendingOpen = null
-    if (pending) {
-      window.clearTimeout(pending.timer)
-      pending.resolve(ok)
-    }
+    window.clearTimeout(pending.timer)
+    pending.resolve(ok)
   }
 
   const invitePath = computed(() => (roomId.value && itemId.value ? `/play/${itemId.value}?party=${roomId.value}` : ''))
@@ -129,6 +130,7 @@ export const usePartyStore = defineStore('party', () => {
   }
 
   function closeSocket(resetBackoff = true) {
+    openSeq += 1
     settlePending(false)
     if (resetBackoff) clearReconnect(true)
     if (ws) {
@@ -143,22 +145,34 @@ export const usePartyStore = defineStore('party', () => {
   }
 
   async function openSocket(reconnecting = false): Promise<boolean> {
+    const seq = ++openSeq
+    // Any previous handshake / socket is superseded by this attempt.
+    settlePending(false)
+    if (ws) {
+      discardSocket(ws)
+      ws = null
+      connected.value = false
+    }
     let ticket: { ticket: string }
     try {
       ticket = await api('/ws/ticket', { method: 'POST' })
     } catch (e) {
-      lastError.value = String((e as any)?.message || '') || t('无法连接放映厅')
+      if (seq === openSeq) {
+        lastError.value = String((e as any)?.message || '') || t('无法连接放映厅')
+      }
       return false
     }
-    if (!active.value || !roomId.value) {
-      // The room was left / changed while the ticket request was in flight.
+    if (seq !== openSeq || !active.value || !roomId.value) {
+      // The room was left / changed or a newer connection attempt superseded this one.
       return false
     }
     let socket: WebSocket
     try {
       socket = new WebSocket(wsUrl(`/party/${roomId.value}/ws?ticket=${encodeURIComponent(ticket.ticket)}`))
     } catch (e) {
-      lastError.value = String((e as any)?.message || '') || t('无法连接放映厅')
+      if (seq === openSeq) {
+        lastError.value = String((e as any)?.message || '') || t('无法连接放映厅')
+      }
       return false
     }
     ws = socket
@@ -181,7 +195,7 @@ export const usePartyStore = defineStore('party', () => {
         terminalCode = closeCode
         clearReconnect(true)
       }
-      settlePending(false)
+      settlePending(false, seq)
       if (terminal) {
         // Stop reconnect and clear the dead room so the panel cannot stay stuck "connecting".
         const reason = terminalCloseMessage(closeCode)
@@ -192,25 +206,30 @@ export const usePartyStore = defineStore('party', () => {
       }
     }
     socket.onerror = () => {
-      if (ws === socket) settlePending(false)
+      if (ws === socket) settlePending(false, seq)
     }
     const opened = await new Promise<boolean>((resolve) => {
       const timer = window.setTimeout(() => {
-        if (pendingOpen?.resolve === resolve) settlePending(false)
+        if (pendingOpen?.seq === seq) settlePending(false)
       }, 5000)
-      pendingOpen = { resolve, timer }
+      pendingOpen = { resolve, timer, seq }
       socket.onopen = () => {
         if (ws !== socket) {
-          settlePending(false)
+          settlePending(false, seq)
           return
         }
         connected.value = true
         reconnectAttempts = 0
-        settlePending(true)
+        settlePending(true, seq)
         if (reconnecting) socket.send(JSON.stringify({ type: 'sync_request' }))
       }
     })
     if (!opened) {
+      if (seq !== openSeq) {
+        // A newer attempt owns global state; never let a stale failure clear it.
+        discardSocket(socket)
+        return false
+      }
       // A timed-out/errored handshake must not leave a live socket that later starts applying sync.
       if (ws === socket) ws = null
       discardSocket(socket)
@@ -223,7 +242,7 @@ export const usePartyStore = defineStore('party', () => {
       }
       return false
     }
-    return true
+    return seq === openSeq
   }
 
   async function connect(): Promise<boolean> {
@@ -234,13 +253,16 @@ export const usePartyStore = defineStore('party', () => {
 
   async function reconnect(): Promise<boolean> {
     if (!active.value || !roomId.value) return false
+    const action = actionSeq
     terminalCode = 0
     closeSocket(false)
     const ok = await openSocket(true)
+    if (action !== actionSeq) return false
     if (ok) {
       lastError.value = ''
       return true
     }
+    if (action !== actionSeq) return false
     if (terminalCode) {
       // A rejected ticket / inaccessible room is not transient: do not retry forever.
       const reason = lastError.value || t('无法连接放映厅')
@@ -254,6 +276,7 @@ export const usePartyStore = defineStore('party', () => {
 
   /** Create a new room for an item; the caller becomes host. */
   async function create(targetItemId: string, userId: string): Promise<string> {
+    const action = ++actionSeq
     lastError.value = ''
     selfId.value = userId
     let room: PartyRoomSnapshot
@@ -261,9 +284,10 @@ export const usePartyStore = defineStore('party', () => {
       const res = await api('/party', { method: 'POST', body: { itemId: targetItemId } })
       room = res.room as PartyRoomSnapshot
     } catch (e) {
-      leave()
+      if (action === actionSeq) leave()
       throw e
     }
+    if (action !== actionSeq) return ''
     roomId.value = room.roomId
     itemId.value = room.itemId
     hostId.value = room.hostId
@@ -277,6 +301,7 @@ export const usePartyStore = defineStore('party', () => {
     } catch {
       ok = false
     }
+    if (action !== actionSeq) return ''
     if (!ok) {
       const reason = lastError.value || t('无法连接放映厅')
       leave()
@@ -288,11 +313,13 @@ export const usePartyStore = defineStore('party', () => {
 
   /** Join an existing room via its code. */
   async function join(code: string, userId: string): Promise<boolean> {
+    const action = ++actionSeq
     lastError.value = ''
     selfId.value = userId
     roomId.value = code.trim().toUpperCase()
     active.value = true
     const ok = await connect()
+    if (action !== actionSeq) return false
     if (!ok) {
       const reason = lastError.value || t('无法加入放映厅')
       leave()
@@ -326,6 +353,7 @@ export const usePartyStore = defineStore('party', () => {
   }
 
   function leave() {
+    actionSeq += 1
     terminalCode = 0
     clearReconnect(true)
     closeSocket(true)

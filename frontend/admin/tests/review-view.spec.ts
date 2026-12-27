@@ -419,6 +419,55 @@ describe('ReviewView.vue', () => {
     expect(wrapper.findAll('.review-card')).toHaveLength(2)
   })
 
+  it('keeps a newer loading-more state when superseded pagination settles later', async () => {
+    let resolveOldMore: ((v: any) => void) | null = null
+    let resolveNewMore: ((v: any) => void) | null = null
+    const third = {
+      item: { id: 'i3', title: '第三部待定', kind: 'movie', year: 2021 },
+      files: [],
+      candidates: [],
+    }
+    const fourth = {
+      item: { id: 'i4', title: '第四部待定', kind: 'movie', year: 2022 },
+      files: [],
+      candidates: [],
+    }
+    let refreshCalls = 0
+    let moreCalls = 0
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path !== '/admin/review') return {}
+      if (options.query?.offset === 2) {
+        moreCalls += 1
+        const capture = moreCalls === 1 ? (resolve: (v: any) => void) => (resolveOldMore = resolve) : (resolve: (v: any) => void) => (resolveNewMore = resolve)
+        return new Promise(capture)
+      }
+      refreshCalls += 1
+      return { items: entries, total: 4 }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('.review-more button').trigger('click')
+    expect(wrapper.find('.review-more button').attributes('data-loading')).toBe('true')
+
+    await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
+    await flushPromises()
+    expect(refreshCalls).toBeGreaterThanOrEqual(2)
+    await wrapper.find('.review-more button').trigger('click')
+    expect(wrapper.find('.review-more button').attributes('data-loading')).toBe('true')
+    expect(resolveOldMore).not.toBeNull()
+    expect(resolveNewMore).not.toBeNull()
+
+    resolveOldMore!({ items: [third], total: 4 })
+    await flushPromises()
+    expect(wrapper.find('.review-more button').attributes('data-loading')).toBe('true')
+
+    resolveNewMore!({ items: [fourth], total: 4 })
+    await flushPromises()
+    expect(wrapper.findAll('.review-card')).toHaveLength(3)
+    expect(wrapper.text()).toContain('第四部待定')
+    expect(wrapper.text()).not.toContain('第三部待定')
+  })
+
   it('resets loading-more even when pagination is superseded by a refresh', async () => {
     let resolveMore!: (v: any) => void
     const third = {

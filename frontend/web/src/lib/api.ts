@@ -37,13 +37,16 @@ export class ApiError extends Error {
   status: number
   code: string
   details?: any
+  /** True when a refresh attempt failed transiently (network / 429 / 5xx) rather than being rejected. */
+  transient: boolean
 
-  constructor(status: number, code: string, message: string, details?: any) {
+  constructor(status: number, code: string, message: string, details?: any, transient = false) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.details = details
+    this.transient = transient
   }
 }
 
@@ -158,6 +161,7 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
     throw new ApiError(0, 'network_error', t('无法连接到 Solune 服务，请确认服务已启动'))
   }
 
+  let refreshTransient = false
   if (res.status === 401 && auth && retry && requiresRefreshOn401(path)) {
     const refreshed = await refreshSessionWithStatus()
     if (refreshed.data) return api<T>(path, { ...options, retry: false })
@@ -167,6 +171,7 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
       tokenStore.clear()
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('solune:unauthorized'))
     }
+    refreshTransient = refreshed.transient
   }
 
   if (!res.ok) {
@@ -183,7 +188,7 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
     } catch {
       /* not JSON */
     }
-    throw new ApiError(res.status, code, message, details)
+    throw new ApiError(res.status, code, message, details, refreshTransient)
   }
 
   if (res.status === 204) return undefined as T

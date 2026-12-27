@@ -134,6 +134,58 @@ describe('SearchView', () => {
     expect(wrapper.findAll('.search-grid .pcard')).toHaveLength(1)
   })
 
+  it('keeps a newer load-more pending state when an older superseded page settles', async () => {
+    let resolveOldMore: ((value: any) => void) | null = null
+    let resolveNewMore: ((value: any) => void) | null = null
+    const { wrapper, router } = await mountView('/search?q=first', async (path, options) => {
+      if (path !== '/search') return {}
+      const q = options?.query?.q
+      const offset = options?.query?.offset
+      if (q === 'first' && offset === undefined) {
+        return { items: [mixedItems[0]], total: 5, hasMore: true }
+      }
+      if (q === 'first' && offset === 1) {
+        return new Promise((resolve) => {
+          resolveOldMore = resolve
+        })
+      }
+      if (q === 'second' && offset === undefined) {
+        return { items: [mixedItems[1]], total: 5, hasMore: true }
+      }
+      if (q === 'second' && offset === 1) {
+        return new Promise((resolve) => {
+          resolveNewMore = resolve
+        })
+      }
+      return {}
+    })
+    await wrapper.find('.search-more button').trigger('click')
+    expect(wrapper.find('.search-more button').text()).toContain('加载中')
+
+    await router.push({ path: '/search', query: { q: 'second' } })
+    await flushPromises()
+    expect(wrapper.findAll('.pcard')).toHaveLength(1)
+    expect(wrapper.find('.search-more button').text()).toContain('加载更多')
+
+    await wrapper.find('.search-more button').trigger('click')
+    expect(wrapper.find('.search-more button').text()).toContain('加载中')
+    expect(resolveOldMore).not.toBeNull()
+    expect(resolveNewMore).not.toBeNull()
+
+    resolveOldMore!({ items: [mixedItems[2]], total: 5, hasMore: true })
+    await flushPromises()
+    // The older response is ignored and its finally block must not clear the newer loading flag.
+    expect(wrapper.find('.search-more button').text()).toContain('加载中')
+    expect(wrapper.findAll('.pcard')).toHaveLength(1)
+
+    resolveNewMore!({ items: [mixedItems[3]], total: 5, hasMore: false })
+    await flushPromises()
+    expect(wrapper.findAll('.pcard')).toHaveLength(2)
+    expect(wrapper.find('.search-grid').text()).not.toContain('歌曲一')
+    expect(wrapper.find('.search-grid').text()).toContain('短视频一')
+    expect(wrapper.find('.search-more').exists()).toBe(false)
+  })
+
   it('resets the selected kind filter when AI mode changes the result set', async () => {
     mockedApi.mockResolvedValueOnce({ items: mixedItems })
     const { wrapper } = await mountView('/search?q=mix')

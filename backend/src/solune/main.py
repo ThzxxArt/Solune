@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -124,6 +125,18 @@ class BasePathMiddleware:
             await response(scope, receive, send)
             return
         await self.app(scope, receive, send)
+
+
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+
+
+def _clean_request_id(raw: str | None) -> str:
+    """Accept only bounded, log/header-safe request ids; otherwise generate a fresh one."""
+
+    value = (raw or "").strip()
+    if value and _REQUEST_ID_RE.fullmatch(value):
+        return value
+    return uuid.uuid4().hex[:16]
 
 
 def _inject_runtime(html: str, *, base_path: str, admin: bool) -> str:
@@ -288,7 +301,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):  # type: ignore[no-untyped-def]
-        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+        request_id = _clean_request_id(request.headers.get("x-request-id"))
         request.state.request_id = request_id
         started = time.perf_counter()
         response = await call_next(request)
@@ -350,7 +363,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         logger.exception("unhandled error", path=request.url.path, error=str(exc))
-        request_id = getattr(request.state, "request_id", None)
+        request_id = _clean_request_id(getattr(request.state, "request_id", None))
         return JSONResponse(
             status_code=500,
             content={

@@ -129,6 +129,30 @@ describe('useAuthStore', () => {
     }
   })
 
+  it('treats a 401 after a transient refresh failure as recoverable and retries online', async () => {
+    tokenStore.set('keep-expired')
+    mockedApi
+      .mockRejectedValueOnce(new ApiError(401, 'unauthorized', 'expired', undefined, true))
+      .mockResolvedValueOnce({ user: admin })
+    const auth = useAuthStore(pinia)
+    const restored = vi.fn()
+    window.addEventListener('solune:session-restored', restored)
+    try {
+      await auth.bootstrap()
+      expect(tokenStore.get()).toBe('keep-expired')
+      expect(auth.user).toBeNull()
+      expect(auth.ready).toBe(true)
+      expect(mockedRefresh).not.toHaveBeenCalled()
+
+      window.dispatchEvent(new Event('online'))
+      await vi.waitFor(() => expect(auth.user).toEqual(admin))
+      expect(restored).toHaveBeenCalledTimes(1)
+      expect(tokenStore.get()).toBe('keep-expired')
+    } finally {
+      window.removeEventListener('solune:session-restored', restored)
+    }
+  })
+
   it('cancels a pending online retry after logout', async () => {
     mockedRefreshStatus.mockResolvedValueOnce({ data: null, transient: true })
     const auth = useAuthStore(pinia)
@@ -146,7 +170,7 @@ describe('useAuthStore', () => {
     const original = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
-      value: 'Mozilla/5.0 SoluneMobile/0.1.20 Android',
+      value: 'Mozilla/5.0 SoluneMobile/0.1.21 Android',
     })
     try {
       mockedApi.mockResolvedValueOnce({ accessToken: 'phone-token', user: admin })

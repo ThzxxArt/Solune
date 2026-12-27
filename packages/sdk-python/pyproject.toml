@@ -1,6 +1,6 @@
 [project]
 name = "solune-plugin-sdk"
-version = "0.1.20"
+version = "0.1.21"
 description = "Stable plugin contract SDK for Solune (拾光)"
 readme = "README.md"
 requires-python = ">=3.13"

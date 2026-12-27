@@ -336,14 +336,18 @@ describe('lib/api', () => {
       fetchMock
         .mockResolvedValueOnce(jsonResponse(401, { error: { code: 'expired', message: 'expired' } }, false))
         .mockRejectedValueOnce(new Error('offline'))
-      await expect(api('/admin/overview')).rejects.toMatchObject({ status: 401, code: 'expired' })
+      await expect(api('/admin/overview')).rejects.toMatchObject({
+        status: 401,
+        code: 'expired',
+        transient: true,
+      })
       expect(tokenStore.get()).toBe('keep')
       expect(listener).not.toHaveBeenCalled()
 
       fetchMock
         .mockResolvedValueOnce(jsonResponse(401, {}, false))
         .mockResolvedValueOnce(jsonResponse(503, {}, false))
-      await expect(api('/admin/overview')).rejects.toMatchObject({ status: 401 })
+      await expect(api('/admin/overview')).rejects.toMatchObject({ status: 401, transient: true })
       expect(tokenStore.get()).toBe('keep')
       expect(listener).not.toHaveBeenCalled()
       window.removeEventListener('solune:admin-unauthorized', listener)

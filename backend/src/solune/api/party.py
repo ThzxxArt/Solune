@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from ..access import item_accessible
 from ..models import MediaItem, User
+from ..party import PartyCapacityError
 from .deps import CtxDep, CurrentUser, DbDep, api_error
 
 router = APIRouter(tags=["party"])
@@ -25,7 +26,10 @@ async def create_party(body: PartyCreate, ctx: CtxDep, db: DbDep, user: CurrentU
     if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
     name = user.display_name or user.username
-    room = ctx.party.create(user_id=user.id, name=name, item_id=item.id)
+    try:
+        room = ctx.party.create(user_id=user.id, name=name, item_id=item.id)
+    except PartyCapacityError as exc:
+        raise api_error(429, "party_capacity", str(exc)) from None
     return {"room": ctx.party.snapshot(room)}
 
 

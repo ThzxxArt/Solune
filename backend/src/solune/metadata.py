@@ -92,9 +92,12 @@ def _safe_extra_value(value: Any, depth: int = 0) -> Any:
         for index, (key, item) in enumerate(value.items()):
             if index >= MAX_EXTRA_ITEMS:
                 break
+            key_text = str(key)[:128]
+            if key_text.startswith("_"):
+                continue
             cleaned = _safe_extra_value(item, depth + 1)
             if cleaned is not _DROP:
-                out[str(key)[:128]] = cleaned
+                out[key_text] = cleaned
         return out
     if isinstance(value, (list, tuple, set, frozenset)):
         items: list[Any] = []
@@ -549,7 +552,9 @@ class MetadataService:
             item.duration_ms = runtime_ms
         if isinstance(result.extra, dict) and result.extra:
             extra = dict(item.extra or {})
-            for key, value in result.extra.items():
+            for index, (key, value) in enumerate(result.extra.items()):
+                if index >= MAX_EXTRA_ITEMS:
+                    break
                 key_text = str(key)[:128]
                 if key_text.startswith("_"):
                     continue
@@ -723,7 +728,7 @@ class MetadataService:
             return None
         current = str(url)
         headers = {
-            "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.20; +https://github.com/ThzxxArt/Solune)"
+            "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.21; +https://github.com/ThzxxArt/Solune)"
         }
         try:
             async with httpx.AsyncClient(

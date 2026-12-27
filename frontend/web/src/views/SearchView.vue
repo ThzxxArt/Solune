@@ -27,6 +27,7 @@ const serverHasMore = ref<boolean | null>(null)
 
 const SUGGESTIONS = ['让子弹飞', 'rzdf', '漫长的季节', 'qyn', '千与千寻', '夜航']
 let searchSeq = 0
+let loadMoreToken = 0
 
 watch(
   () => route.query.q,
@@ -41,6 +42,7 @@ watch(
 async function runSearch() {
   const q = (typeof route.query.q === 'string' ? route.query.q : '').trim()
   const seq = ++searchSeq
+  loadMoreToken += 1
   loadingMore.value = false
   if (!q) {
     items.value = []
@@ -91,12 +93,13 @@ async function loadMore() {
   const q = queryText.value
   if (!q || aiMode.value || loadingMore.value || loading.value || !hasMore.value) return
   const seq = searchSeq
+  const token = ++loadMoreToken
   loadingMore.value = true
   try {
     const res = await api('/search', {
       query: { q, limit: 40, offset: items.value.length },
     })
-    if (seq !== searchSeq || queryText.value !== q) return
+    if (seq !== searchSeq || token !== loadMoreToken || queryText.value !== q) return
     const existing = new Set(items.value.map((item) => item.id))
     const incoming = (res.items || []).filter((item: Item) => !existing.has(item.id))
     items.value = [...items.value, ...incoming]
@@ -107,9 +110,11 @@ async function loadMore() {
       serverHasMore.value = false
     }
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (seq === searchSeq && token === loadMoreToken && queryText.value === q) {
+      ui.toast(errorMessage(e), 'error')
+    }
   } finally {
-    loadingMore.value = false
+    if (token === loadMoreToken) loadingMore.value = false
   }
 }
 

@@ -88,6 +88,7 @@ const saving = ref(false)
 async function load() {
   const seq = ++loadSeq
   loading.value = true
+  loadingMore.value = false
   error.value = ''
   try {
     const res = await api('/admin/review', { query: { limit: 50 } })
@@ -157,7 +158,7 @@ async function loadMore() {
   } catch (e) {
     if (seq === loadSeq) message.error(errorText(e))
   } finally {
-    loadingMore.value = false
+    if (seq === loadSeq) loadingMore.value = false
   }
 }
 

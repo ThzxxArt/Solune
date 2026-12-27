@@ -2,6 +2,28 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.21] - 2026-12-27
+
+常规优化、并发竞态与真实缺陷修复版本：聚焦会话瞬时故障恢复闭环、自服务账号与密钥并发串行、一起看 / 搜索 / 筛选分页竞态、配置与请求标识边界、远程路径与用户白名单校验、媒体探测字段截断与音频标签容错、图片缓存并发维护，以及 Android / iOS 原生壳 URL 与文件名边界；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **会话瞬时故障恢复**：Web 与管理侧 `ApiError` 新增 `transient` 标记；401 后刷新令牌遇到网络错误、429 或 5xx 时保留 token 并把该标记透传给调用方；两侧 auth store 在启动阶段 `/auth/me` 因瞬时刷新失败返回 401 时不再清空令牌，改为挂接 `online` 重试并在恢复后派发会话恢复事件。
+- **账号与认证并发**：`PATCH /auth/me`、修改密码、创建个人 API 密钥统一在 `admin_lock` 下刷新用户状态并提交；并发偏好 PATCH 合并而非互相覆盖，API 密钥配额在并发请求下严格生效，并发改密仅有一个请求能用旧密码成功；禁用 / 删除后的账号请求在锁内被拒绝。
+- **一起看容量与状态竞态**：`PartyManager` 新增房间上限（默认 1000，超出返回 429 `party_capacity`）；Web `party` store 以连接 / 动作序号丢弃过期 ticket 与旧 socket 回调，离开房间或新连接接管后旧请求不再清空或覆盖新会话，`create` 在取消后不再重新激活房间或弹出无效提示。
+- **分页与页面竞态**：`SearchView` 为 `loadMore` 增加独立令牌避免旧请求清理新加载状态；`BrowseView` 筛选重置时同步清除 `loadingMore`；`DetailView` 的 `loadMoreChildren` 与跳转条目隔离并重置收藏 / 订阅忙碌标记；管理侧 `ReviewView` 仅在请求仍为当前序号时清理加载更多状态并重置切换列表的旧分页状态。
+- **配置、请求标识与输入边界**：`SOLUNE_BASE_PATH` 拒绝 `.` 与 `..` 路径段（与一键安装器一致）；`X-Request-Id` 仅接受 1–64 位 `[A-Za-z0-9._:-]`，其余生成 16 位十六进制，避免日志 / 响应头注入；媒体库白名单限制最多 500 个用户且拒绝超长 ID；远程存储根路径统一折叠空段 / `.` 并拒绝控制字符、反斜杠与 `..`。
+- **媒体探测与缓存健壮性**：ffprobe 输出的容器 / 编解码 / profile / 语言 / 字幕格式字段按数据库列宽截断，时长 / 码率 / 索引等整数钳制到 32 位范围；音频标签数字解析拒绝超长数字串、字段截断至 512 字符并钳制时长；元数据 `extra` 递归丢弃 `_` 前缀隐藏键并限制顶层最多 100 项；图片缓存淘汰仅删除已完成 `.jpg` 派生文件，不再误删并发写入的 `.tmp` 临时文件。
+- **原生移动壳**：Android `ServerUrlPolicy` 在原始路径与解码后路径双重拒绝 `.` / `..` 段、编码斜杠 / 反斜杠、编码空白与控制字符；iOS `sanitizeFilename` 截断 120 字符后再次清理新暴露的尾部点 / 空格并保证非空回退。
+- **兼容与测试**：73 个源码版本标记同步为 `0.1.21`（Android `versionCode 22` / iOS `CURRENT_PROJECT_VERSION 22`、三份 Logo、锁文件与 compose 默认标签），API 契约不新增不兼容变更；新增 `backend/tests/test_v0121_kernel_plugin_improvements.py` 9 项、安装器 `.` 路径段校验、Web / 管理侧 / 原生壳回归与契约测试。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 与三个 `package-lock.json` 统一升级为 `0.1.21`；Android `versionCode 22` / `versionName 0.1.21`，iOS `CURRENT_PROJECT_VERSION 22` / `MARKETING_VERSION 0.1.21`；`deploy/compose.yaml` 默认标签升级为 `0.1.21`。
+- **测试**：后端 406 项 pytest、前端 694 项 Vitest（Web 497 + Admin 197）、Playwright E2E / 视觉 / 验收 / 原生壳测试、Android JVM 单测与真实启动验收通过；完整本地与发布验证记录见 `docs/测试报告.md`。
+
+[0.1.21]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.21
+
 ## [0.1.20] - 2026-12-27
 
 常规优化、安全边界与真实缺陷修复版本：聚焦元数据图片 SSRF / 重定向与演职员边界、插件沙箱探针与市场更新回滚、远程存储下载上限、图片缓存容量淘汰与照片变体清理、可信代理客户端 IP、查询分页 / 年份 / 排序边界与可见性过滤，Web / 管理侧并发竞态与键盘可达性，以及 Tauri / Android / iOS 原生壳资源与导航安全；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。

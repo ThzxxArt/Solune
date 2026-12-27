@@ -210,7 +210,7 @@ class ImageService:
         with self._guard:
             total = 0
             evictable: list[tuple[float, int, Path]] = []
-            for base, all_jpegs in ((self._dir, False), (self._photos_dir, True)):
+            for base in (self._dir, self._photos_dir):
                 if not base.exists():
                     continue
                 for path in base.rglob("*"):
@@ -221,7 +221,9 @@ class ImageService:
                     except OSError:
                         continue
                     total += stat.st_size
-                    if all_jpegs or path.name.endswith(".jpg"):
+                    # Only completed .jpg derivatives are evictable; .src originals and in-flight
+                    # .tmp writes (photo variants) must never be deleted by cache maintenance.
+                    if path.name.endswith(".jpg"):
                         evictable.append((stat.st_mtime, stat.st_size, path))
             if total <= limit:
                 return

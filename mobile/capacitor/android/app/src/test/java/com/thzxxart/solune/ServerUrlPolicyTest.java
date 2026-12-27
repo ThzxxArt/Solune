@@ -44,7 +44,15 @@ public class ServerUrlPolicyTest {
         assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/./solune"));
         assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/solune?"));
         assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/solune#"));
+        // Percent-encoded traversal / backslash / whitespace must be rejected like raw forms.
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/%2e%2e/admin"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/solune/%2E%2E/admin"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/%2e/solune"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/solune%2f..%2fadmin"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/solune%5cevil"));
+        assertFalse(ServerUrlPolicy.isValidServerUrl("https://example.com/sol%20une"));
         assertNull(ServerUrlPolicy.normalizeServerUrl("https://example.com/a/../b"));
+        assertNull(ServerUrlPolicy.normalizeServerUrl("https://example.com/%2e%2e/admin"));
         assertNull(ServerUrlPolicy.normalizeServerUrl("https://example.com/sol une"));
     }
 

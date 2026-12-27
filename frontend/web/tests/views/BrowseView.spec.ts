@@ -266,6 +266,39 @@ describe('BrowseView', () => {
     expect(wrapper.find('.browse__foot button').exists()).toBe(false)
   })
 
+  it('clears loading-more state when a filter change supersedes a pending page', async () => {
+    let resolveOldMore: ((value: any) => void) | null = null
+    const calls: any[] = []
+    const { wrapper } = await mountView(
+      '/browse/lib1',
+      defaultApi(makeLibrary(), {
+        items: (options) => {
+          calls.push(options.query)
+          if (options.query.page === 1) return { items: movies, total: 5 }
+          return new Promise((resolve) => {
+            resolveOldMore = resolve
+          })
+        },
+      }),
+    )
+    await flushPromises()
+    await wrapper.find('.browse__foot button').trigger('click')
+    expect((wrapper.find('.browse__foot button').element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.find('select[aria-label="排序方式"]').setValue('rating')
+    await flushPromises()
+    expect(calls.at(-1)!.sort).toBe('rating')
+    const more = wrapper.find('.browse__foot button')
+    expect(more.exists()).toBe(true)
+    expect((more.element as HTMLButtonElement).disabled).toBe(false)
+    expect(more.text()).toContain('加载更多')
+
+    resolveOldMore!({ items: [{ id: 'm3', kind: 'movie', title: '旧分页' }], total: 5 })
+    await flushPromises()
+    expect(wrapper.findAll('.pcard')).toHaveLength(2)
+    expect(wrapper.text()).not.toContain('旧分页')
+  })
+
   it('uses library returned by the items request when metadata is still loading', async () => {
     let resolveMeta!: (v: any) => void
     const lib = makeLibrary()

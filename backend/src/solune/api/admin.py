@@ -79,7 +79,7 @@ class LibraryCreateRequest(BaseModel):
     paths: list[LibraryPathInput] = Field(min_length=1, max_length=64)
     options: dict[str, Any] = Field(default_factory=dict)
     visibility: str = "public"
-    allowedUserIds: list[str] = Field(default_factory=list)
+    allowedUserIds: list[str] = Field(default_factory=list, max_length=500)
 
 
 class LibraryUpdateRequest(BaseModel):
@@ -89,7 +89,7 @@ class LibraryUpdateRequest(BaseModel):
     options: dict[str, Any] | None = None
     paths: list[LibraryPathInput] | None = Field(default=None, min_length=1, max_length=64)
     visibility: str | None = None
-    allowedUserIds: list[str] | None = None
+    allowedUserIds: list[str] | None = Field(default=None, max_length=500)
 
 
 class ScanRequest(BaseModel):
@@ -172,7 +172,19 @@ def _clean_terms(values: list[str]) -> list[str]:
 
 
 async def _validate_allowed_users(db: AsyncSession, ids: list[str]) -> list[str]:
-    ordered = list(dict.fromkeys(str(uid).strip() for uid in ids if str(uid).strip()))
+    if len(ids) > 500:
+        raise api_error(422, "invalid_user", "允许访问的用户最多 500 个")
+    ordered: list[str] = []
+    for raw in ids:
+        uid = str(raw).strip()
+        if not uid:
+            continue
+        if len(uid) > 64:
+            raise api_error(422, "invalid_user", "用户 ID 过长或格式无效")
+        if uid not in ordered:
+            ordered.append(uid)
+    if len(ordered) > 500:
+        raise api_error(422, "invalid_user", "允许访问的用户最多 500 个")
     if not ordered:
         return []
     existing = set((await db.execute(select(User.id).where(User.id.in_(ordered)))).scalars().all())
@@ -180,6 +192,17 @@ async def _validate_allowed_users(db: AsyncSession, ids: list[str]) -> list[str]
     if missing:
         raise api_error(422, "invalid_user", f"允许访问的用户不存在：{missing[0]}")
     return ordered
+
+
+def _normalize_remote_root(raw: str) -> str:
+    """Collapse separators and reject traversal/control characters in remote storage paths."""
+
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch == "\\" for ch in raw):
+        raise api_error(422, "invalid_path", "远程存储路径包含非法字符")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        raise api_error(422, "invalid_path", "远程存储路径不能包含 ..")
+    return "/" + "/".join(parts)
 
 
 async def _validate_paths(
@@ -222,8 +245,7 @@ async def _validate_paths(
                 if not is_dir:
                     raise api_error(422, "invalid_path", f"路径不存在或不是目录：{raw}")
         else:
-            remote_path = raw if raw.startswith("/") else f"/{raw}"
-            resolved = remote_path.rstrip("/") or "/"
+            resolved = _normalize_remote_root(raw)
             pair = (storage_id, resolved)
             if pair not in existing_pairs:
                 if not getattr(storage, "enabled", True):

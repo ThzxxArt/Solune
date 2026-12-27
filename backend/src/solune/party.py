@@ -17,7 +17,12 @@ logger = structlog.get_logger("solune.party")
 
 MAX_CHAT_HISTORY = 60
 MAX_CHAT_LENGTH = 400
+MAX_ROOMS = 1000
 ROOM_IDLE_SECONDS = 1800
+
+
+class PartyCapacityError(RuntimeError):
+    """Raised when too many watch-party rooms are kept in memory."""
 
 
 @dataclass
@@ -64,6 +69,8 @@ class PartyManager:
 
     def create(self, *, user_id: str, name: str, item_id: str) -> PartyRoom:
         self.cleanup()
+        if len(self._rooms) >= MAX_ROOMS:
+            raise PartyCapacityError("放映厅数量已达上限，请稍后再试")
         room_id = self._new_room_id()
         room = PartyRoom(id=room_id, item_id=item_id, host_id=user_id)
         room.members[user_id] = PartyMember(user_id=user_id, name=name, is_host=True)

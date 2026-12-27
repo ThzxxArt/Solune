@@ -306,7 +306,12 @@ public class SoluneFilePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDele
         if cleaned.isEmpty {
             return "solune-download"
         }
-        return String(cleaned.prefix(120))
+        var truncated = String(cleaned.prefix(120))
+        // Truncation can expose trailing dots/spaces again; strip them just like the raw name.
+        while truncated.hasSuffix(".") || truncated.hasSuffix(" ") {
+            truncated.removeLast()
+        }
+        return truncated.isEmpty ? "solune-download" : truncated
     }
 
     private func finish(saved: Bool) {
