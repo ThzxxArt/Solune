@@ -807,7 +807,7 @@ def test_v0120_native_shell_and_admin_contracts():
 
     tauri = (root / "desktop" / "tauri" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
     for needle in (
-        ".menu(|app| build_menu(app))",
+        ".menu(build_menu)",
         "download_dir()",
         "effective_geometry_size",
         "trim_end_matches",

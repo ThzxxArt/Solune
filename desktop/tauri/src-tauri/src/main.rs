@@ -309,11 +309,9 @@ fn sanitize_download_name(raw: &str) -> String {
             !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
         })
         .collect();
-    let trimmed = cleaned.trim_matches(|ch: char| ch == '.' || ch == ' ' || ch == '\t');
+    let trimmed = cleaned.trim_matches(['.', ' ', '\t']);
     let limited: String = trimmed.chars().take(120).collect();
-    let safe = limited
-        .trim_end_matches(|ch: char| ch == '.' || ch == ' ' || ch == '\t')
-        .to_string();
+    let safe = limited.trim_end_matches(['.', ' ', '\t']).to_string();
     if safe.is_empty() {
         return "solune-download".to_string();
     }
@@ -689,7 +687,7 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(ShellState::new())
         // App-wide menu: also installs the custom menu bar on macOS (window `.menu(...)` is ignored there).
-        .menu(|app| build_menu(app))
+        .menu(build_menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
             "reload" => {
