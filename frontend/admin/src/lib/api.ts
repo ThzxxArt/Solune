@@ -118,6 +118,12 @@ export interface ApiOptions {
   retry?: boolean
 }
 
+function requiresRefreshOn401(path: string): boolean {
+  const clean = path.split('?')[0]
+  if (!clean.startsWith('/auth/')) return true
+  return clean === '/auth/me' || clean.startsWith('/auth/me/')
+}
+
 export async function api<T = any>(path: string, options: ApiOptions = {}): Promise<T> {
   const { method = 'GET', query, body, auth = true, retry = true } = options
   const headers: Record<string, string> = { Accept: 'application/json' }
@@ -135,7 +141,7 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
   } catch {
     throw new ApiError(0, 'network_error', t('无法连接到 Solune 服务'))
   }
-  if (res.status === 401 && auth && !path.startsWith('/auth/')) {
+  if (res.status === 401 && auth && requiresRefreshOn401(path)) {
     let transientRefresh = false
     if (retry) {
       const refreshed = await refreshSessionWithStatus()

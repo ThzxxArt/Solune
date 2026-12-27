@@ -113,6 +113,7 @@ def app_env(tmp_path: Path):
         web_dist=tmp_path / "no-web",
         admin_dist=tmp_path / "no-admin",
         transcode_idle_seconds=60,
+        allow_private_metadata_images=True,
         secret_key="test-secret-key-for-solune-unit-tests-0123456789",
     )
     app = create_app(settings)
@@ -226,6 +227,7 @@ async def bare_ctx(tmp_path: Path):
         data_dir=tmp_path / "data",
         web_dist=tmp_path / "no-web",
         admin_dist=tmp_path / "no-admin",
+        allow_private_metadata_images=True,
         secret_key="bare-ctx-secret-key-for-solune-tests-0123456789",
     )
     settings.ensure_dirs()

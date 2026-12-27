@@ -1,6 +1,160 @@
 import AVFoundation
 import Capacitor
 import UIKit
+import WebKit
+
+private let soluneActiveServerKey = "solune.activeServerBase"
+
+/// Validate/normalise a user-entered Solune server base URL (no query/fragment/credentials/dot segments).
+private func soluneNormalizeServerUrl(_ raw: String?) -> String? {
+    guard let raw = raw, raw.count <= 2048 else { return nil }
+    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !value.isEmpty, !value.contains(where: { $0.isWhitespace }) else { return nil }
+    guard let components = URLComponents(string: value),
+          let scheme = components.scheme?.lowercased(),
+          scheme == "http" || scheme == "https",
+          let host = components.host?.lowercased(), !host.isEmpty,
+          components.user == nil, components.password == nil,
+          components.query == nil, components.fragment == nil else {
+        return nil
+    }
+    let segments = components.path.split(separator: "/", omittingEmptySubsequences: true)
+    guard !segments.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+    let port = components.port ?? (scheme == "https" ? 443 : 80)
+    guard port >= 1, port <= 65535 else { return nil }
+    var normalized = "\(scheme)://"
+    normalized += host.contains(":") ? "[\(host)]" : host
+    if (scheme == "http" && port != 80) || (scheme == "https" && port != 443) {
+        normalized += ":\(port)"
+    }
+    let path = components.percentEncodedPath
+    let trimmedPath = String(path.reversed().drop(while: { $0 == "/" }).reversed())
+    normalized += trimmedPath
+    return normalized
+}
+
+private func soluneIsLocalShellPage(_ url: URL?) -> Bool {
+    guard let url = url else { return false }
+    return url.scheme?.lowercased() == "capacitor" && url.host?.lowercased() == "localhost"
+}
+
+private func soluneOriginAndPath(_ url: URL?) -> (scheme: String, host: String, port: Int, path: String)? {
+    guard let url = url, let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          let scheme = components.scheme?.lowercased(),
+          let host = components.host?.lowercased(), !host.isEmpty else {
+        return nil
+    }
+    let port = components.port ?? (scheme == "https" ? 443 : 80)
+    return (scheme, host, port, components.path.isEmpty ? "/" : components.path)
+}
+
+/// Whether the current WebView page may call privileged native plugins.
+private func solunePageAllowed(_ page: URL?, serverBase: String?) -> Bool {
+    if soluneIsLocalShellPage(page) { return true }
+    guard let pageOrigin = soluneOriginAndPath(page),
+          let normalizedBase = soluneNormalizeServerUrl(serverBase),
+          let baseURL = URL(string: normalizedBase),
+          let baseOrigin = soluneOriginAndPath(baseURL) else {
+        return false
+    }
+    guard pageOrigin.scheme == baseOrigin.scheme,
+          pageOrigin.host == baseOrigin.host,
+          pageOrigin.port == baseOrigin.port else {
+        return false
+    }
+    let basePath = baseOrigin.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    if basePath.isEmpty { return true }
+    let pagePath = pageOrigin.path.hasPrefix("/") ? pageOrigin.path : "/" + pageOrigin.path
+    return pagePath == "/" + basePath || pagePath.hasPrefix("/" + basePath + "/")
+}
+
+private func soluneCurrentServerBase() -> String? {
+    return UserDefaults.standard.string(forKey: soluneActiveServerKey)
+}
+
+/// Locks top-level navigation to the bundled shell or the remembered Solune server origin;
+/// external hosts open in the system browser instead of receiving the injected Capacitor bridge.
+private final class SoluneNavigationGuard: NSObject, WKNavigationDelegate {
+    var original: WKNavigationDelegate?
+
+    private func forwardPolicy(
+        _ webView: WKWebView,
+        _ navigationAction: WKNavigationAction,
+        _ decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if let original = original {
+            original.webView?(webView, decidePolicyFor: navigationAction, decisionHandler: decisionHandler)
+        } else {
+            decisionHandler(.allow)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        let url = navigationAction.request.url
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        if isMainFrame, let url = url, let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            var active = soluneCurrentServerBase()
+            if active == nil, let normalized = soluneNormalizeServerUrl(url.absoluteString) {
+                // First remote navigation from the bundled shell (legacy/fallback): remember it.
+                active = normalized
+                UserDefaults.standard.set(normalized, forKey: soluneActiveServerKey)
+            }
+            if solunePageAllowed(url, serverBase: active) {
+                webView.allowsBackForwardNavigationGestures = true
+                forwardPolicy(webView, navigationAction, decisionHandler)
+                return
+            }
+            if UIApplication.shared.applicationState == .active {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            }
+            decisionHandler(.cancel)
+            return
+        }
+        if isMainFrame, soluneIsLocalShellPage(url) {
+            webView.allowsBackForwardNavigationGestures = false
+        }
+        forwardPolicy(webView, navigationAction, decisionHandler)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        original?.webView?(webView, didStartProvisionalNavigation: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        original?.webView?(webView, didFinish: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        original?.webView?(webView, didFail: navigation, withError: error)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        original?.webView?(webView, didFailProvisionalNavigation: navigation, withError: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        original?.webViewWebContentProcessDidTerminate?(webView)
+    }
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        if super.responds(to: aSelector) { return true }
+        return original?.responds(to: aSelector) ?? false
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if let original = original, original.responds(to: aSelector) { return original }
+        return super.forwardingTarget(for: aSelector)
+    }
+}
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -46,10 +200,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 /// Main view controller: registers the bundled Solune native plugins before the WebView loads.
 @objc(MainViewController)
 class MainViewController: CAPBridgeViewController {
+    private let navigationGuard = SoluneNavigationGuard()
+
     override func viewDidLoad() {
         super.viewDidLoad()
         // Allow the standard iOS back/forward swipe gesture inside the app WebView.
         webView?.allowsBackForwardNavigationGestures = true
+        if let original = webView?.navigationDelegate {
+            navigationGuard.original = original
+            webView?.navigationDelegate = navigationGuard
+        }
     }
 
     override func capacitorDidLoad() {
@@ -71,6 +231,10 @@ public class SoluneFilePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDele
     private var temporaryDirectory: URL?
 
     @objc func save(_ call: CAPPluginCall) {
+        guard solunePageAllowed(webView?.url, serverBase: soluneCurrentServerBase()) else {
+            call.reject("Untrusted page origin")
+            return
+        }
         guard let filename = call.getString("filename"), let base64 = call.getString("base64") else {
             call.reject("Missing filename or data")
             return
@@ -174,10 +338,17 @@ public class SoluneLinkPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "SoluneLinkPlugin"
     public let jsName = "SoluneLink"
     public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "openExternal", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setServer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearServer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openSetup", returnType: CAPPluginReturnPromise)
     ]
 
     @objc func openExternal(_ call: CAPPluginCall) {
+        guard solunePageAllowed(webView?.url, serverBase: soluneCurrentServerBase()) else {
+            call.reject("Untrusted page origin")
+            return
+        }
         guard let raw = call.getString("url")?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty,
               raw.count <= 4096,
@@ -195,6 +366,52 @@ public class SoluneLinkPlugin: CAPPlugin, CAPBridgedPlugin {
                     call.reject("Unable to open URL")
                 }
             }
+        }
+    }
+
+    /// Remember the user-selected server only when called from the bundled local shell page.
+    @objc func setServer(_ call: CAPPluginCall) {
+        guard soluneIsLocalShellPage(webView?.url) else {
+            call.reject("Untrusted page origin")
+            return
+        }
+        guard let normalized = soluneNormalizeServerUrl(call.getString("url")) else {
+            call.reject("Invalid server URL")
+            return
+        }
+        UserDefaults.standard.set(normalized, forKey: soluneActiveServerKey)
+        call.resolve(["ok": true])
+    }
+
+    @objc func clearServer(_ call: CAPPluginCall) {
+        guard solunePageAllowed(webView?.url, serverBase: soluneCurrentServerBase()) else {
+            call.reject("Untrusted page origin")
+            return
+        }
+        UserDefaults.standard.removeObject(forKey: soluneActiveServerKey)
+        call.resolve(["ok": true])
+    }
+
+    @objc func openSetup(_ call: CAPPluginCall) {
+        guard solunePageAllowed(webView?.url, serverBase: soluneCurrentServerBase()) else {
+            call.reject("Untrusted page origin")
+            return
+        }
+        UserDefaults.standard.removeObject(forKey: soluneActiveServerKey)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let webView = self.webView ?? self.bridge?.webView else {
+                call.reject("WebView unavailable")
+                return
+            }
+            let base = self.bridge?.config.localURL ?? URL(string: "capacitor://localhost/")!
+            var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+            components?.path = "/index.html"
+            components?.query = "setup=1"
+            components?.fragment = nil
+            let target = components?.url ?? base
+            webView.allowsBackForwardNavigationGestures = false
+            webView.load(URLRequest(url: target))
+            call.resolve(["ok": true])
         }
     }
 }

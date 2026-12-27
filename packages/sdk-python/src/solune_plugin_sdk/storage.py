@@ -8,17 +8,61 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import inspect
 import json
 import logging
 import os
 import re
 import secrets
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 logger = logging.getLogger("solune.storage")
+
+MAX_REMOTE_DOWNLOAD_BYTES = 64 * 1024 * 1024 * 1024
+
+
+def remote_download_limit(expected_size: int = 0) -> int:
+    """Return the byte ceiling for one remote download (declared size or global cap)."""
+
+    cap = int(MAX_REMOTE_DOWNLOAD_BYTES)
+    try:
+        expected = int(expected_size or 0)
+    except (TypeError, ValueError, OverflowError):
+        expected = 0
+    if expected < 0:
+        expected = 0
+    if cap <= 0:
+        cap = 64 * 1024 * 1024 * 1024
+    if expected > cap:
+        raise RuntimeError(f"远程文件大小 {expected} 超过单文件下载上限 {cap} 字节")
+    return expected if expected > 0 else cap
+
+
+def write_limited_chunks(
+    chunks: Iterable[bytes],
+    local_path: Path,
+    *,
+    max_bytes: int,
+    declared_size: int = 0,
+) -> int:
+    """Write streamed chunks to ``local_path`` while refusing to exceed ``max_bytes``."""
+
+    if declared_size and declared_size > max_bytes:
+        raise RuntimeError(f"远程文件声明大小 {declared_size} 超过下载上限 {max_bytes} 字节")
+    total = 0
+    with Path(local_path).open("wb") as output:
+        for chunk in chunks:
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                raise RuntimeError(f"远程文件下载超过大小上限（{max_bytes} 字节）")
+            output.write(chunk)
+    return total
+
 
 DEFAULT_EXCLUDES = (
     "@eaDir",
@@ -196,13 +240,45 @@ class RemoteCacheBackend:
 
     @staticmethod
     def _verified_download(local: Path, expected_size: int) -> None:
-        """Reject truncated / empty downloads and error pages before they poison the cache."""
+        """Reject truncated / empty / oversized downloads and error pages before poisoning the cache."""
 
         actual = local.stat().st_size
-        if actual <= 0 or (expected_size > 0 and actual != expected_size):
+        limit = remote_download_limit(expected_size)
+        if actual <= 0 or actual > limit or (expected_size > 0 and actual != expected_size):
             raise RuntimeError(
                 f"download size mismatch for {local.name}: expected {expected_size}, got {actual}"
             )
+
+    @staticmethod
+    def _expected_size(value: object) -> int:
+        try:
+            return max(0, int(value or 0))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    def _call_download_remote(
+        self,
+        remote_id: str,
+        root_path: str,
+        rel_path: str,
+        local_path: Path,
+        expected_size: int,
+    ) -> None:
+        """Invoke a plugin download, passing the size ceiling when the plugin supports it."""
+
+        limit = remote_download_limit(expected_size)
+        method = self.download_remote
+        try:
+            params = inspect.signature(method).parameters
+            accepts_limit = "max_bytes" in params or any(
+                parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_limit = False
+        if accepts_limit:
+            method(remote_id, root_path, rel_path, local_path, max_bytes=limit)  # type: ignore[call-arg]
+        else:
+            method(remote_id, root_path, rel_path, local_path)
 
     def resolve(self, root_path: str, rel_path: str = "") -> Path:
         if not rel_path:
@@ -215,11 +291,8 @@ class RemoteCacheBackend:
                 tmp = self._part_path(local)
                 try:
                     local.parent.mkdir(parents=True, exist_ok=True)
-                    self.download_remote(str(entry["remote_id"]), root_path, rel_path, tmp)
-                    try:
-                        expected = int(entry.get("size") or 0)
-                    except (TypeError, ValueError):
-                        expected = 0
+                    expected = self._expected_size(entry.get("size"))
+                    self._call_download_remote(str(entry["remote_id"]), root_path, rel_path, tmp, expected)
                     self._verified_download(tmp, expected)
                     tmp.replace(local)
                     with self._manifest_lock:
@@ -291,8 +364,9 @@ class RemoteCacheBackend:
                     try:
                         local.parent.mkdir(parents=True, exist_ok=True)
                         tmp = self._part_path(local)
-                        self.download_remote(remote.remote_id, root_path, rel, tmp)
-                        self._verified_download(tmp, int(remote.size or 0))
+                        expected = self._expected_size(remote.size)
+                        self._call_download_remote(remote.remote_id, root_path, rel, tmp, expected)
+                        self._verified_download(tmp, expected)
                         tmp.replace(local)
                     except Exception as exc:
                         if tmp is not None:

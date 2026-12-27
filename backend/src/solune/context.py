@@ -83,7 +83,11 @@ class AppContext:
             jobs=jobs,
             runtime=None,  # type: ignore[arg-type]
             storages=StorageManager(settings),
-            images=ImageService(settings.images_dir, settings.photos_dir),
+            images=ImageService(
+                settings.images_dir,
+                settings.photos_dir,
+                max_bytes=max(0, int(getattr(settings, "image_cache_mb", 0) or 0)) * 1024 * 1024,
+            ),
             search=SearchService(),
             metadata=None,  # type: ignore[arg-type]
             scanner=None,  # type: ignore[arg-type]

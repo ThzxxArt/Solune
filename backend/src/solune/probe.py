@@ -26,6 +26,12 @@ _SUB_CODEC_MAP = {
 }
 
 _IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "heic", "heif", "avif"}
+MAX_PROBE_BYTES = 4 * 1024 * 1024
+MAX_PROBE_STREAMS = 128
+
+
+class _ProbeOutputTooLarge(Exception):
+    pass
 
 
 @dataclass
@@ -123,6 +129,64 @@ def _title(stream: dict[str, Any]) -> str:
     return str(_tags(stream).get("title") or "").strip()[:255]
 
 
+async def _read_probe_output(stream: asyncio.StreamReader, limit: int) -> bytes:
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > limit:
+            raise _ProbeOutputTooLarge
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _probe_raw_summary(data: dict[str, Any], fmt: dict[str, Any]) -> dict[str, Any]:
+    """Keep only bounded fields needed by the playback decision (`_file_has_video`)."""
+
+    format_summary = {
+        key: fmt.get(key) for key in ("format_name", "duration", "bit_rate", "size") if key in fmt
+    }
+    streams: list[dict[str, Any]] = []
+    raw_streams = data.get("streams")
+    for stream in (raw_streams if isinstance(raw_streams, list) else [])[:MAX_PROBE_STREAMS]:
+        if not isinstance(stream, dict):
+            continue
+        item = {
+            key: stream.get(key)
+            for key in (
+                "index",
+                "codec_type",
+                "codec_name",
+                "profile",
+                "width",
+                "height",
+                "channels",
+                "sample_rate",
+                "bit_rate",
+            )
+            if key in stream
+        }
+        disposition = stream.get("disposition")
+        if isinstance(disposition, dict):
+            item["disposition"] = {
+                key: bool(disposition.get(key))
+                for key in ("default", "forced", "attached_pic")
+                if key in disposition
+            }
+        tags = stream.get("tags")
+        if isinstance(tags, dict):
+            item["tags"] = {
+                str(key)[:64]: str(value)[:256]
+                for key, value in list(tags.items())[:16]
+                if isinstance(key, str) and isinstance(value, (str, int, float))
+            }
+        streams.append(item)
+    return {"format": format_summary, "streams": streams}
+
+
 async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | None:
     """Probe a media file with ffprobe. Returns ``None`` when unavailable/unreadable."""
 
@@ -137,24 +201,37 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
             "-show_streams",
             str(path),
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL,
         )
     except (FileNotFoundError, OSError):
         return None
-    try:
-        stdout, _stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
-    except TimeoutError:
+    if proc.stdout is None:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
         with contextlib.suppress(Exception):
             await proc.wait()
         return None
-    except BaseException:
+
+    async def _kill() -> None:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
         with contextlib.suppress(Exception):
             await proc.wait()
+
+    try:
+        stdout = await asyncio.wait_for(_read_probe_output(proc.stdout, MAX_PROBE_BYTES), timeout=30)
+    except (_ProbeOutputTooLarge, TimeoutError):
+        await _kill()
+        return None
+    except BaseException:
+        await _kill()
         raise
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=5)
+    except TimeoutError:
+        await _kill()
+        return None
     if proc.returncode != 0 or not stdout:
         return None
     try:
@@ -174,7 +251,7 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
         container=normalize_container(str(fmt.get("format_name") or ""), Path(path).suffix),
         duration_ms=duration_ms,
         bitrate=_to_int(fmt.get("bit_rate")),
-        raw=data,
+        raw=_probe_raw_summary(data, fmt),
     )
     raw_streams = data.get("streams")
     for stream in raw_streams if isinstance(raw_streams, list) else []:

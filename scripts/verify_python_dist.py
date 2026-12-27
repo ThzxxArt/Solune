@@ -169,6 +169,43 @@ def verify(dist: Path, repo: Path, version: str) -> list[str]:
                 names = archive.getnames()
                 if not any(n.endswith("/pyproject.toml") for n in names):
                     errors.append(f"{expected_sdist}: pyproject.toml missing")
+                pkg_info_name = next(
+                    (n for n in names if n.endswith("/PKG-INFO") and n.count("/") == 1), None
+                )
+                if pkg_info_name is None:
+                    errors.append(f"{expected_sdist}: PKG-INFO missing")
+                else:
+                    info_member = archive.extractfile(pkg_info_name)
+                    metadata = (
+                        info_member.read().decode("utf-8", errors="replace")
+                        if info_member is not None
+                        else ""
+                    )
+                    if (
+                        NAME_PATTERN.search(metadata) is None
+                        or NAME_PATTERN.search(metadata).group(1) != "solune"
+                    ):
+                        errors.append(f"{expected_sdist}: unexpected Name")
+                    if (
+                        VERSION_PATTERN.search(metadata) is None
+                        or VERSION_PATTERN.search(metadata).group(1) != version
+                    ):
+                        errors.append(f"{expected_sdist}: metadata version mismatch")
+                    if (
+                        LICENSE_PATTERN.search(metadata) is None
+                        or LICENSE_PATTERN.search(metadata).group(1) != "MIT"
+                    ):
+                        errors.append(f"{expected_sdist}: License-Expression must be MIT")
+                    if (
+                        PYTHON_PATTERN.search(metadata) is None
+                        or PYTHON_PATTERN.search(metadata).group(1) != ">=3.13"
+                    ):
+                        errors.append(f"{expected_sdist}: Requires-Python must be >=3.13")
+                    external = EXTERNAL_PLUGIN_DEP.findall(metadata)
+                    if external:
+                        errors.append(
+                            f"{expected_sdist}: must not depend on separate plugin packages: {external}"
+                        )
                 for item in REQUIRED_SOLUNE_ASSETS:
                     if not any(n.endswith("/src/" + item) for n in names):
                         errors.append(f"{expected_sdist}: missing {item}")

@@ -216,8 +216,24 @@ function buildConfig(): Record<string, any> | null {
       continue
     }
     if (field.type === 'number') {
-      if (value !== undefined && value !== null && value !== '') out[field.key] = Number(value)
-      else delete out[field.key]
+      if (value === undefined || value === null || value === '') {
+        delete out[field.key]
+        continue
+      }
+      const numeric = Number(value)
+      if (!Number.isFinite(numeric)) {
+        message.warning(t('「{label}」必须是有效数字', { label: field.label }))
+        return null
+      }
+      if (field.key === 'port' && (!Number.isInteger(numeric) || numeric < 1 || numeric > 65535)) {
+        message.warning(t('「{label}」必须是 {min}–{max} 的整数', { label: field.label, min: 1, max: 65535 }))
+        return null
+      }
+      if (field.key === 'timeout_seconds' && (numeric < 1 || numeric > 300)) {
+        message.warning(t('「{label}」必须在 {min}–{max} 之间', { label: field.label, min: 1, max: 300 }))
+        return null
+      }
+      out[field.key] = numeric
       continue
     }
     if (value === undefined || value === null || value === '') {
@@ -228,7 +244,20 @@ function buildConfig(): Record<string, any> | null {
       delete out[field.key]
       continue
     }
-    out[field.key] = String(value)
+    if (field.type === 'password') {
+      out[field.key] = String(value)
+      continue
+    }
+    const trimmed = String(value).trim()
+    if (!trimmed) {
+      if (field.required) {
+        message.warning(t('请填写「{label}」', { label: field.label }))
+        return null
+      }
+      delete out[field.key]
+      continue
+    }
+    out[field.key] = trimmed
   }
   return out
 }

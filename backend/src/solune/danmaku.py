@@ -41,7 +41,7 @@ def normalize_comment(raw: Any) -> dict[str, Any] | None:
         return None
     try:
         mode = int(raw.get("mode") or raw.get("m") or 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         mode = 1
     if mode < 1 or mode > 6:
         mode = 1
@@ -141,7 +141,11 @@ class DanmakuService:
                     iterator = iter(raw_list)
                 normalized_items: list[dict[str, Any]] = []
                 for raw in itertools.islice(iterator, MAX_PROVIDER_ITEMS):
-                    comment = normalize_comment(raw)
+                    try:
+                        comment = normalize_comment(raw)
+                    except Exception:
+                        # One malformed entry must never discard the rest of a provider batch.
+                        continue
                     if comment is not None:
                         normalized_items.append(comment)
             except Exception as exc:  # providers must never break playback

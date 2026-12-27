@@ -6,7 +6,9 @@ import asyncio
 import contextlib
 import difflib
 import hashlib
+import ipaddress
 import math
+import socket
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
@@ -46,6 +48,9 @@ MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_OVERVIEW_CHARS = 50_000
 MAX_EXTRA_STRING_CHARS = 2000
 MAX_EXTRA_ITEMS = 100
+MAX_CAST_MEMBERS = 200
+MAX_CAST_AVATARS = 32
+MAX_IMAGE_REDIRECTS = 5
 PROVIDER_TIMEOUT_SECONDS = 30.0
 _DROP = object()
 _RATING_PRIORITY = ("nfo", "douban", "tmdb", "bangumi", "imdb")
@@ -458,6 +463,9 @@ class MetadataService:
     async def apply_result(
         self, session: AsyncSession, item: MediaItem, result: MetadataResult, *, force: bool = False
     ) -> None:
+        # Download season/episode artwork before any writes begin so a slow remote image can
+        # never hold the SQLite writer lock during a long series scrape.
+        media_artwork = await self._prefetch_media_artwork(session, item, result, force=force)
         locked = set(item.locked or [])
         is_episode = item.kind.endswith(".episode")
 
@@ -561,9 +569,9 @@ class MetadataService:
                 session, item.id, result.provider, result.external_id, result.title
             )
         if result.episodes:
-            await self._apply_episodes(session, item, result.episodes, force=force)
+            await self._apply_episodes(session, item, result.episodes, force=force, prefetched=media_artwork)
         if result.seasons:
-            await self._apply_seasons(session, item, result.seasons)
+            await self._apply_seasons(session, item, result.seasons, prefetched=media_artwork)
         ext_ids = (result.extra or {}).get("external_ids")
         if isinstance(ext_ids, dict):
             for provider, external_id in ext_ids.items():
@@ -583,46 +591,185 @@ class MetadataService:
 
     # -- artwork ---------------------------------------------------------------------
 
+    async def _prefetch_media_artwork(
+        self,
+        session: AsyncSession,
+        series: MediaItem,
+        result: MetadataResult,
+        *,
+        force: bool,
+    ) -> dict[str, str | None]:
+        """Resolve child season/episode artwork keys before the result transaction writes."""
+
+        requests: dict[str, str] = {}
+        if result.seasons:
+            rows = (
+                (
+                    await session.execute(
+                        select(MediaItem).where(
+                            MediaItem.parent_id == series.id,
+                            MediaItem.kind.like("%.season"),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            by_number = {int(row.season_number or 0): row for row in rows}
+            for info in result.seasons:
+                if not isinstance(info, dict):
+                    continue
+                try:
+                    number = int(info.get("season_number") or info.get("seasonNumber") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                target = by_number.get(number)
+                if target is None:
+                    continue
+                locked = set(target.locked or [])
+                for field, key in (("poster", "poster_url"), ("backdrop", "backdrop_url")):
+                    url = str(info.get(key) or "").strip()
+                    if not url or field in locked or getattr(target, field):
+                        continue
+                    requests[f"{target.id}:{field}"] = url
+        if result.episodes:
+            rows = (
+                (
+                    await session.execute(
+                        select(MediaItem).where(
+                            MediaItem.series_id == series.id,
+                            MediaItem.kind == episode_kind(series.kind),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            existing = {(ep.season_number, ep.episode_number): ep for ep in rows}
+            for info in result.episodes:
+                target = existing.get((info.season_number, info.episode_number))
+                if target is None:
+                    continue
+                locked = set(target.locked or [])
+                if info.still_url and "backdrop" not in locked and (force or not target.backdrop):
+                    requests[f"{target.id}:backdrop"] = info.still_url
+        if not requests:
+            return {}
+        urls = list(dict.fromkeys(requests.values()))
+        semaphore = asyncio.Semaphore(4)
+
+        async def fetch(url: str) -> str | None:
+            async with semaphore:
+                data = await self._download_image(url)
+                if not data:
+                    return None
+                try:
+                    return await asyncio.to_thread(self.ctx.images.import_bytes, data)
+                except Exception:
+                    return None
+
+        keys = await asyncio.gather(*(fetch(url) for url in urls))
+        by_url = dict(zip(urls, keys, strict=False))
+        return {field_key: by_url.get(url) for field_key, url in requests.items()}
+
+    async def _validate_image_url(self, url: str) -> str | None:
+        """Validate an artwork URL and block SSRF to loopback/private/link-local addresses."""
+
+        raw = str(url or "").strip()
+        if not raw or len(raw) > 2048:
+            return None
+        if any(ord(ch) < 32 or ord(ch) == 127 or ch == "\\" for ch in raw):
+            return None
+        try:
+            parsed = urlparse(raw)
+            port = parsed.port
+        except ValueError:
+            return None
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            return None
+        if port is not None and not 1 <= port <= 65535:
+            return None
+        if bool(getattr(self.ctx.settings, "allow_private_metadata_images", False)):
+            return raw
+        host = parsed.hostname.rstrip(".")
+        if not host:
+            return None
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(
+                host,
+                port or (443 if parsed.scheme == "https" else 80),
+                type=socket.SOCK_STREAM,
+            )
+        except (OSError, UnicodeError):
+            return None
+        if not infos:
+            return None
+        for info in infos:
+            address = str(info[4][0]).split("%", 1)[0]
+            try:
+                ip = ipaddress.ip_address(address)
+            except ValueError:
+                return None
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            if not ip.is_global:
+                return None
+        return raw
+
     async def _download_image(self, url: str) -> bytes | None:
         if not url:
             return None
-        parsed = urlparse(str(url))
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            return None
+        current = str(url)
+        headers = {
+            "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.20; +https://github.com/ThzxxArt/Solune)"
+        }
         try:
-            async with (
-                httpx.AsyncClient(
-                    timeout=httpx.Timeout(20.0, connect=8.0),
-                    follow_redirects=True,
-                    max_redirects=5,
-                    headers={
-                        "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.19; +https://github.com/ThzxxArt/Solune)"
-                    },
-                ) as client,
-                client.stream("GET", str(url)) as response,
-            ):
-                if response.status_code != 200:
-                    return None
-                content_type = response.headers.get("content-type", "")
-                if content_type and not content_type.startswith("image/"):
-                    return None
-                try:
-                    declared = int(response.headers.get("content-length") or 0)
-                except (TypeError, ValueError):
-                    declared = 0
-                if declared > MAX_IMAGE_BYTES:
-                    return None
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in response.aiter_bytes():
-                    size += len(chunk)
-                    if size > MAX_IMAGE_BYTES:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(20.0, connect=8.0),
+                follow_redirects=False,
+                headers=headers,
+            ) as client:
+                for hop in range(MAX_IMAGE_REDIRECTS + 1):
+                    safe_url = await self._validate_image_url(current)
+                    if safe_url is None:
                         return None
-                    chunks.append(chunk)
-                return b"".join(chunks)
+                    async with client.stream("GET", safe_url) as response:
+                        if response.status_code in {301, 302, 303, 307, 308}:
+                            if hop >= MAX_IMAGE_REDIRECTS:
+                                return None
+                            location = response.headers.get("location")
+                            if not location:
+                                return None
+                            try:
+                                current = str(httpx.URL(safe_url).join(location))
+                            except Exception:
+                                return None
+                            continue
+                        if response.status_code != 200:
+                            return None
+                        content_type = response.headers.get("content-type", "")
+                        if content_type and not content_type.startswith("image/"):
+                            return None
+                        try:
+                            declared = int(response.headers.get("content-length") or 0)
+                        except (TypeError, ValueError):
+                            declared = 0
+                        if declared > MAX_IMAGE_BYTES:
+                            return None
+                        chunks: list[bytes] = []
+                        size = 0
+                        async for chunk in response.aiter_bytes():
+                            size += len(chunk)
+                            if size > MAX_IMAGE_BYTES:
+                                return None
+                            chunks.append(chunk)
+                        return b"".join(chunks)
         except Exception as exc:
-            logger.warning("image download failed", url=url[:120], error=str(exc))
+            logger.warning("image download failed", url=str(url)[:120], error=str(exc))
             return None
+        return None
 
     async def _apply_artwork(
         self, session: AsyncSession, item: MediaItem, result: MetadataResult, *, force: bool
@@ -686,6 +833,8 @@ class MetadataService:
     ) -> None:
         entries: list[tuple[str, str, str, str]] = []
         for member in cast or []:
+            if len(entries) >= MAX_CAST_MEMBERS:
+                break
             if not isinstance(member, dict):
                 continue
             name = str(member.get("name") or "").strip()[:128]
@@ -697,10 +846,12 @@ class MetadataService:
             entries.append((name, role, character, avatar))
         if not entries:
             return
-        names = {entry[0] for entry in entries}
+        names = set(entry[0] for entry in entries)
         persons: dict[str, Person] = {}
-        if names:
-            rows = (await session.execute(select(Person).where(Person.name.in_(names)))).scalars().all()
+        name_list = sorted(names)
+        for start in range(0, len(name_list), 400):
+            chunk = name_list[start : start + 400]
+            rows = (await session.execute(select(Person).where(Person.name.in_(chunk)))).scalars().all()
             for person in rows:
                 persons.setdefault(person.name, person)
         # Download/import remote avatars before opening the write transaction; network stalls
@@ -728,16 +879,20 @@ class MetadataService:
                         return
 
             await asyncio.gather(
-                *(prepare_avatar(name, url) for name, url in list(pending_avatars.items())[:32])
+                *(prepare_avatar(name, url) for name, url in list(pending_avatars.items())[:MAX_CAST_AVATARS])
             )
         await session.execute(delete(MediaCredit).where(MediaCredit.item_id == item.id))
-        for index, (name, role, character, _avatar) in enumerate(entries):
-            person = persons.get(name)
-            if person is None:
+        new_persons = 0
+        for name in name_list:
+            if name not in persons:
                 person = Person(name=name)
                 session.add(person)
-                await session.flush()
                 persons[name] = person
+                new_persons += 1
+        if new_persons:
+            await session.flush()
+        for index, (name, role, character, _avatar) in enumerate(entries):
+            person = persons[name]
             if person.avatar is None and name in avatar_keys:
                 person.avatar = avatar_keys[name]
             session.add(
@@ -751,7 +906,12 @@ class MetadataService:
             )
 
     async def _apply_seasons(
-        self, session: AsyncSession, series: MediaItem, seasons: list[dict[str, Any]]
+        self,
+        session: AsyncSession,
+        series: MediaItem,
+        seasons: list[dict[str, Any]],
+        *,
+        prefetched: dict[str, str | None] | None = None,
     ) -> None:
         rows = (
             (
@@ -767,9 +927,11 @@ class MetadataService:
         )
         by_number = {int(row.season_number or 0): row for row in rows}
         for info in seasons:
+            if not isinstance(info, dict):
+                continue
             try:
                 number = int(info.get("season_number") or info.get("seasonNumber") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             target = by_number.get(number)
             if target is None:
@@ -790,6 +952,12 @@ class MetadataService:
             for field, key in (("poster", "poster_url"), ("backdrop", "backdrop_url")):
                 url = str(info.get(key) or "").strip()
                 if not url or field in locked or getattr(target, field):
+                    continue
+                if prefetched is not None:
+                    image_key = prefetched.get(f"{target.id}:{field}")
+                    if image_key:
+                        setattr(target, field, image_key)
+                        changed = True
                     continue
                 data = await self._download_image(url)
                 if data:
@@ -812,6 +980,7 @@ class MetadataService:
         episodes: list[EpisodeInfo],
         *,
         force: bool = False,
+        prefetched: dict[str, str | None] | None = None,
     ) -> None:
         rows = (
             (
@@ -847,11 +1016,17 @@ class MetadataService:
                     target.air_date = air_date
                     changed = True
             if info.still_url and "backdrop" not in locked and (force or not target.backdrop):
-                data = await self._download_image(info.still_url)
-                if data:
-                    with contextlib.suppress(Exception):
-                        target.backdrop = await asyncio.to_thread(self.ctx.images.import_bytes, data)
+                if prefetched is not None:
+                    image_key = prefetched.get(f"{target.id}:backdrop")
+                    if image_key:
+                        target.backdrop = image_key
                         changed = True
+                else:
+                    data = await self._download_image(info.still_url)
+                    if data:
+                        with contextlib.suppress(Exception):
+                            target.backdrop = await asyncio.to_thread(self.ctx.images.import_bytes, data)
+                            changed = True
             if changed:
                 target.updated_at = utcnow()
                 await session.flush()

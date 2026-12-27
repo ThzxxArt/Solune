@@ -8,7 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from solune_plugin_sdk import Plugin, PluginContext
-from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
+from solune_plugin_sdk.storage import (
+    RemoteCacheBackend,
+    RemoteFile,
+    remote_download_limit,
+    write_limited_chunks,
+)
 
 
 def unc_join(base: str, *parts: str) -> str:
@@ -122,7 +127,15 @@ class SmbBackend(RemoteCacheBackend):
                         close()
         return collected
 
-    def download_remote(self, remote_id: str, root_path: str, rel_path: str, local_path: Path) -> None:
+    def download_remote(
+        self,
+        remote_id: str,
+        root_path: str,
+        rel_path: str,
+        local_path: Path,
+        *,
+        max_bytes: int | None = None,
+    ) -> None:
         normalized = str(remote_id or "").replace("/", "\\")
         if not normalized.startswith("\\\\"):
             raise RuntimeError("SMB 下载地址不合法")
@@ -131,12 +144,22 @@ class SmbBackend(RemoteCacheBackend):
         base = self._unc(root_path).replace("/", "\\").rstrip("\\")
         if not normalized.casefold().startswith(base.casefold() + "\\"):
             raise RuntimeError("SMB 下载地址不在配置的共享路径内")
-        with (
-            self.fs.open_file(normalized, mode="rb", port=self.port) as source,
-            Path(local_path).open("wb") as output,
-        ):
-            while chunk := source.read(65536):
-                output.write(chunk)
+        try:
+            limit = int(max_bytes or 0)
+        except (TypeError, ValueError, OverflowError):
+            limit = 0
+        if limit <= 0:
+            limit = remote_download_limit(0)
+        with self.fs.open_file(normalized, mode="rb", port=self.port) as source:
+
+            def chunks():
+                while True:
+                    chunk = source.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+
+            write_limited_chunks(chunks(), Path(local_path), max_bytes=limit)
 
 
 class StorageSmbPlugin(Plugin):

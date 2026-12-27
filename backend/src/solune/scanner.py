@@ -713,6 +713,11 @@ class Scanner:
             tags = await asyncio.to_thread(read_audio_tags, entry.abs_path)
         elif mclass == "image":
             image_size = await asyncio.to_thread(read_image_info, entry.abs_path)
+        # Extract the video frame before opening a write transaction: ffmpeg can take tens of
+        # seconds and must never hold the SQLite writer lock while other requests write.
+        backdrop_key: str | None = None
+        if mclass == "video":
+            backdrop_key = await self._make_backdrop(entry.abs_path, probe.duration_ms if probe else 0)
 
         async with self.ctx.sessionmaker() as session:
             if spec.structure == "series":
@@ -740,10 +745,8 @@ class Scanner:
                 owner.duration_ms = probe.duration_ms
             if mclass == "video":
                 await self._attach_external_subtitles(session, file, entry, rel_dir, spec)
-                if not owner.backdrop:
-                    owner.backdrop = await self._make_backdrop(
-                        entry.abs_path, owner.duration_ms or (probe.duration_ms if probe else 0)
-                    )
+                if not owner.backdrop and backdrop_key:
+                    owner.backdrop = backdrop_key
             elif mclass == "image":
                 owner.poster = f"file:{file.id}"
                 owner.backdrop = owner.poster

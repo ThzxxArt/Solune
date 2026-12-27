@@ -444,13 +444,9 @@ function onDoubleClick() {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
-  const target = event.target as HTMLElement | null
-  if (
-    target &&
-    (target.isContentEditable ||
-      ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
-      !!target.closest?.('[contenteditable="true"]'))
-  ) {
+  if (event.isComposing || event.keyCode === 229) return
+  const target = event.target instanceof Element ? event.target : null
+  if (target?.closest('input, textarea, select, button, a, label, [role="button"], [contenteditable="true"]')) {
     return
   }
   if (ui.paletteOpen || document.querySelector('[role="dialog"]')) return

@@ -3,7 +3,7 @@
 
   const STORAGE_KEY = 'solune.serverUrl'
   const PROBE_TIMEOUT_MS = 8000
-  const VERSION = '0.1.19'
+  const VERSION = '0.1.20'
 
   const form = document.getElementById('connect-form')
   const input = document.getElementById('server-url')
@@ -195,6 +195,29 @@
         /* ignore */
       }
     }
+    try {
+      const capacitor = global.Capacitor
+      const plugin = capacitor && capacitor.Plugins && capacitor.Plugins.SoluneLink
+      if (plugin && typeof plugin.clearServer === 'function') {
+        const pending = plugin.clearServer({})
+        if (pending && typeof pending.catch === 'function') pending.catch(() => {})
+      }
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  /** iOS Capacitor keeps the trusted server base natively; remember it before leaving the shell. */
+  function rememberServerForNative(serverUrl) {
+    try {
+      const capacitor = global.Capacitor
+      const plugin = capacitor && capacitor.Plugins && capacitor.Plugins.SoluneLink
+      if (!plugin || typeof plugin.setServer !== 'function') return null
+      const pending = plugin.setServer({ url: serverUrl })
+      return pending && typeof pending.then === 'function' ? pending : null
+    } catch (_) {
+      return null
+    }
   }
 
   function renderSaved(url) {
@@ -242,7 +265,13 @@
         return
       }
     }
-    global.location.replace(`${serverUrl}/`)
+    const enter = () => global.location.replace(`${serverUrl}/`)
+    const remembered = rememberServerForNative(serverUrl)
+    if (remembered) {
+      remembered.then(enter, enter)
+      return
+    }
+    enter()
   }
 
   async function connect(raw, options) {

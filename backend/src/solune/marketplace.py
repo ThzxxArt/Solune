@@ -92,6 +92,14 @@ def verify_signature(entry: dict[str, Any], public_key: str) -> None:
         raise MarketError("插件签名校验失败") from exc
 
 
+def _remove_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        with contextlib.suppress(OSError):
+            path.unlink()
+    elif path.exists():
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def _safe_member_path(name: str) -> PurePosixPath:
     cleaned = name.replace("\\", "/")
     path = PurePosixPath(cleaned)
@@ -415,9 +423,7 @@ class MarketplaceService:
                 root.replace(target)
                 await self.ctx.runtime.reload()
             except Exception as exc:
-                if target.exists() or target.is_symlink():
-                    with contextlib.suppress(OSError):
-                        shutil.rmtree(target, ignore_errors=True)
+                _remove_path(target)
                 if backup is not None and backup.exists():
                     with contextlib.suppress(OSError):
                         backup.replace(target)
@@ -429,8 +435,7 @@ class MarketplaceService:
                 raise MarketError(f"插件安装后加载失败：{exc}") from exc
             state = self.ctx.runtime.states.get(plugin_id)
             if state is None:
-                if target.exists():
-                    shutil.rmtree(target, ignore_errors=True)
+                _remove_path(target)
                 if backup is not None and backup.exists():
                     backup.replace(target)
                     backup = None
@@ -440,8 +445,7 @@ class MarketplaceService:
             try:
                 state = await self.ctx.runtime.enable(plugin_id)
             except Exception as exc:  # enable records start errors itself; unexpected failures roll back
-                with contextlib.suppress(OSError):
-                    shutil.rmtree(target, ignore_errors=True)
+                _remove_path(target)
                 if backup is not None and backup.exists():
                     with contextlib.suppress(OSError):
                         backup.replace(target)
@@ -449,8 +453,27 @@ class MarketplaceService:
                     with contextlib.suppress(Exception):
                         await self.ctx.runtime.reload()
                 raise MarketError(f"插件启用失败：{exc}") from exc
+            if state.status != "running":
+                error = state.error or "插件启动失败"
+                if backup is not None and backup.exists():
+                    # An update must never leave a previously working plugin broken when the new
+                    # version fails to start: restore the old directory and reload it.
+                    _remove_path(target)
+                    with contextlib.suppress(OSError):
+                        backup.replace(target)
+                    backup = None
+                    with contextlib.suppress(Exception):
+                        await self.ctx.runtime.reload()
+                    raise MarketError(f"插件启动失败，已回滚到旧版本：{error}")
+                return {
+                    "ok": False,
+                    "pluginId": plugin_id,
+                    "version": str(entry.get("version")),
+                    "status": state.status,
+                    "error": error,
+                }
             if backup is not None:
-                shutil.rmtree(backup, ignore_errors=True)
+                _remove_path(backup)
                 backup = None
             return {
                 "ok": state.status == "running",
@@ -466,7 +489,11 @@ class MarketplaceService:
                     with contextlib.suppress(OSError):
                         backup.replace(target)
                 else:
-                    shutil.rmtree(backup, ignore_errors=True)
+                    logger.warning(
+                        "preserving plugin marketplace backup after failed rollback",
+                        plugin=plugin_id,
+                        path=str(backup),
+                    )
 
     async def install(self, plugin_id: str, version: str | None = None) -> dict[str, Any]:
         async with self._mutate_lock:

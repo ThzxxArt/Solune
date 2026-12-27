@@ -94,6 +94,16 @@ class LocalStorageBackend:
                 if ext not in extensions:
                     continue
                 full = current / filename
+                if full.is_symlink():
+                    # Symlinked media may point at another library file, but never outside this root.
+                    try:
+                        resolved_target = full.resolve(strict=True)
+                    except (OSError, RuntimeError):
+                        errors.add(rel)
+                        continue
+                    if root not in resolved_target.parents:
+                        errors.add(rel)
+                        continue
                 try:
                     stat = full.stat()
                 except OSError:

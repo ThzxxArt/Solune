@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/verify_release.py
-    python3 scripts/verify_release.py --version 0.1.19
-    python3 scripts/verify_release.py --tag v0.1.19
+    python3 scripts/verify_release.py --version 0.1.20
+    python3 scripts/verify_release.py --tag v0.1.20
     python3 scripts/verify_release.py --print-version
 """
 
@@ -366,7 +366,7 @@ def check_release(
         errors.append("deploy/compose.yaml is missing")
     else:
         text = compose.read_text(encoding="utf-8")
-        if f"ghcr.io/thzxxart/solune:{version}" not in text:
+        if re.search(rf"ghcr\.io/thzxxart/solune:{re.escape(version)}(?![0-9A-Za-z._-])", text) is None:
             errors.append(f"deploy/compose.yaml does not reference ghcr.io/thzxxart/solune:{version}")
 
     capacitor_config = repo / "mobile" / "capacitor" / "capacitor.config.ts"

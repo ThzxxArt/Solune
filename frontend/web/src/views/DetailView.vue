@@ -98,6 +98,7 @@ const collectionBusy = ref('')
 const seasonId = ref('')
 const seasonDetail = ref<Item | null>(null)
 const seasonLoading = ref(false)
+const seasonError = ref('')
 
 const KIND_ICONS: Record<string, Component> = {
   film: Film,
@@ -276,6 +277,7 @@ async function load(id: string) {
   lightbox.value = null
   seasonId.value = ''
   seasonDetail.value = null
+  seasonError.value = ''
   loadingMoreChildren.value = false
   subscriptionSeq += 1
   subscription.value = false
@@ -324,6 +326,8 @@ async function toggleSubscription() {
   const current = item.value
   if (!current || subscriptionBusy.value) return
   subscriptionBusy.value = true
+  // Invalidate an in-flight initial subscription lookup so it cannot overwrite this toggle.
+  subscriptionSeq += 1
   const next = !subscription.value
   try {
     if (next) {
@@ -373,19 +377,23 @@ async function downloadPoster() {
 async function loadSeason(id: string) {
   const seq = ++seasonSeq
   seasonLoading.value = true
+  seasonError.value = ''
   try {
     const res = await api(`/items/${id}`)
     if (seq !== seasonSeq || seasonId.value !== id) return
     seasonDetail.value = res.item
-  } catch {
-    if (seq === seasonSeq && seasonId.value === id) seasonDetail.value = null
+  } catch (e) {
+    if (seq === seasonSeq && seasonId.value === id) {
+      seasonDetail.value = null
+      seasonError.value = errorMessage(e)
+    }
   } finally {
     if (seq === seasonSeq) seasonLoading.value = false
   }
 }
 
-function selectSeason(id: string) {
-  if (seasonId.value === id) return
+function selectSeason(id: string, force = false) {
+  if (seasonId.value === id && !force && !seasonError.value) return
   seasonId.value = id
   void loadSeason(id)
 }
@@ -757,6 +765,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onModalKeydown))
 
           <div v-if="seasonLoading" class="ep-list">
             <div v-for="i in 4" :key="i" class="skeleton ep-skeleton"></div>
+          </div>
+          <div v-else-if="seasonError" class="detail__season-error">
+            <p>{{ seasonError }}</p>
+            <button class="btn btn-ghost btn-sm" type="button" :disabled="seasonLoading" @click="selectSeason(seasonId, true)">
+              <RefreshCw :size="14" /> {{ t('重试') }}
+            </button>
           </div>
           <div v-else-if="episodes.length" class="ep-list">
             <button v-for="ep in episodes" :key="ep.id" class="ep-card" type="button" @click="playEpisode(ep)">
@@ -1229,6 +1243,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onModalKeydown))
 .detail__none {
   font-size: 13.5px;
   color: var(--sol-text-3);
+}
+.detail__season-error {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 12px 0;
+  font-size: 13.5px;
+  color: var(--sol-text-2);
 }
 .detail__ep-head {
   flex-wrap: wrap;

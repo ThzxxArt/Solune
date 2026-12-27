@@ -286,6 +286,23 @@ describe('LoginView.vue', () => {
     expect(push).toHaveBeenCalledWith('/')
   })
 
+  it('keeps the setup form responsive when initialization races another tab (409)', async () => {
+    mockApi
+      .mockResolvedValueOnce({ setupRequired: true })
+      .mockRejectedValueOnce(Object.assign(new Error('系统已初始化，请直接登录'), { code: 'already_initialized' }))
+      .mockResolvedValueOnce({ setupRequired: false })
+    const wrapper = mountLogin()
+    await flushPromises()
+    await inputAt(wrapper, 1).setValue('root')
+    await inputAt(wrapper, 2).setValue('password1')
+    await inputAt(wrapper, 3).setValue('password1')
+    await wrapper.find('button.n-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('h1').text()).toBe('登录管理后台')
+    expect(wrapper.find('.login-alert').text()).toContain('系统已初始化')
+    expect(wrapper.findAll('input')).toHaveLength(2)
+  })
+
   it('redirects to the dashboard when an online retry restores the admin session', async () => {
     mockApi.mockResolvedValueOnce({ setupRequired: false })
     mountLogin()

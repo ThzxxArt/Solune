@@ -201,6 +201,35 @@ describe('SearchPalette', () => {
     await input.trigger('keydown', { key: 'ArrowUp' })
   })
 
+  it('ignores IME Enter during composition and handles shortcuts after focus leaves input', async () => {
+    const { wrapper, ui, push } = await mountPalette()
+    ui.openPalette()
+    await nextTick()
+    const input = wrapper.find('input')
+    await input.setValue('输入法')
+    mockedApi.mockResolvedValueOnce({ items: results })
+    await advance()
+
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    expect(ui.paletteOpen).toBe(true)
+    expect(push).not.toHaveBeenCalled()
+
+    // Arrow keys / Escape still work from window focus (e.g. after clicking dialog chrome or a button).
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }))
+    await nextTick()
+    expect(wrapper.findAll('.palette__item')[1].classes()).toContain('active')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+    await nextTick()
+    expect(push).toHaveBeenLastCalledWith('/item/i2')
+    expect(ui.paletteOpen).toBe(false)
+
+    ui.openPalette()
+    await nextTick()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    await nextTick()
+    expect(ui.paletteOpen).toBe(false)
+  })
+
   it('handles suggest failures and stale responses', async () => {
     const { wrapper, ui } = await mountPalette()
     ui.openPalette()

@@ -169,15 +169,15 @@ fn current_window_geometry<R: Runtime>(
 ) -> WindowGeometry {
     let maximized = window.is_maximized().unwrap_or(false);
     let fullscreen = window.is_fullscreen().unwrap_or(false);
-    let (mut width, mut height) = current_logical_size(window);
-    if maximized || fullscreen {
-        if let Some((normal_width, normal_height)) =
-            state.normal_size.lock().ok().and_then(|guard| *guard)
-        {
-            width = normal_width;
-            height = normal_height;
-        }
-    }
+    let minimized = window.is_minimized().unwrap_or(false);
+    let normal = state.normal_size.lock().ok().and_then(|guard| *guard);
+    let (width, height) = effective_geometry_size(
+        maximized,
+        fullscreen,
+        minimized,
+        current_logical_size(window),
+        normal,
+    );
     let zoom = state
         .zoom
         .lock()
@@ -197,6 +197,25 @@ fn is_usable_normal_size(width: f64, height: f64) -> bool {
         && height.is_finite()
         && (MIN_WIDTH..=MAX_WINDOW_DIMENSION).contains(&width)
         && (MIN_HEIGHT..=MAX_WINDOW_DIMENSION).contains(&height)
+}
+
+fn effective_geometry_size(
+    maximized: bool,
+    fullscreen: bool,
+    minimized: bool,
+    current: (f64, f64),
+    normal: Option<(f64, f64)>,
+) -> (f64, f64) {
+    let usable = is_usable_normal_size(current.0, current.1);
+    if maximized || fullscreen || minimized || !usable {
+        if let Some((normal_width, normal_height)) = normal {
+            return (normal_width, normal_height);
+        }
+        if minimized || !usable {
+            return (DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        }
+    }
+    current
 }
 
 fn record_normal_size<R: Runtime>(window: &WebviewWindow<R>, state: &ShellState) {
@@ -291,7 +310,10 @@ fn sanitize_download_name(raw: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.trim_matches(|ch: char| ch == '.' || ch == ' ' || ch == '\t');
-    let safe: String = trimmed.chars().take(120).collect();
+    let limited: String = trimmed.chars().take(120).collect();
+    let safe = limited
+        .trim_end_matches(|ch: char| ch == '.' || ch == ' ' || ch == '\t')
+        .to_string();
     if safe.is_empty() {
         return "solune-download".to_string();
     }
@@ -351,7 +373,7 @@ fn unique_download_path(directory: &Path, raw_name: &str) -> PathBuf {
 
 /// Keep webview downloads (posters, collections exports) working across all three desktop
 /// runtimes: Wry only installs its download delegate when `on_download` is registered.
-fn handle_download(event: DownloadEvent<'_>) -> bool {
+fn handle_download<R: Runtime>(webview: &tauri::Webview<R>, event: DownloadEvent<'_>) -> bool {
     match event {
         DownloadEvent::Requested { destination, .. } => {
             let raw_name = destination
@@ -360,7 +382,12 @@ fn handle_download(event: DownloadEvent<'_>) -> bool {
                 .unwrap_or_default();
             // Always keep downloads inside the managed download directory, even when the
             // webview supplies an absolute path, directory components or reserved names.
-            let target = unique_download_path(&default_download_dir(), &raw_name);
+            let download_dir = webview
+                .app_handle()
+                .path()
+                .download_dir()
+                .unwrap_or_else(|_| default_download_dir());
+            let target = unique_download_path(&download_dir, &raw_name);
             if let Some(parent) = target.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -520,7 +547,7 @@ fn open_external(url: &Url) {
     }
 }
 
-fn build_menu<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<tauri::menu::Menu<R>> {
+fn build_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
     let reload = MenuItem::with_id(app, "reload", "刷新页面", true, Some("CmdOrCtrl+R"))?;
     let fullscreen = MenuItem::with_id(
         app,
@@ -661,6 +688,8 @@ fn install_tray(app: &tauri::App) -> bool {
 fn main() {
     let app = tauri::Builder::default()
         .manage(ShellState::new())
+        // App-wide menu: also installs the custom menu bar on macOS (window `.menu(...)` is ignored there).
+        .menu(|app| build_menu(app))
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
             "reload" => {
@@ -678,7 +707,6 @@ fn main() {
             _ => {}
         })
         .setup(|app| {
-            let menu = build_menu(app)?;
             let state_path = app
                 .path()
                 .app_config_dir()
@@ -711,7 +739,6 @@ fn main() {
                     .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
                     .resizable(true)
                     .center()
-                    .menu(menu)
                     .initialization_script(desktop_bridge_script());
             let builder = if geometry.maximized {
                 builder.maximized(true)
@@ -745,7 +772,7 @@ fn main() {
                     }
                     NewWindowResponse::Deny
                 })
-                .on_download(|_webview, event| handle_download(event))
+                .on_download(|webview, event| handle_download(&webview, event))
                 .on_document_title_changed(|window, title| {
                     let title = title.trim();
                     if title.is_empty() {
@@ -848,6 +875,31 @@ mod tests {
             MAX_WINDOW_DIMENSION + 1.0,
             DEFAULT_HEIGHT
         ));
+    }
+
+    #[test]
+    fn effective_geometry_size_replaces_minimized_or_placeholder_dimensions() {
+        let normal = Some((1600.0, 1000.0));
+        assert_eq!(
+            effective_geometry_size(false, false, true, (0.0, 0.0), normal),
+            (1600.0, 1000.0)
+        );
+        assert_eq!(
+            effective_geometry_size(false, false, false, (960.0, 640.0), normal),
+            (960.0, 640.0)
+        );
+        assert_eq!(
+            effective_geometry_size(true, false, false, (2560.0, 1440.0), normal),
+            (1600.0, 1000.0)
+        );
+        assert_eq!(
+            effective_geometry_size(false, true, false, (2560.0, 1440.0), normal),
+            (1600.0, 1000.0)
+        );
+        assert_eq!(
+            effective_geometry_size(false, false, true, (0.0, 0.0), None),
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        );
     }
 
     #[test]
@@ -1088,6 +1140,15 @@ mod tests {
             120
         );
         assert!(!sanitize_download_name("a\u{0}b:c*d?.json").contains(':'));
+        assert_eq!(
+            sanitize_download_name(&format!("{}.jpg", "a".repeat(119))),
+            "a".repeat(119)
+        );
+        assert_eq!(
+            sanitize_download_name(&format!("{} .jpg", "a".repeat(119))),
+            "a".repeat(119)
+        );
+        assert!(!sanitize_download_name(&format!("{} .jpg", "b".repeat(119))).ends_with(' '));
 
         let dir =
             std::env::temp_dir().join(format!("solune-download-state-{}", std::process::id()));

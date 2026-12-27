@@ -345,7 +345,11 @@ async function logout() {
 
     <!-- Subscriptions (追更) -->
     <template v-else>
-      <div v-if="subscriptionsError" class="me__empty glass">
+      <div v-if="subscriptionsLoading && !subscriptions.length" class="me__empty glass">
+        <span class="me__empty-icon"><BellRing :size="26" /></span>
+        <h3>{{ t('加载中…') }}</h3>
+      </div>
+      <div v-else-if="subscriptionsError" class="me__empty glass">
         <span class="me__empty-icon"><BellRing :size="26" /></span>
         <h3>{{ t('追更列表加载失败') }}</h3>
         <p>{{ subscriptionsError }}</p>

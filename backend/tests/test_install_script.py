@@ -70,7 +70,7 @@ def test_installer_dry_run_generates_complete_configuration(tmp_path: Path):
             "--site-name",
             "测试 站点",
             "--version",
-            "0.1.19",
+            "0.1.20",
         ],
         env={
             "SOLUNE_ALLOW_REGISTRATION": "true",
@@ -103,7 +103,7 @@ def test_installer_dry_run_generates_complete_configuration(tmp_path: Path):
 
     host_env = (install_dir / ".env").read_text(encoding="utf-8")
     assert "SOLUNE_MODE=docker" in host_env
-    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.19" in host_env
+    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.20" in host_env
     assert "SOLUNE_PORT=18080" in host_env
     assert f"SOLUNE_DATA_DIR={data_dir}" in host_env
     assert f"SOLUNE_MEDIA_DIR={media_dir}" in host_env
@@ -135,9 +135,9 @@ def test_installer_upgrade_preserves_app_env_and_reconfigure_regenerates(tmp_pat
     )
 
     # Re-running without --port keeps existing host settings and upgrades the image tag.
-    second = _run(["--dry-run", "--dir", str(install_dir), "--version", "0.1.19"])
+    second = _run(["--dry-run", "--dir", str(install_dir), "--version", "0.1.20"])
     assert second.returncode == 0, second.stderr
-    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.19" in (install_dir / ".env").read_text(encoding="utf-8")
+    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.20" in (install_dir / ".env").read_text(encoding="utf-8")
     assert "SOLUNE_PORT=18080" in (install_dir / ".env").read_text(encoding="utf-8")
     assert "SOLUNE_SITE_NAME=手工修改" in app_env.read_text(encoding="utf-8")
     assert "保留现有应用配置" in second.stdout
@@ -248,7 +248,7 @@ def test_installer_systemd_dry_run_generates_unit_and_host_config(tmp_path: Path
             "--site-name",
             "测试 站点",
             "--version",
-            "0.1.19",
+            "0.1.20",
             "--source",
             "release",
             "--index-url",
@@ -264,7 +264,7 @@ def test_installer_systemd_dry_run_generates_unit_and_host_config(tmp_path: Path
     for line in (
         "SOLUNE_MODE=systemd",
         "SOLUNE_SOURCE=release",
-        "SOLUNE_VERSION=0.1.19",
+        "SOLUNE_VERSION=0.1.20",
         "SOLUNE_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple",
         "SOLUNE_PORT=18080",
         f"SOLUNE_DATA_DIR={data_dir}",
@@ -343,7 +343,7 @@ def test_installer_systemd_validates_inputs_and_mode_conflicts(tmp_path: Path):
             "--port",
             "18080",
             "--version",
-            "0.1.19",
+            "0.1.20",
         ]
     )
     assert generated.returncode == 0, generated.stderr
@@ -373,7 +373,7 @@ def test_installer_systemd_uninstall_dry_run_reports_service_and_runtime_paths(t
             "--port",
             "18080",
             "--version",
-            "0.1.19",
+            "0.1.20",
         ]
     )
     assert generated.returncode == 0, generated.stderr
@@ -690,9 +690,9 @@ def test_installer_env_driven_install_permissions_and_env_filtering(tmp_path: Pa
 
 def test_installer_docker_image_upgrade_rules(tmp_path: Path):
     stack = tmp_path / "image-stack"
-    first = _run(["--dry-run", "--dir", str(stack), "--version", "0.1.19"])
+    first = _run(["--dry-run", "--dir", str(stack), "--version", "0.1.20"])
     assert first.returncode == 0, first.stderr
-    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.19" in (stack / ".env").read_text(encoding="utf-8")
+    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.20" in (stack / ".env").read_text(encoding="utf-8")
 
     upgraded = _run(["--dry-run", "--dir", str(stack)])
     assert upgraded.returncode == 0, upgraded.stderr
@@ -706,9 +706,9 @@ def test_installer_docker_image_upgrade_rules(tmp_path: Path):
     assert preserved.returncode == 0, preserved.stderr
     assert "SOLUNE_IMAGE=registry.example/solune:custom" in (stack / ".env").read_text(encoding="utf-8")
 
-    explicit = _run(["--dry-run", "--dir", str(stack), "--version", "0.1.19"])
+    explicit = _run(["--dry-run", "--dir", str(stack), "--version", "0.1.20"])
     assert explicit.returncode == 0, explicit.stderr
-    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.19" in (stack / ".env").read_text(encoding="utf-8")
+    assert "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.20" in (stack / ".env").read_text(encoding="utf-8")
 
     empty_image = _run(["--dry-run", "--dir", str(stack), "--image", ""])
     assert empty_image.returncode != 0
@@ -746,7 +746,7 @@ printf '%s\\n' "$*" >> "{curl_log}"
 if [ -n "${{FAKE_HEALTH_JSON:-}}" ]; then
   printf '%s\\n' "$FAKE_HEALTH_JSON"
 else
-  printf '%s\\n' '{{"status":"ok","version":"0.1.19"}}'
+  printf '%s\\n' '{{"status":"ok","version":"0.1.20"}}'
 fi
 """,
     )
@@ -773,7 +773,7 @@ fi
             "--port",
             "18100",
             "--version",
-            "0.1.19",
+            "0.1.20",
             "--data-dir",
             str(data_dir),
             "--media-dir",
@@ -822,7 +822,7 @@ fi
             "--port",
             "18101",
             "--version",
-            "0.1.19",
+            "0.1.20",
             "--data-dir",
             str(tmp_path / "mismatch-data"),
             "--media-dir",
@@ -1039,6 +1039,61 @@ def test_installer_v0116_uninstall_tolerates_bad_config_and_unmanaged_preview(tm
     assert preview.is_file() and "custom preview" in preview.read_text(encoding="utf-8")
 
 
+def test_installer_v0120_uninstall_rejects_data_inside_runtime_dirs(tmp_path: Path):
+    for case, data_rel, media_rel, message in (
+        ("venv-data", "venv/data", "media", "数据目录不能位于虚拟环境目录内"),
+        ("python-media", "data", "python/media", "媒体目录不能位于安装器运行时目录内"),
+    ):
+        stack = tmp_path / case
+        stack.mkdir()
+        data_dir = stack / data_rel
+        media_dir = stack / media_rel
+        data_dir.mkdir(parents=True, exist_ok=True)
+        media_dir.mkdir(parents=True, exist_ok=True)
+        (stack / ".env").write_text(
+            "\n".join(
+                [
+                    "# Solune installer managed file (do not remove this marker)",
+                    "SOLUNE_MODE=systemd",
+                    "SOLUNE_PORT=18080",
+                    f"SOLUNE_DATA_DIR={data_dir}",
+                    f"SOLUNE_MEDIA_DIR={media_dir}",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        result = _run(["--uninstall", "--dry-run", "--dir", str(stack)])
+        assert result.returncode != 0, (case, result.stdout, result.stderr)
+        assert message in result.stderr, (case, result.stderr)
+        assert (stack / ".env").is_file()
+
+
+def test_installer_v0120_preview_only_uninstall_preserves_runtime_dirs(tmp_path: Path):
+    stack = tmp_path / "preview-only"
+    generated = _run(["--mode", "systemd", "--dry-run", "--dir", str(stack), "--port", "18080"])
+    assert generated.returncode == 0, generated.stderr
+    venv_keep = stack / "venv" / "keep.txt"
+    python_keep = stack / "python" / "keep.txt"
+    venv_keep.parent.mkdir(parents=True, exist_ok=True)
+    venv_keep.write_text("user venv", encoding="utf-8")
+    python_keep.parent.mkdir(parents=True, exist_ok=True)
+    python_keep.write_text("user python", encoding="utf-8")
+
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    _write_exec(fake_bin / "id", "#!/usr/bin/env bash\necho 0\n")
+    env = _clean_env({"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"})
+    result = _run(["--mode", "systemd", "--uninstall", "--dir", str(stack)], env=env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "已保留运行时目录" in result.stdout
+    assert venv_keep.read_text(encoding="utf-8") == "user venv"
+    assert python_keep.read_text(encoding="utf-8") == "user python"
+    assert not (stack / ".env").exists()
+    assert not (stack / "app.env").exists()
+    assert not (stack / "solune.service").exists()
+
+
 def test_installer_v0116_docker_uninstall_removes_container_without_compose(tmp_path: Path):
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
@@ -1060,7 +1115,7 @@ exit 0
             [
                 "# Solune installer managed file (do not remove this marker)",
                 "SOLUNE_MODE=docker",
-                "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.19",
+                "SOLUNE_IMAGE=ghcr.io/thzxxart/solune:0.1.20",
                 "SOLUNE_PORT=18180",
                 f"SOLUNE_DATA_DIR={data_dir}",
                 f"SOLUNE_MEDIA_DIR={media_dir}",

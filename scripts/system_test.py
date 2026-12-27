@@ -122,6 +122,7 @@ class SoluneServer:
             "SOLUNE_BASE_PATH": self.base_path,
             "SOLUNE_CAST_ENABLED": "false",
             "SOLUNE_TRANSCODE_IDLE_SECONDS": "20",
+            "SOLUNE_ALLOW_PRIVATE_METADATA_IMAGES": "true",
             "SOLUNE_MARKET_URLS": "[]",
             "SOLUNE_MARKET_MIRRORS": "[]",
             **self.extra_env,

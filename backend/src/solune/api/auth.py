@@ -25,7 +25,7 @@ from ..security import (
     verify_password,
 )
 from ..serializers import iso, user_public
-from .deps import CtxDep, CurrentUser, DbDep, RawToken, api_error
+from .deps import CtxDep, CurrentUser, DbDep, RawToken, api_error, client_ip
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -186,7 +186,7 @@ async def initial_setup(
                 actor_id=user.id,
                 action="auth.setup",
                 target=user.username,
-                ip=request.client.host if request.client else None,
+                ip=client_ip(request),
             )
         )
         await db.commit()
@@ -228,7 +228,7 @@ async def register(
                 actor_id=user.id,
                 action="auth.register",
                 target=user.username,
-                ip=request.client.host if request.client else None,
+                ip=client_ip(request),
             )
         )
         await db.commit()
@@ -237,8 +237,9 @@ async def register(
 
 
 def _login_throttle_key(request: Request, username: str) -> str:
-    # Use the socket peer (not spoofable X-Forwarded-For) so a client cannot rotate headers to bypass throttling.
-    host = request.client.host if request.client else "-"
+    # The socket peer is used directly; proxy headers are only honored from configured trusted
+    # proxies (loopback by default) so direct clients cannot rotate headers to bypass throttling.
+    host = client_ip(request) or "-"
     return f"{host}:{username.strip().lower()}"
 
 
@@ -302,7 +303,7 @@ async def login(
                 AuditLog(
                     action="auth.login_failed",
                     target=body.username[:64],
-                    ip=request.client.host if request.client else None,
+                    ip=client_ip(request),
                 )
             )
             await db.commit()
@@ -316,7 +317,7 @@ async def login(
                 actor_id=user.id,
                 action="auth.login",
                 target=user.username,
-                ip=request.client.host if request.client else None,
+                ip=client_ip(request),
             )
         )
         return await _issue_tokens(ctx, db, user, request, response, body.deviceName)
@@ -361,14 +362,14 @@ async def logout(
 ) -> dict[str, Any]:
     raw = (body.refreshToken if body else None) or request.cookies.get(COOKIE_NAME)
     if raw:
-        row = (
-            (await db.execute(select(RefreshToken).where(RefreshToken.token_hash == hash_token(raw))))
-            .scalars()
-            .first()
+        # Atomic conditional update avoids StaleDataError when refresh rotates the same token
+        # concurrently; a token already consumed/rotated is simply already revoked.
+        await db.execute(
+            update(RefreshToken)
+            .where(RefreshToken.token_hash == hash_token(raw), RefreshToken.revoked.is_(False))
+            .values(revoked=True)
         )
-        if row is not None:
-            row.revoked = True
-            await db.commit()
+        await db.commit()
     response.delete_cookie(COOKIE_NAME, path=ctx.settings.base_path + "/api/v1/auth")
     return {"ok": True}
 

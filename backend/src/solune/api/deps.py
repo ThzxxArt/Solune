@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Annotated
@@ -125,8 +126,80 @@ AdminUser = Annotated[User, Depends(get_admin_user)]
 RawToken = Annotated[str, Depends(get_raw_token)]
 
 
+def _valid_ip(value: str | None) -> str | None:
+    text = str(value or "").strip()
+    if not text or len(text) > 64:
+        return None
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return None
+
+
+def _ip_matches_any(address: str | None, networks: list[str] | tuple[str, ...]) -> bool:
+    ip = _valid_ip(address)
+    if ip is None:
+        return False
+    parsed = ipaddress.ip_address(ip)
+    for raw in networks or ():
+        try:
+            network = ipaddress.ip_network(str(raw).strip(), strict=False)
+        except ValueError:
+            continue
+        if parsed.version == network.version and parsed in network:
+            return True
+    return False
+
+
+def _resolve_client_ip(
+    peer: str | None,
+    *,
+    real_ip: str | None,
+    forwarded_for: str | None,
+    trusted_proxies: list[str] | tuple[str, ...],
+) -> str | None:
+    """Return the client IP, honoring proxy headers only from trusted peers.
+
+    Direct clients cannot spoof ``X-Forwarded-For``. Behind a trusted reverse proxy, the
+    rightmost untrusted hop is used (nginx appends the real peer after client-supplied values).
+    """
+
+    if peer is None:
+        return None
+    if not _ip_matches_any(peer, trusted_proxies):
+        return peer
+    real = _valid_ip(real_ip)
+    if real is not None:
+        return real
+    if forwarded_for:
+        hops = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+        for hop in reversed(hops):
+            candidate = _valid_ip(hop)
+            if candidate is None:
+                continue
+            if _ip_matches_any(candidate, trusted_proxies):
+                continue
+            return candidate
+        if hops:
+            first = _valid_ip(hops[0])
+            if first is not None:
+                return first
+    return peer
+
+
 def client_ip(request: Request) -> str | None:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:64]
-    return request.client.host if request.client else None
+    peer = request.client.host if request.client else None
+    trusted: list[str] = ["127.0.0.1", "::1"]
+    try:
+        settings = request.app.state.ctx.settings
+        configured = getattr(settings, "trusted_proxies", None)
+        if configured is not None:
+            trusted = [str(item) for item in configured]
+    except Exception:
+        pass
+    return _resolve_client_ip(
+        peer,
+        real_ip=request.headers.get("x-real-ip"),
+        forwarded_for=request.headers.get("x-forwarded-for"),
+        trusted_proxies=trusted,
+    )

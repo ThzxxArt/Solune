@@ -249,16 +249,31 @@ class ProcessRpc:
         self._config = dict(config or {})
         try:
             await self._launch_and_ping()
-        except Exception:
-            if self.sandbox.mode == "auto" and self.sandbox_backend == "bwrap":
+        except BaseException as exc:
+            await self._teardown_launch()
+            if (
+                not isinstance(exc, Exception)
+                or self.sandbox.mode != "auto"
+                or self.sandbox_backend != "bwrap"
+            ):
+                raise
+            # Only a host/bubblewrap availability failure may downgrade to rlimits. A worker that
+            # started inside bwrap and then failed/crashed/rejected ping must never escape to the
+            # weaker backend by intentionally aborting its first launch.
+            if await self.sandbox.bwrap_usable():
                 logger.warning(
-                    "bubblewrap sandbox unavailable/failed; falling back to rlimits",
+                    "plugin failed to start inside bubblewrap; refusing to downgrade sandbox",
                     plugin=self.plugin_id,
                 )
-                await self._teardown_launch()
-                self.sandbox.mode = "limits"
+                raise
+            logger.warning(
+                "bubblewrap sandbox unavailable/failed; falling back to rlimits",
+                plugin=self.plugin_id,
+            )
+            self.sandbox.mode = "limits"
+            try:
                 await self._launch_and_ping()
-            else:
+            except BaseException:
                 await self._teardown_launch()
                 raise
 
@@ -521,7 +536,11 @@ class ProcessPlugin(Plugin):
             plugin_id=ctx.plugin_id, manifest=manifest, cwd=cwd, command=command
         )
         rpc = ProcessRpc(ctx.plugin_id, cwd, command, sandbox=sandbox)
-        await rpc.start(config=ctx.config)
+        try:
+            await rpc.start(config=ctx.config)
+        except BaseException:
+            await rpc.close()
+            raise
         self._rpc = rpc
         self._ctx = ctx
         try:

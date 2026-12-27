@@ -55,9 +55,9 @@ class FakeWebSocket {
     this.onerror?.()
   }
 
-  serverClose() {
+  serverClose(code = 0) {
     this.readyState = FakeWebSocket.CLOSED
-    this.onclose?.()
+    this.onclose?.({ code } as any)
   }
 }
 
@@ -236,6 +236,27 @@ describe('usePartyStore', () => {
     socket.serverClose()
     expect(party.connected).toBe(false)
     party.leave()
+  })
+
+  it('clears the room and stops reconnecting on terminal close codes', async () => {
+    const party = usePartyStore(pinia)
+    await expect(party.join('ROOM', 'u1')).resolves.toBe(true)
+    const socket = FakeWebSocket.instances[0]
+    socket.serverClose(4404)
+    expect(party.active).toBe(false)
+    expect(party.connected).toBe(false)
+    expect(party.roomId).toBe('')
+    expect(party.itemId).toBe('')
+    expect(party.lastError).toBe('放映厅不存在或已结束')
+    expect(party.members).toEqual([])
+    expect(party.chats).toEqual([])
+
+    await expect(party.join('ROOM', 'u1')).resolves.toBe(true)
+    const second = FakeWebSocket.instances[1]
+    second.serverClose(4401)
+    expect(party.active).toBe(false)
+    expect(party.roomId).toBe('')
+    expect(party.lastError).toBe('无法连接放映厅')
   })
 
   it('resolves join false when socket errors or closes before opening', async () => {

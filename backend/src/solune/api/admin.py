@@ -85,7 +85,7 @@ class LibraryCreateRequest(BaseModel):
 class LibraryUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     icon: str | None = Field(default=None, max_length=64)
-    sortOrder: int | None = None
+    sortOrder: int | None = Field(default=None, ge=-1_000_000, le=1_000_000)
     options: dict[str, Any] | None = None
     paths: list[LibraryPathInput] | None = Field(default=None, min_length=1, max_length=64)
     visibility: str | None = None
@@ -856,7 +856,7 @@ async def admin_review_queue(
     db: DbDep,
     admin: AdminUser,
     limit: int = Query(default=50, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
 ) -> dict[str, Any]:
     total = int(
         (
@@ -1032,7 +1032,7 @@ async def admin_list_items(
     q: str | None = Query(default=None, max_length=100),
     status: str | None = Query(default=None),
     kind: str | None = Query(default=None, max_length=64),
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=1_000_000),
     page_size: int = Query(default=30, ge=1, le=100),
 ) -> dict[str, Any]:
     conditions = [MediaItem.deleted_at.is_(None)]
@@ -1187,7 +1187,7 @@ async def admin_update_user(
             changes["preferences"] = True
         _audit(db, admin, "user.update", user.username, changes, request)
         await db.commit()
-        if body.disabled is True or changes.get("password"):
+        if body.disabled is True or changes.get("password") or "role" in changes:
             await _stop_user_sessions(ctx, user.id)
         if "role" in changes or changes.get("password") or body.disabled is True:
             # Access tokens remain stateless, but live realtime sockets must not retain old
@@ -1342,7 +1342,7 @@ async def admin_list_jobs(
     admin: AdminUser,
     status: str | None = Query(default=None),
     type: str | None = Query(default=None),
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=1_000_000),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> dict[str, Any]:
     jobs, total = await ctx.jobs.list_jobs(
@@ -1418,7 +1418,7 @@ async def admin_system(ctx: CtxDep, admin: AdminUser) -> dict[str, Any]:
 async def admin_audit_logs(
     db: DbDep,
     admin: AdminUser,
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=1_000_000),
     page_size: int = Query(default=30, ge=1, le=100),
     action: str | None = Query(default=None, max_length=64),
     actor_id: str | None = Query(default=None, max_length=36),

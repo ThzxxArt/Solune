@@ -800,6 +800,34 @@ PHOTO_ALBUMS = [
 
 def build(out: Path, *, force: bool = False) -> None:
     if out.exists():
+        resolved = out.expanduser().resolve()
+        protected: set[Path] = {Path(resolved.anchor), Path.home().resolve(), Path.cwd().resolve()}
+        for base in (Path.home().resolve(), Path.cwd().resolve()):
+            protected.update(base.parents)
+        system_dirs = {
+            "/bin",
+            "/boot",
+            "/dev",
+            "/etc",
+            "/home",
+            "/lib",
+            "/lib32",
+            "/lib64",
+            "/media",
+            "/mnt",
+            "/opt",
+            "/proc",
+            "/root",
+            "/run",
+            "/sbin",
+            "/srv",
+            "/sys",
+            "/tmp",
+            "/usr",
+            "/var",
+        }
+        if resolved in protected or str(resolved) in system_dirs:
+            raise RuntimeError(f"refusing to remove protected directory with --force: {out}")
         if not force and any(out.iterdir()):
             raise RuntimeError(
                 f"output directory already exists and is not empty: {out} (pass --force to replace it)"

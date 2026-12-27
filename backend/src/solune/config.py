@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     transcode_max_concurrent: int = 2
     image_cache_mb: int = 1024
     max_upload_mb: int = 20
+    allow_private_metadata_images: bool = False
+    trusted_proxies: list[str] = Field(default_factory=lambda: ["127.0.0.1", "::1"])
     cors_origins: list[str] = Field(default_factory=list)
     debug: bool = False
 

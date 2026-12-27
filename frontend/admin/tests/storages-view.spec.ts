@@ -207,6 +207,55 @@ describe('StoragesView.vue', () => {
     })
   })
 
+  it('validates whitespace-only required fields, ports and timeouts before saving', async () => {
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path === '/admin/storages' && (!options.method || options.method === 'GET')) {
+        return { items: [local], availablePlugins: plugins }
+      }
+      if (path === '/admin/storages' && options.method === 'POST') return { storage: { id: 'new' } }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await buttonWithText(wrapper, '新增存储').trigger('click')
+    await wrapper.find('.n-modal input').setValue('校验存储')
+    await wrapper.findAll('.n-modal .n-select')[0].setValue('storage.smb')
+    const smbInputs = wrapper.findAll('.n-modal input')
+    // name, server, share, username, password, port
+    await smbInputs[1].setValue('   ')
+    await smbInputs[2].setValue('media')
+    await buttonWithText(wrapper, '创建存储').trigger('click')
+    expect(message.warning).toHaveBeenCalledWith('请填写「服务器」')
+    await smbInputs[1].setValue('  nas.local  ')
+    await smbInputs[2].setValue('  media  ')
+    await wrapper.find('.n-modal input[type="number"]').setValue('70000')
+    await buttonWithText(wrapper, '创建存储').trigger('click')
+    expect(message.warning).toHaveBeenCalledWith('「端口」必须是 1–65535 的整数')
+
+    await wrapper.findAll('.n-modal .n-select')[0].setValue('storage.webdav')
+    const webdavInputs = wrapper.findAll('.n-modal input')
+    await webdavInputs[1].setValue('  https://dav.example.com/root  ')
+    await wrapper.find('.n-modal input[type="number"]').setValue('999')
+    await buttonWithText(wrapper, '创建存储').trigger('click')
+    expect(message.warning).toHaveBeenCalledWith('「超时时间（秒）」必须在 1–300 之间')
+    await wrapper.find('.n-modal input[type="number"]').setValue('30')
+    await buttonWithText(wrapper, '创建存储').trigger('click')
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledWith('/admin/storages', {
+      method: 'POST',
+      body: {
+        pluginId: 'storage.webdav',
+        name: '校验存储',
+        config: {
+          url: 'https://dav.example.com/root',
+          verify_tls: true,
+          timeout_seconds: 30,
+        },
+        enabled: true,
+      },
+    })
+  })
+
   it('supports cloud provider selection, SMB fields and generic JSON config', async () => {
     mockApi.mockImplementation(async (path: string, options: any = {}) => {
       if (path === '/admin/storages' && (!options.method || options.method === 'GET')) {

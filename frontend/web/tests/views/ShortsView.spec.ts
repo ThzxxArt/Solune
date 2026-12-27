@@ -513,8 +513,17 @@ describe('ShortsView', () => {
     expect(wrapper.find('.shorts-video').element.muted).toBe(true)
     expect(wrapper.find('.rail-btn[aria-label="取消静音"]').exists()).toBe(true)
 
-    // space toggles play/pause
+    // space on a focused button must keep native button activation
     ctl.setPaused(true)
+    const playCallsBefore = ctl.play.mock.calls.length
+    const railButton = wrapper.find('.rail-btn').element as HTMLButtonElement
+    const buttonSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    railButton.dispatchEvent(buttonSpace)
+    await flushPromises()
+    expect(buttonSpace.defaultPrevented).toBe(false)
+    expect(ctl.play).toHaveBeenCalledTimes(playCallsBefore)
+
+    // space toggles play/pause on the page
     const space = await press(' ')
     expect(space.defaultPrevented).toBe(true)
     await flushPromises()

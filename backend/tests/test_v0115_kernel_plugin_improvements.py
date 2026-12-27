@@ -1071,9 +1071,9 @@ def test_ws_hub_forwards_scanned_and_imported_events_only_to_admins():
     asyncio.run(hub._on_event("playback.started", {"sessionId": "session-1"}))
     assert admin.accepted and viewer.accepted
     assert len(admin.messages) == 4
-    assert len(viewer.messages) == 2
+    assert len(viewer.messages) == 1
     viewer_events = [json.loads(message)["event"] for message in viewer.messages]
-    assert viewer_events == ["item.metadata.updated", "playback.started"]
+    assert viewer_events == ["playback.started"]
     assert {json.loads(message)["event"] for message in admin.messages} == {
         "library.scanned",
         "item.imported",

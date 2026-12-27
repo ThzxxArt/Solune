@@ -90,7 +90,7 @@ Solune (拾光) 一键在线安装脚本
   # PyPI + systemd 模式（裸机，自动安装 ffmpeg / uv / Python 3.13 / venv / systemd 服务）
   curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd
   # GitHub Release wheel + systemd（固定版本）
-  curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd --source release --version 0.1.19
+  curl -fsSL https://raw.githubusercontent.com/ThzxxArt/Solune/main/deploy/install.sh | sudo bash -s -- --mode systemd --source release --version 0.1.20
   curl -fsSL .../install.sh | sudo bash -s -- [选项]
 
 选项：
@@ -100,7 +100,7 @@ Solune (拾光) 一键在线安装脚本
   --index-url URL    systemd 模式使用 PyPI 镜像源（如 https://pypi.tuna.tsinghua.edu.cn/simple）
   --dir DIR          安装目录（默认 /opt/solune；systemd 模式存放 venv / python / app.env）
   --port PORT        Web 端口（默认 8000；systemd 模式以非 root 用户运行，需 1024-65535）
-  --version TAG      Docker 镜像标签或 systemd 包版本（默认最新；如 0.1.19）
+  --version TAG      Docker 镜像标签或 systemd 包版本（默认最新；如 0.1.20）
 
   --image IMAGE      仅 Docker 模式：完整镜像地址（默认 ghcr.io/thzxxart/solune:<version>；
                      重跑时官方镜像默认升级到 latest，自定义镜像地址会被保留）
@@ -334,21 +334,16 @@ validate_directory_layout() {
       die "媒体目录不能位于系统目录 ${prefix} 下：$MEDIA_DIR"
     fi
   done
-  if [ "$UNINSTALL" != "1" ]; then
-    if [ "$data_c" = "$install_c" ] || [[ "$install_c" == "$data_c/"* ]]; then
-      die "数据目录不能是安装目录或其上级目录：$DATA_DIR"
-    fi
-    if [ "$media_c" = "$install_c" ] || [[ "$install_c" == "$media_c/"* ]]; then
-      die "媒体目录不能是安装目录或其上级目录：$MEDIA_DIR"
-    fi
-    if [ "$data_c" = "$media_c" ] || [[ "$data_c" == "$media_c/"* ]] || [[ "$media_c" == "$data_c/"* ]]; then
-      die "数据目录与媒体目录不能相同或互相包含：$DATA_DIR / $MEDIA_DIR"
-    fi
+  if [ "$data_c" = "$install_c" ] || [[ "$install_c" == "$data_c/"* ]]; then
+    die "数据目录不能是安装目录或其上级目录：$DATA_DIR"
+  fi
+  if [ "$media_c" = "$install_c" ] || [[ "$install_c" == "$media_c/"* ]]; then
+    die "媒体目录不能是安装目录或其上级目录：$MEDIA_DIR"
+  fi
+  if [ "$data_c" = "$media_c" ] || [[ "$data_c" == "$media_c/"* ]] || [[ "$media_c" == "$data_c/"* ]]; then
+    die "数据目录与媒体目录不能相同或互相包含：$DATA_DIR / $MEDIA_DIR"
   fi
   if [ "$MODE" = "systemd" ]; then
-    if [ "$UNINSTALL" = "1" ]; then
-      return 0
-    fi
     local venv_c python_c
     venv_c="$(canonical_path "$VENV_DIR")"
     python_c="$(canonical_path "$PYTHON_DIR")"
@@ -389,7 +384,7 @@ validate_no_whitespace() {
 validate_systemd_version() {
   local value="$1"
   if [ -n "$value" ] && ! [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$ ]]; then
-    die "systemd 模式的版本号不合法：$value（示例：0.1.19）"
+    die "systemd 模式的版本号不合法：$value（示例：0.1.20）"
   fi
 }
 
@@ -1628,7 +1623,13 @@ uninstall_solune() {
     if [ "$has_preview" = "1" ]; then
       rm -f "$UNIT_PREVIEW"
     fi
-    rm -rf "$VENV_DIR" "$PYTHON_DIR"
+    if [ "$has_unit" = "1" ]; then
+      # Only remove installer runtime directories when an actual installed unit owned by this
+      # installation proves this was not just a dry-run preview / user-owned runtime layout.
+      rm -rf "$VENV_DIR" "$PYTHON_DIR"
+    else
+      info "未发现归属于当前安装目录的 systemd 单元，已保留运行时目录：$VENV_DIR / $PYTHON_DIR"
+    fi
     if [ "$has_host" = "1" ]; then rm -f "$HOST_ENV"; fi
     if [ "$has_app" = "1" ]; then rm -f "$APP_ENV"; fi
     info "Solune systemd 服务与安装器运行时已移除"

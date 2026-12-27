@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..access import age_condition, is_admin, item_accessible, parental_limit
+from ..access import accessible_item_conditions, filter_accessible_items, item_accessible
 from ..kinds import kind_for_library, season_kind
 from ..models import (
     Library,
@@ -95,15 +95,11 @@ def _has_file_subquery():
 
 
 async def _filter_accessible(db: AsyncSession, items: list[MediaItem], user: User | None) -> list[MediaItem]:
-    """Respect inherited age ratings when choosing the next episode/track to play."""
+    """Respect library visibility and inherited age ratings when choosing episodes/tracks."""
 
-    if user is None or is_admin(user) or parental_limit(user) == 0:
+    if user is None:
         return items
-    out: list[MediaItem] = []
-    for item in items:
-        if await item_accessible(db, item, user):
-            out.append(item)
-    return out
+    return await filter_accessible_items(db, items, user)
 
 
 async def _episodes_with_files(
@@ -118,9 +114,8 @@ async def _episodes_with_files(
         conditions += [MediaItem.series_id == series_id, MediaItem.kind.like("%.episode")]
     if season_id is not None:
         conditions += [MediaItem.parent_id == season_id, MediaItem.kind.like("%.episode")]
-    age_filter = age_condition(user)
-    if age_filter is not None:
-        conditions.append(age_filter)
+    if user is not None:
+        conditions += await accessible_item_conditions(db, user)
     rows = (
         (
             await db.execute(
@@ -193,9 +188,8 @@ async def resolve_play_target(
             MediaItem.deleted_at.is_(None),
             MediaItem.id.in_(_has_file_subquery()),
         ]
-        age_filter = age_condition(user)
-        if age_filter is not None:
-            track_conditions.append(age_filter)
+        if user is not None:
+            track_conditions += await accessible_item_conditions(db, user)
         tracks = list(
             (await db.execute(select(MediaItem).where(*track_conditions).order_by(MediaItem.sort_index)))
             .scalars()
@@ -212,16 +206,15 @@ async def resolve_play_target(
 async def next_playable(
     ctx: CtxDep, db: AsyncSession, item: MediaItem, user: User | None = None
 ) -> MediaItem | None:
-    age_filter = age_condition(user)
+    access_conditions = await accessible_item_conditions(db, user) if user is not None else []
     if (item.kind or "").endswith(".episode") and item.series_id:
         episode_conditions = [
             MediaItem.series_id == item.series_id,
             MediaItem.kind == item.kind,
             MediaItem.deleted_at.is_(None),
             MediaItem.id.in_(_has_file_subquery()),
+            *access_conditions,
         ]
-        if age_filter is not None:
-            episode_conditions.append(age_filter)
         episodes = await _filter_accessible(
             db,
             list(
@@ -251,9 +244,8 @@ async def next_playable(
             MediaItem.parent_id == item.parent_id,
             MediaItem.deleted_at.is_(None),
             MediaItem.id.in_(_has_file_subquery()),
+            *access_conditions,
         ]
-        if age_filter is not None:
-            track_conditions.append(age_filter)
         tracks = list(
             (await db.execute(select(MediaItem).where(*track_conditions).order_by(MediaItem.sort_index)))
             .scalars()

@@ -124,6 +124,7 @@ const dict: Record<string, string> = {
   // Watch party & player stores
   '放映厅出错了': 'Something went wrong in the watch party',
   '无法连接放映厅': 'Unable to connect to the watch party',
+  '放映厅不存在或已结束': 'The watch party no longer exists or has ended',
   '无法播放这首歌': 'Unable to play this song',
 }
 export default dict

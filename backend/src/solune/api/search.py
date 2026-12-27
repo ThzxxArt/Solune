@@ -178,6 +178,17 @@ async def search_items(
         limit=scan_limit,
         kind=kind,
     )
+    if truncated or len(rows) >= scan_limit:
+        # The initial scan window was filled; expand to the full candidate cap so `total`
+        # (and hasMore) stay independent of the requested limit/offset page window.
+        rows, truncated = await _search_visible(
+            ctx,
+            db,
+            q,
+            user,
+            limit=_MAX_SEARCH_SCAN,
+            kind=kind,
+        )
     page = rows[offset : offset + limit]
     has_more = len(rows) > offset + limit or (truncated and len(rows) <= offset + limit)
     return {

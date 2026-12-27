@@ -779,6 +779,17 @@ describe('usePlayerStore', () => {
     await flushAsync()
     expect(apiCalls.some((c) => c.path === '/playback/progress' && c.options.body.positionMs === 4000)).toBe(true)
 
+    // hls.js attaches through MSE; seeking and restart-threshold prev must still work without src.
+    audio.removeAttribute('src')
+    audio.duration = 100
+    audio.currentTime = 30
+    player.seekRatio(0.5)
+    expect(audio.currentTime).toBe(50)
+    audio.currentTime = 5
+    await player.prev()
+    expect(audio.currentTime).toBe(0)
+    expect(apiCalls.filter((c) => c.path === '/playback/decide')).toHaveLength(1)
+
     await player.close()
     expect(hls.destroyed).toBe(true)
 

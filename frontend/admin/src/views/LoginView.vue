@@ -79,6 +79,11 @@ async function submit() {
     await router.push('/')
   } catch (e) {
     error.value = errorText(e)
+    if (setupRequired.value && (e as any)?.code === 'already_initialized') {
+      // Another tab initialized the server first: refresh status so the normal login form appears.
+      await checkStatus()
+      error.value = errorText(e)
+    }
   } finally {
     submitting.value = false
   }

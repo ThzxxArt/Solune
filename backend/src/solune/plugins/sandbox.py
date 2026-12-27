@@ -26,6 +26,7 @@ Manifest example::
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import ctypes
 import os
@@ -134,7 +135,7 @@ class SandboxSpec:
         return "limits" if resource is not None else "none"
 
     def preexec(self, backend: str) -> Any:
-        if backend != "limits" or resource is None:
+        if backend not in {"limits", "bwrap"} or resource is None:
             return None
         memory_bytes = self.memory_mb * 1024 * 1024
         file_bytes = self.file_size_mb * 1024 * 1024
@@ -215,10 +216,50 @@ class SandboxSpec:
         backend = self.resolve_backend()
         self.backend = backend
         if backend == "bwrap":
-            return self.bubblewrap_args(), dict(self.env), None, backend
+            return self.bubblewrap_args(), dict(self.env), self.preexec(backend), backend
         if backend == "limits":
             return list(self.command), dict(self.env), self.preexec(backend), backend
         return list(self.command), dict(self.env), None, backend
+
+    async def bwrap_usable(self, timeout: float = 5.0) -> bool:  # noqa: ASYNC109
+        """Probe whether bubblewrap/namespaces actually work before downgrading ``auto`` sandbox."""
+
+        if not shutil.which("bwrap"):
+            return False
+        try:
+            bwrap_args = list(self.bubblewrap_args())
+        except Exception:
+            return False
+        if "--" in bwrap_args:
+            probe_args = [*bwrap_args[: bwrap_args.index("--") + 1], "/bin/true"]
+        else:
+            probe_args = [*bwrap_args, "/bin/true"]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *probe_args,
+                env=dict(self.env),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+                preexec_fn=self.preexec("bwrap"),
+            )
+        except Exception:
+            return False
+        try:
+            code = await asyncio.wait_for(proc.wait(), timeout=timeout)
+        except asyncio.CancelledError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
+            raise
+        except Exception:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
+            return False
+        return code == 0
 
 
 def sandbox_status() -> dict[str, Any]:

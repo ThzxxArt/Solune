@@ -109,6 +109,8 @@ onMounted(load)
 /** Refresh while keeping already-loaded pages instead of collapsing back to the first 50 rows. */
 async function refreshKeeping() {
   const seq = ++loadSeq
+  loading.value = false
+  loadingMore.value = false
   const target = Math.max(50, entries.value.length)
   try {
     const collected: Entry[] = []
@@ -132,6 +134,11 @@ async function refreshKeeping() {
     total.value = nextTotal
   } catch (e) {
     if (seq === loadSeq) message.error(errorText(e))
+  } finally {
+    if (seq === loadSeq) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
@@ -150,7 +157,7 @@ async function loadMore() {
   } catch (e) {
     if (seq === loadSeq) message.error(errorText(e))
   } finally {
-    if (seq === loadSeq) loadingMore.value = false
+    loadingMore.value = false
   }
 }
 

@@ -988,6 +988,13 @@ def file_stream_response(request: Request, path: Path, media_type: str | None = 
         match = _RANGE_RE.match(range_header.strip())
         if match:
             start_s, end_s = match.groups()
+            # Python 3.11+ caps int() conversion at 4300 digits; reject oversized numbers as
+            # an unsatisfiable range instead of letting ValueError surface as a 500.
+            if len(start_s) > 18 or len(end_s) > 18:
+                return Response(
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
+                )
             if start_s == "" and end_s == "":
                 return Response(
                     status_code=416, headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"}

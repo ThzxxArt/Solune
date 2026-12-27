@@ -19,6 +19,7 @@ from ..access import (
     accessible_item_conditions,
     age_condition,
     can_access_library,
+    filter_accessible_items,
     item_accessible,
 )
 from ..db import upsert_row
@@ -197,7 +198,7 @@ async def list_library_items(
     year_from: int | None = Query(default=None),
     year_to: int | None = Query(default=None),
     q: str | None = Query(default=None, max_length=100),
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=1_000_000),
     page_size: int = Query(default=40, ge=1, le=100),
 ) -> dict[str, Any]:
     library = await get_library_or_404(db, library_id)
@@ -214,10 +215,16 @@ async def list_library_items(
     if genre:
         conditions.append(_json_array_contains(MediaItem.genres, genre))
     if year_from is not None:
-        if year_from < 0 or (year_to is not None and year_from > year_to):
+        if (
+            year_from < 0
+            or year_from > 9999
+            or (year_to is not None and (year_to < 0 or year_to > 9999 or year_from > year_to))
+        ):
             raise api_error(422, "invalid_year_range", "年份筛选范围不合法")
         conditions.append(MediaItem.year >= year_from)
     if year_to is not None:
+        if year_to < 0 or year_to > 9999:
+            raise api_error(422, "invalid_year_range", "年份筛选范围不合法")
         conditions.append(MediaItem.year <= year_to)
     if q and q.strip():
         needle = q.strip()
@@ -328,17 +335,15 @@ async def build_item_detail(ctx: CtxDep, db: AsyncSession, item: MediaItem, user
 
     if item.series_id and item.series_id != item.id:
         series = await db.get(MediaItem, item.series_id)
-        if series is not None:
+        if series is not None and await item_accessible(db, series, user):
             data["series"] = item_brief(series)
     if item.parent_id and ep_kind and item.kind == ep_kind:
         season = await db.get(MediaItem, item.parent_id)
-        if season is not None and season.kind == season_kind_name:
+        if season is not None and season.kind == season_kind_name and await item_accessible(db, season, user):
             data["season"] = item_brief(season)
 
-    age_filter = age_condition(user)
-    child_conditions = [MediaItem.parent_id == item.id, MediaItem.deleted_at.is_(None)]
-    if age_filter is not None:
-        child_conditions.append(age_filter)
+    accessible_conditions = await accessible_item_conditions(db, user)
+    child_conditions = [MediaItem.parent_id == item.id, *accessible_conditions]
     total_children = int(
         (await db.execute(select(func.count()).select_from(MediaItem).where(*child_conditions))).scalar_one()
     )
@@ -364,10 +369,8 @@ async def build_item_detail(ctx: CtxDep, db: AsyncSession, item: MediaItem, user
                 episode_conditions = [
                     MediaItem.parent_id == child.id,
                     MediaItem.kind == ep_kind,
-                    MediaItem.deleted_at.is_(None),
+                    *accessible_conditions,
                 ]
-                if age_filter is not None:
-                    episode_conditions.append(age_filter)
                 episode_ids = (
                     (await db.execute(select(MediaItem.id).where(*episode_conditions))).scalars().all()
                 )
@@ -413,17 +416,14 @@ async def list_children(
     item_id: str,
     user: CurrentUser,
     db: DbDep,
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=1_000_000),
     page_size: int = Query(default=100, ge=1, le=300),
-    offset: int | None = Query(default=None, ge=0),
+    offset: int | None = Query(default=None, ge=0, le=1_000_000),
 ) -> dict[str, Any]:
     item = await db.get(MediaItem, item_id)
     if item is None or item.deleted_at is not None or not await item_accessible(db, item, user):
         raise api_error(404, "not_found", "条目不存在")
-    conditions = [MediaItem.parent_id == item.id, MediaItem.deleted_at.is_(None)]
-    age_filter = age_condition(user)
-    if age_filter is not None:
-        conditions.append(age_filter)
+    conditions = [MediaItem.parent_id == item.id, *(await accessible_item_conditions(db, user))]
     total = int(
         (await db.execute(select(func.count()).select_from(MediaItem).where(*conditions))).scalar_one()
     )
@@ -659,12 +659,10 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
     related_ids = {item_id for item_id in parent_ids | series_ids if item_id}
     related: dict[str, MediaItem] = {}
     if related_ids:
-        related = {
-            row.id: row
-            for row in (await db.execute(select(MediaItem).where(MediaItem.id.in_(related_ids))))
-            .scalars()
-            .all()
-        }
+        related_rows = (
+            (await db.execute(select(MediaItem).where(MediaItem.id.in_(related_ids)))).scalars().all()
+        )
+        related = {row.id: row for row in await filter_accessible_items(db, list(related_rows), user)}
     continue_list: list[dict[str, Any]] = []
     for state, item in picked:
         entry: dict[str, Any] = {"item": item_brief(item, state), "progress": progress_public(state)}
@@ -702,7 +700,7 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
 async def history(
     user: CurrentUser,
     db: DbDep,
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=1_000_000),
     page_size: int = Query(default=30, ge=1, le=100),
 ) -> dict[str, Any]:
     access_conditions = await accessible_item_conditions(db, user)
@@ -731,12 +729,10 @@ async def history(
     }
     series_map: dict[str, MediaItem] = {}
     if series_ids:
-        series_map = {
-            row.id: row
-            for row in (await db.execute(select(MediaItem).where(MediaItem.id.in_(series_ids))))
-            .scalars()
-            .all()
-        }
+        series_rows = (
+            (await db.execute(select(MediaItem).where(MediaItem.id.in_(series_ids)))).scalars().all()
+        )
+        series_map = {row.id: row for row in await filter_accessible_items(db, list(series_rows), user)}
     items: list[dict[str, Any]] = []
     for state, item in state_rows:
         entry: dict[str, Any] = {"item": item_brief(item), "progress": progress_public(state)}
@@ -752,7 +748,7 @@ async def history(
 async def list_favorites(
     user: CurrentUser,
     db: DbDep,
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=1_000_000),
     page_size: int = Query(default=40, ge=1, le=100),
 ) -> dict[str, Any]:
     access_conditions = await accessible_item_conditions(db, user)

@@ -385,4 +385,70 @@ describe('ReviewView.vue', () => {
     expect(message.error).toHaveBeenCalledWith('保存条目失败')
     expect(wrapper.find('.n-modal').exists()).toBe(true)
   })
+
+  it('clears loading when an action refresh supersedes a pending header load', async () => {
+    let reviewCalls = 0
+    let resolveRefresh!: (v: any) => void
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path === '/admin/review') {
+        const query = options.query || {}
+        if (!query.offset && query.limit === 50) {
+          reviewCalls += 1
+          if (reviewCalls === 2) return new Promise((r) => (resolveRefresh = r))
+          return { items: entries, total: 2 }
+        }
+        return { items: entries, total: 2 }
+      }
+      if (path.endsWith('/match') && options.method === 'POST') return { outcome: 'applied' }
+      return {}
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
+    await flushPromises()
+    expect(buttonWithText(wrapper.find('.page-head'), '刷新').attributes('data-loading')).toBe('true')
+
+    const candidate = wrapper.findAll('.cand')[0]
+    await buttonWithText(candidate, '应用此候选').trigger('click')
+    await flushPromises()
+    expect(buttonWithText(wrapper.find('.page-head'), '刷新').attributes('data-loading')).toBeUndefined()
+    expect(wrapper.findAll('.review-card')).toHaveLength(2)
+
+    resolveRefresh({ items: [], total: 0 })
+    await flushPromises()
+    expect(wrapper.findAll('.review-card')).toHaveLength(2)
+  })
+
+  it('resets loading-more even when pagination is superseded by a refresh', async () => {
+    let resolveMore!: (v: any) => void
+    const third = {
+      item: { id: 'i3', title: '第三部待定', kind: 'movie', year: 2021 },
+      files: [],
+      candidates: [],
+    }
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path !== '/admin/review') return {}
+      if (options.query?.offset === 2) return new Promise((r) => (resolveMore = r))
+      return { items: entries, total: 3 }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('.review-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.review-more button').attributes('data-loading')).toBe('true')
+
+    await buttonWithText(wrapper.find('.page-head'), '刷新').trigger('click')
+    await flushPromises()
+    expect(buttonWithText(wrapper.find('.page-head'), '刷新').attributes('data-loading')).toBeUndefined()
+
+    resolveMore({ items: [third], total: 3 })
+    await flushPromises()
+    const more = wrapper.find('.review-more button')
+    expect(more.exists()).toBe(true)
+    expect(more.attributes('data-loading')).toBeUndefined()
+
+    await more.trigger('click')
+    await flushPromises()
+    expect(mockApi.mock.calls.filter(([p, o]) => p === '/admin/review' && o?.query?.offset === 2)).toHaveLength(2)
+  })
 })

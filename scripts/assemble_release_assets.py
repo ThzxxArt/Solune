@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import re
 import shutil
@@ -54,10 +55,14 @@ def assemble(input_dir: Path, output_dir: Path, version: str, *, require_ios: bo
         shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True)
 
+    allowed_patterns = [*REQUIRED_PATTERNS.values(), "*-ios.ipa"]
     seen: dict[str, Path] = {}
     for source in files:
         name = source.name
         if name.startswith(".") or name == "SHA256SUMS.txt":
+            continue
+        if not any(fnmatch.fnmatch(name, pattern) for pattern in allowed_patterns):
+            errors.append(f"unexpected artifact file {name!r}: {source}")
             continue
         if name in seen:
             errors.append(f"duplicate artifact filename {name!r}: {seen[name]} and {source}")

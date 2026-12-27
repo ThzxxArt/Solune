@@ -390,6 +390,23 @@ describe('MyView', () => {
     expect(wrapper.find('a[href="/admin/"]').exists()).toBe(false)
   })
 
+  it('shows a loading state instead of an empty subscription state while the list loads', async () => {
+    let resolveSubs!: (v: any) => void
+    const { wrapper } = await mountView(async (path: string) => {
+      if (path === '/me/history') return historyData
+      if (path === '/me/favorites') return favData
+      if (path === '/me/subscriptions') return new Promise((r) => (resolveSubs = r))
+      return {}
+    })
+    await flushPromises()
+    await wrapper.findAll('.tab-btn')[2].trigger('click')
+    expect(wrapper.find('.me__empty h3').text()).toBe('加载中…')
+    expect(wrapper.text()).not.toContain('还没有追更任何剧集')
+    resolveSubs(subscriptionsData)
+    await flushPromises()
+    expect(wrapper.findAll('.sub-card')).toHaveLength(2)
+  })
+
   it('lists subscriptions in the third tab, unsubscribes and handles busy/failure state', async () => {
     const { wrapper } = await mountView()
     await flushPromises()

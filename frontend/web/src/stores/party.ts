@@ -176,13 +176,18 @@ export const usePartyStore = defineStore('party', () => {
       ws = null
       connected.value = false
       closeCode = Number((event as CloseEvent | undefined)?.code || 0)
-      if (TERMINAL_CLOSE_CODES.includes(closeCode)) {
+      const terminal = TERMINAL_CLOSE_CODES.includes(closeCode)
+      if (terminal) {
         terminalCode = closeCode
-        lastError.value = terminalCloseMessage(closeCode)
         clearReconnect(true)
       }
       settlePending(false)
-      if (active.value && roomId.value && !TERMINAL_CLOSE_CODES.includes(closeCode)) {
+      if (terminal) {
+        // Stop reconnect and clear the dead room so the panel cannot stay stuck "connecting".
+        const reason = terminalCloseMessage(closeCode)
+        leave()
+        lastError.value = reason
+      } else if (active.value && roomId.value) {
         scheduleReconnect()
       }
     }

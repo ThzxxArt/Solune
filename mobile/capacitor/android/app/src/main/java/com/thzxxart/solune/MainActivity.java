@@ -13,17 +13,25 @@ import android.util.Base64;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
 import com.getcapacitor.CapConfig;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -44,7 +52,7 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_LAST_SERVER = "last_server_url";
     private static final String LOCAL_HOST = "localhost";
     private static final String PENDING_SAVE_FILE = "pending-solune-save.bin";
-    private static final String USER_AGENT_SUFFIX = "SoluneMobile/0.1.19 Android";
+    private static final String USER_AGENT_SUFFIX = "SoluneMobile/0.1.20 Android";
     private static final int SHELL_BACKGROUND = Color.parseColor("#070810");
 
     private SharedPreferences prefs;
@@ -76,6 +84,10 @@ public class MainActivity extends BridgeActivity {
 
         super.onCreate(savedInstanceState);
 
+        if (bridge != null) {
+            bridge.setWebViewClient(new SoluneBridgeWebViewClient(bridge));
+        }
+
         saveFileLauncher =
             registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(),
@@ -90,6 +102,61 @@ public class MainActivity extends BridgeActivity {
         configureSystemBars();
         installNativeBridge();
         registerBackNavigation();
+    }
+
+    /**
+     * Capacitor's local server only serves bundled shell assets when no remote {@code serverUrl}
+     * is configured; once a server is active, localhost subresources (error.css/error.js and the
+     * setup bundle loaded via openSetup) would otherwise be proxied to the network. Serve the
+     * known shell files directly from packaged assets for the localhost origin.
+     */
+    private final class SoluneBridgeWebViewClient extends BridgeWebViewClient {
+        SoluneBridgeWebViewClient(Bridge bridge) {
+            super(bridge);
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            WebResourceResponse shell = shellAssetResponse(request);
+            if (shell != null) return shell;
+            return super.shouldInterceptRequest(view, request);
+        }
+
+        private WebResourceResponse shellAssetResponse(WebResourceRequest request) {
+            if (request == null || request.getUrl() == null) return null;
+            Uri uri = request.getUrl();
+            if (!"http".equalsIgnoreCase(uri.getScheme()) || !LOCAL_HOST.equalsIgnoreCase(uri.getHost())) {
+                return null;
+            }
+            int port = uri.getPort();
+            if (port != -1 && port != 80) return null;
+            String path = uri.getPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) path = "/index.html";
+            final String mime;
+            switch (path) {
+                case "/index.html":
+                case "/error.html":
+                    mime = "text/html";
+                    break;
+                case "/shell.css":
+                    mime = "text/css";
+                    break;
+                case "/shell.js":
+                case "/error.js":
+                    mime = "application/javascript";
+                    break;
+                default:
+                    return null;
+            }
+            try {
+                InputStream stream = getAssets().open("public" + path);
+                Map<String, String> headers = new HashMap<>();
+                headers.put("Cache-Control", "no-store");
+                return new WebResourceResponse(mime, "utf-8", 200, "OK", headers, stream);
+            } catch (IOException error) {
+                return null;
+            }
+        }
     }
 
     private void configureSystemBars() {

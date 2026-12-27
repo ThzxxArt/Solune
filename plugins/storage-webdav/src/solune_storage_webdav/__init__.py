@@ -12,7 +12,12 @@ from urllib.parse import unquote, urljoin, urlparse
 import httpx
 
 from solune_plugin_sdk import Plugin, PluginContext
-from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
+from solune_plugin_sdk.storage import (
+    RemoteCacheBackend,
+    RemoteFile,
+    remote_download_limit,
+    write_limited_chunks,
+)
 
 PROPFIND_BODY = (
     '<?xml version="1.0" encoding="utf-8"?>'
@@ -268,7 +273,15 @@ class WebdavBackend(RemoteCacheBackend):
                     collected.append(RemoteFile(rel_path=rel, remote_id=absolute, size=size, mtime=mtime))
         return collected
 
-    def download_remote(self, remote_id: str, root_path: str, rel_path: str, local_path: Path) -> None:
+    def download_remote(
+        self,
+        remote_id: str,
+        root_path: str,
+        rel_path: str,
+        local_path: Path,
+        *,
+        max_bytes: int | None = None,
+    ) -> None:
         parsed = urlparse(remote_id)
         if parsed.scheme not in {"http", "https"} or _origin(parsed) != self._origin:
             raise RuntimeError("WebDAV 下载地址不在当前服务器范围内")
@@ -283,12 +296,29 @@ class WebdavBackend(RemoteCacheBackend):
             raise RuntimeError("WebDAV 下载地址不在配置的根目录内")
         if remote_path == base_path:
             raise RuntimeError("WebDAV 下载地址不能指向根目录")
+        try:
+            limit = int(max_bytes or 0)
+        except (TypeError, ValueError, OverflowError):
+            limit = 0
+        if limit <= 0:
+            limit = remote_download_limit(0)
         with self.client.stream("GET", remote_id) as response:
             if response.status_code != 200:
                 raise RuntimeError(f"WebDAV 下载失败（HTTP {response.status_code}）")
-            with Path(local_path).open("wb") as output:
-                for chunk in response.iter_bytes(65536):
-                    output.write(chunk)
+            declared = 0
+            try:
+                for key, value in response.headers.items():
+                    if str(key).lower() == "content-length":
+                        declared = max(0, int(value))
+                        break
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                declared = 0
+            write_limited_chunks(
+                response.iter_bytes(65536),
+                Path(local_path),
+                max_bytes=limit,
+                declared_size=declared,
+            )
 
     def close(self) -> None:
         close = getattr(self.client, "close", None)

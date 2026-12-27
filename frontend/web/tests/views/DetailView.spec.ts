@@ -591,11 +591,17 @@ describe('DetailView', () => {
     expect(wrapper.findAll('.ep-card')[1].text()).toContain('2024-01-02')
     expect(wrapper.findAll('.ep-card')[1].find('.ep-card__done').exists()).toBe(false)
 
-    // season load error shows empty message
+    // season load error shows a retryable error instead of a misleading empty state
     mockedApi.mockRejectedValueOnce(new Error('季失败'))
     await wrapper.findAll('.season-tab')[2].trigger('click')
     await flushPromises()
     await flushPromises()
+    expect(wrapper.find('.detail__season-error').text()).toContain('季失败')
+    expect(wrapper.find('.detail__none').exists()).toBe(false)
+    mockedApi.mockResolvedValueOnce({ item: season0 })
+    await wrapper.find('.detail__season-error button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.detail__season-error').exists()).toBe(false)
     expect(wrapper.find('.detail__none').text()).toContain('这一季暂时没有可播放的剧集')
 
     // primary button for series with watched seasons
@@ -1252,5 +1258,43 @@ describe('DetailView', () => {
     await flushPromises()
     expect(wrapper.find('[aria-label="追更"]').exists()).toBe(true)
     expect(wrapper.find('[aria-label="取消追更"]').exists()).toBe(false)
+  })
+
+  it('ignores an initial subscription lookup that resolves after a newer toggle', async () => {
+    let resolveLookup!: (v: any) => void
+    const seriesKind = makeKind({
+      kind: 'series',
+      label: '剧集',
+      icon: 'tv',
+      structure: 'series',
+      episodeLabel: '集',
+      nav: true,
+    } as any)
+    const series: Item = {
+      id: 'race-series',
+      kind: 'series',
+      title: '追更竞态',
+      playable: false,
+      libraryId: 'lib-s',
+      library: { id: 'lib-s', name: '剧集库', kind: 'series', kindInfo: seriesKind },
+    }
+    const apiImpl = async (path: string, options?: any) => {
+      if (path === '/items/race-series' && !options?.method) return { item: series }
+      if (path === '/items/race-series/similar') return { items: [] }
+      if (path === '/me/subscriptions/race-series' && !options?.method) {
+        return new Promise((r) => (resolveLookup = r))
+      }
+      if (path === '/me/subscriptions' && options?.method === 'POST') return {}
+      return {}
+    }
+    const { wrapper } = await mountDetail(apiImpl, '/item/race-series')
+    await wrapper.find('[aria-label="追更"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[aria-label="取消追更"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="取消追更"]').classes()).toContain('is-active')
+    resolveLookup({ subscribed: false })
+    await flushPromises()
+    expect(wrapper.find('[aria-label="取消追更"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="追更"]').exists()).toBe(false)
   })
 })

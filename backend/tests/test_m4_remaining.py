@@ -1240,7 +1240,8 @@ def test_process_sandbox_spec_launch_and_status(tmp_path: Path, monkeypatch):
     net_args = spec.bubblewrap_args()
     assert "--share-net" in net_args and "--unshare-net" not in net_args
     argv, env, preexec, backend = spec.launch()
-    assert backend == "bwrap" and argv[0] == "/usr/bin/bwrap" and preexec is None
+    assert backend == "bwrap" and argv[0] == "/usr/bin/bwrap" and callable(preexec)
+    assert spec.preexec("none") is None
     spec.env["SECRET_TOKEN"] = "visible-to-child"
     assert "--setenv" in spec.bubblewrap_args()
 

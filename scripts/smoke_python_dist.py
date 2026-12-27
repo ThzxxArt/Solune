@@ -197,6 +197,17 @@ def smoke(dist: Path, version: str) -> None:
                         f"ids={sorted(i for i in plugin_ids if i)}"
                     )
 
+                broken_plugins = [
+                    f"{item.get('id')}: {item.get('status')} {item.get('error') or ''}".strip()
+                    for item in plugin_items
+                    if item.get("status") != "running" or item.get("error")
+                ]
+                if broken_plugins:
+                    raise SystemExit(
+                        "official plugins failed to start in clean wheel environment: "
+                        + "; ".join(broken_plugins)
+                    )
+
                 version_out = subprocess.run(
                     [str(venv / "bin" / "solune"), "version"],
                     check=True,

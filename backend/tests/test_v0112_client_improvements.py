@@ -34,20 +34,20 @@ def test_release_version_markers_cover_v0112_client_assets():
     assert "verified across 73 version markers" in result.stdout
 
     shell = _text("native/shell/shell.js")
-    assert "const VERSION = '0.1.19'" in shell
-    assert "Solune 客户端 · v0.1.19" in _text("native/shell/index.html")
-    assert "solune-shell-v0.1.19" in _text("frontend/web/public/sw.js")
-    assert "SoluneMobile/0.1.19 Android" in _text(
+    assert "const VERSION = '0.1.20'" in shell
+    assert "Solune 客户端 · v0.1.20" in _text("native/shell/index.html")
+    assert "solune-shell-v0.1.20" in _text("frontend/web/public/sw.js")
+    assert "SoluneMobile/0.1.20 Android" in _text(
         "mobile/capacitor/android/app/src/main/java/com/thzxxart/solune/MainActivity.java"
     )
     capacitor = _text("mobile/capacitor/capacitor.config.ts")
-    assert "SoluneMobile/0.1.19 Android" in capacitor
-    assert "SoluneMobile/0.1.19 iOS" in capacitor
+    assert "SoluneMobile/0.1.20 Android" in capacitor
+    assert "SoluneMobile/0.1.20 iOS" in capacitor
     gradle = _text("mobile/capacitor/android/app/build.gradle")
-    assert "versionCode 20" in gradle and 'versionName "0.1.19"' in gradle
+    assert "versionCode 21" in gradle and 'versionName "0.1.20"' in gradle
     pbxproj = _text("mobile/capacitor/ios/App/App.xcodeproj/project.pbxproj")
-    assert "CURRENT_PROJECT_VERSION = 20;" in pbxproj
-    assert "MARKETING_VERSION = 0.1.19;" in pbxproj
+    assert "CURRENT_PROJECT_VERSION = 21;" in pbxproj
+    assert "MARKETING_VERSION = 0.1.20;" in pbxproj
 
 
 def test_native_shell_validates_addresses_consistently_and_handles_offline_probes():
@@ -109,7 +109,7 @@ def test_desktop_shell_persists_window_state_and_supports_downloads_and_zoom():
         "F11",
     ):
         assert needle in tauri, needle
-    assert "on_download(|_webview, event| handle_download(event))" in tauri
+    assert "on_download(|webview, event| handle_download(&webview, event))" in tauri
     assert "set_zoom" in tauri and "set_fullscreen" in tauri
 
     verify = _verify_release_module()

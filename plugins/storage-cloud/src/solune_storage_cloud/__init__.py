@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -21,9 +22,14 @@ from urllib.parse import urlparse
 import httpx
 
 from solune_plugin_sdk import Plugin, PluginContext
-from solune_plugin_sdk.storage import RemoteCacheBackend, RemoteFile
+from solune_plugin_sdk.storage import (
+    RemoteCacheBackend,
+    RemoteFile,
+    remote_download_limit,
+    write_limited_chunks,
+)
 
-USER_AGENT = "Solune/0.1.19"
+USER_AGENT = "Solune/0.1.20"
 MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
@@ -32,6 +38,43 @@ def _checked_json(response: Any, label: str) -> Any:
     if isinstance(body, (bytes, bytearray)) and len(body) > MAX_JSON_RESPONSE_BYTES:
         raise RuntimeError(f"{label}响应超过 4 MiB 大小限制")
     return response.json()
+
+
+def _header_int(response: Any, name: str) -> int:
+    headers = getattr(response, "headers", None) or {}
+    try:
+        items = headers.items()
+    except AttributeError:
+        return 0
+    for key, value in items:
+        if str(key).lower() == name:
+            try:
+                return max(0, int(value))
+            except (TypeError, ValueError, OverflowError):
+                return 0
+    return 0
+
+
+def _read_limited_json_stream(response: Any, limit: int) -> bytes:
+    chunks: list[bytes] = []
+    size = 0
+    for chunk in response.iter_bytes(65536):
+        size += len(chunk)
+        if size > limit:
+            raise RuntimeError("115 下载接口响应超过大小限制")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _download_limit(max_bytes: int | None) -> int:
+    if max_bytes is not None:
+        try:
+            value = int(max_bytes)
+        except (TypeError, ValueError, OverflowError):
+            value = 0
+        if value > 0:
+            return value
+    return remote_download_limit(0)
 
 
 def _timeout_seconds(config: dict[str, Any]) -> float:
@@ -82,16 +125,28 @@ class CloudAdapter:
         if callable(close):
             close()
 
-    def download_to(self, url: str, local_path: Path, headers: dict[str, str] | None = None) -> None:
+    def download_to(
+        self,
+        url: str,
+        local_path: Path,
+        headers: dict[str, str] | None = None,
+        *,
+        max_bytes: int | None = None,
+    ) -> None:
         parsed = urlparse(str(url))
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise RuntimeError("云盘返回的下载地址无效")
+        limit = int(max_bytes) if max_bytes and int(max_bytes) > 0 else remote_download_limit(0)
         with self.client.stream("GET", url, headers=headers or {}) as response:
             if response.status_code != 200:
                 raise RuntimeError(f"云盘下载失败（HTTP {response.status_code}）")
-            with Path(local_path).open("wb") as output:
-                for chunk in response.iter_bytes(65536):
-                    output.write(chunk)
+            declared = _header_int(response, "content-length")
+            write_limited_chunks(
+                response.iter_bytes(65536),
+                Path(local_path),
+                max_bytes=limit,
+                declared_size=declared,
+            )
 
     def list_tree(self, root_path: str) -> list[RemoteFile]:
         raise NotImplementedError
@@ -313,7 +368,7 @@ class AliyunAdapter(CloudAdapter):
                 )
         return out
 
-    def download(self, remote_id: str, local_path: Path) -> None:
+    def download(self, remote_id: str, local_path: Path, *, max_bytes: int | None = None) -> None:
         file_id, _, _filename = remote_id.partition("|")
         if not file_id:
             raise RuntimeError("阿里云盘文件标识为空")
@@ -327,7 +382,7 @@ class AliyunAdapter(CloudAdapter):
         url = (data.get("url") or data.get("download_url")) if isinstance(data, dict) else None
         if not url:
             raise RuntimeError("阿里云盘未返回下载地址")
-        self.download_to(str(url), local_path)
+        self.download_to(str(url), local_path, max_bytes=max_bytes)
 
 
 class Cloud115Adapter(CloudAdapter):
@@ -472,10 +527,11 @@ class Cloud115Adapter(CloudAdapter):
                 )
         return out
 
-    def download(self, remote_id: str, local_path: Path) -> None:
+    def download(self, remote_id: str, local_path: Path, *, max_bytes: int | None = None) -> None:
         pickcode = str(remote_id or "").strip()
         if not pickcode:
             raise RuntimeError("115 文件 pickcode 为空")
+        limit = _download_limit(max_bytes)
         with self.client.stream(
             "GET",
             f"{self.base_url}/files/download",
@@ -490,7 +546,7 @@ class Cloud115Adapter(CloudAdapter):
                 "",
             ).lower()
             if "json" in content_type:
-                raw = b"".join(response.iter_bytes(65536))
+                raw = _read_limited_json_stream(response, MAX_JSON_RESPONSE_BYTES)
                 try:
                     data = json.loads(raw.decode("utf-8", errors="replace"))
                 except ValueError as exc:
@@ -508,13 +564,17 @@ class Cloud115Adapter(CloudAdapter):
                     url,
                     local_path,
                     headers={"User-Agent": USER_AGENT, "Referer": "https://115.com/"},
+                    max_bytes=limit,
                 )
                 return
             if any(token in content_type for token in ("text/html", "text/plain", "application/xml")):
                 raise RuntimeError("115 下载返回了错误页面而非媒体文件")
-            with Path(local_path).open("wb") as output:
-                for chunk in response.iter_bytes(65536):
-                    output.write(chunk)
+            write_limited_chunks(
+                response.iter_bytes(65536),
+                Path(local_path),
+                max_bytes=limit,
+                declared_size=_header_int(response, "content-length"),
+            )
 
 
 class QuarkAdapter(CloudAdapter):
@@ -632,7 +692,7 @@ class QuarkAdapter(CloudAdapter):
                 )
         return out
 
-    def download(self, remote_id: str, local_path: Path) -> None:
+    def download(self, remote_id: str, local_path: Path, *, max_bytes: int | None = None) -> None:
         file_id = str(remote_id or "").strip()
         if not file_id:
             raise RuntimeError("夸克网盘文件标识为空")
@@ -657,7 +717,10 @@ class QuarkAdapter(CloudAdapter):
         if not url:
             raise RuntimeError("夸克网盘未返回下载地址")
         self.download_to(
-            url, local_path, headers={"User-Agent": USER_AGENT, "Referer": "https://pan.quark.cn/"}
+            url,
+            local_path,
+            headers={"User-Agent": USER_AGENT, "Referer": "https://pan.quark.cn/"},
+            max_bytes=max_bytes,
         )
 
 
@@ -699,8 +762,27 @@ class CloudBackend(RemoteCacheBackend):
     def list_remote(self, root_path: str) -> list[RemoteFile]:
         return self.adapter.list_tree(root_path)
 
-    def download_remote(self, remote_id: str, root_path: str, rel_path: str, local_path: Path) -> None:
-        self.adapter.download(remote_id, local_path)
+    def download_remote(
+        self,
+        remote_id: str,
+        root_path: str,
+        rel_path: str,
+        local_path: Path,
+        *,
+        max_bytes: int | None = None,
+    ) -> None:
+        method = self.adapter.download
+        try:
+            params = inspect.signature(method).parameters
+            accepts_limit = "max_bytes" in params or any(
+                parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_limit = False
+        if accepts_limit:
+            method(remote_id, local_path, max_bytes=max_bytes)
+        else:
+            method(remote_id, local_path)
 
     def close(self) -> None:
         self.adapter.close()

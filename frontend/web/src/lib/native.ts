@@ -147,6 +147,16 @@ export function openServerSettings(): void {
       /* keep the default local origin */
     }
     // Replace the current entry so returning to setup does not leave an old server in history.
+    if (typeof window.Capacitor?.nativePromise === 'function') {
+      try {
+        void window.Capacitor.nativePromise('SoluneLink', 'openSetup', {}).catch(() => {
+          window.location.replace(`${base}/index.html?setup=1`)
+        })
+        return
+      } catch {
+        /* fall back to local navigation */
+      }
+    }
     window.location.replace(`${base}/index.html?setup=1`)
     return
   }

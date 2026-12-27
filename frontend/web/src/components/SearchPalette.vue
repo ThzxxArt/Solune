@@ -74,7 +74,7 @@ function openItem(item: any) {
   router.push(`/item/${item.id}`)
 }
 
-function onKeydown(event: KeyboardEvent) {
+function handleNav(event: KeyboardEvent) {
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     if (items.value.length) active.value = (active.value + 1) % items.value.length
@@ -90,12 +90,24 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (!['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key)) return
+  event.stopPropagation()
+  handleNav(event)
+}
+
 function onGlobalKey(event: KeyboardEvent) {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault()
     if (ui.paletteOpen) ui.closePalette()
     else ui.openPalette()
+    return
   }
+  if (!ui.paletteOpen || event.isComposing || event.keyCode === 229) return
+  const target = event.target instanceof Element ? event.target : null
+  if (event.key === 'Enter' && target?.closest('button, a, [role="button"]')) return
+  handleNav(event)
 }
 
 onMounted(() => window.addEventListener('keydown', onGlobalKey))

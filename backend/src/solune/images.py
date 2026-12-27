@@ -33,10 +33,16 @@ def is_valid_image_key(value: object) -> bool:
 class ImageService:
     """Stores scraped artwork by content hash and derives resized JPEG variants."""
 
-    def __init__(self, images_dir: Path, photos_dir: Path) -> None:
+    def __init__(self, images_dir: Path, photos_dir: Path, *, max_bytes: int = 0) -> None:
         self._dir = images_dir
         self._photos_dir = photos_dir
         self._guard = threading.Lock()
+        try:
+            self._max_bytes = max(0, int(max_bytes or 0))
+        except (TypeError, ValueError, OverflowError):
+            self._max_bytes = 0
+        self._pending_bytes = 0
+        self._scan_needed = True
 
     # -- scraped / generated images ---------------------------------------------
 
@@ -96,6 +102,7 @@ class ImageService:
         finally:
             with contextlib.suppress(OSError):
                 tmp_marker.unlink(missing_ok=True)
+        self._note_growth(len(data))
         return key
 
     def import_file(self, path: str | Path, max_bytes: int = 20 * 1024 * 1024) -> str:
@@ -150,15 +157,81 @@ class ImageService:
             return None
         target = self._photos_dir / f"{file_id}_{stamp}_{size}.jpg"
         if target.exists():
+            self._prune_photo_variants(file_id, target, size)
             return target
         try:
-            with self._guard, Image.open(source) as img:
-                img = ImageOps.exif_transpose(img)
-                img.load()
-                self._write_jpeg(img, target, SIZE_MAX_EDGE[size], 82)
+            with self._guard:
+                if target.exists():
+                    created = False
+                else:
+                    with Image.open(source) as img:
+                        img = ImageOps.exif_transpose(img)
+                        img.load()
+                        self._write_jpeg(img, target, SIZE_MAX_EDGE[size], 82)
+                    created = True
         except Exception:
             return None
+        if created:
+            self._prune_photo_variants(file_id, target, size)
+            with contextlib.suppress(OSError):
+                self._note_growth(target.stat().st_size)
         return target
+
+    def _prune_photo_variants(self, file_id: str, keep: Path, size: str) -> None:
+        prefix = f"{file_id}_"
+        suffix = f"_{size}.jpg"
+        try:
+            entries = list(self._photos_dir.iterdir())
+        except OSError:
+            return
+        for path in entries:
+            if path == keep or not (path.name.startswith(prefix) and path.name.endswith(suffix)):
+                continue
+            with contextlib.suppress(OSError):
+                if path.is_file():
+                    path.unlink()
+
+    # -- cache budget -------------------------------------------------------------
+
+    def _note_growth(self, size_bytes: int) -> None:
+        if self._max_bytes <= 0:
+            return
+        self._pending_bytes += max(0, int(size_bytes))
+        threshold = max(1, min(8 * 1024 * 1024, self._max_bytes // 10))
+        if self._scan_needed or self._pending_bytes >= threshold:
+            self._pending_bytes = 0
+            self._scan_needed = False
+            self._enforce_cache_limit()
+
+    def _enforce_cache_limit(self) -> None:
+        limit = self._max_bytes
+        if limit <= 0:
+            return
+        with self._guard:
+            total = 0
+            evictable: list[tuple[float, int, Path]] = []
+            for base, all_jpegs in ((self._dir, False), (self._photos_dir, True)):
+                if not base.exists():
+                    continue
+                for path in base.rglob("*"):
+                    try:
+                        if not path.is_file():
+                            continue
+                        stat = path.stat()
+                    except OSError:
+                        continue
+                    total += stat.st_size
+                    if all_jpegs or path.name.endswith(".jpg"):
+                        evictable.append((stat.st_mtime, stat.st_size, path))
+            if total <= limit:
+                return
+            evictable.sort(key=lambda entry: entry[0])
+            for _mtime, size_bytes, path in evictable:
+                if total <= limit:
+                    break
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                    total -= size_bytes
 
     # -- maintenance ---------------------------------------------------------------
 

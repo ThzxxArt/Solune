@@ -130,6 +130,14 @@ export interface ApiOptions {
   retry?: boolean
 }
 
+function requiresRefreshOn401(path: string): boolean {
+  const clean = path.split('?')[0]
+  // Unauthenticated auth endpoints must never trigger refresh loops; authenticated
+  // account endpoints such as /auth/me and /auth/me/api-keys should refresh like any API call.
+  if (!clean.startsWith('/auth/')) return true
+  return clean === '/auth/me' || clean.startsWith('/auth/me/')
+}
+
 export async function api<T = any>(path: string, options: ApiOptions = {}): Promise<T> {
   const { method = 'GET', query, body, auth = true, retry = true } = options
   const headers: Record<string, string> = { Accept: 'application/json' }
@@ -150,7 +158,7 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
     throw new ApiError(0, 'network_error', t('无法连接到 Solune 服务，请确认服务已启动'))
   }
 
-  if (res.status === 401 && auth && retry && !path.startsWith('/auth/')) {
+  if (res.status === 401 && auth && retry && requiresRefreshOn401(path)) {
     const refreshed = await refreshSessionWithStatus()
     if (refreshed.data) return api<T>(path, { ...options, retry: false })
     // Network failures, 429 and 5xx must not log the user out: the refresh cookie is still

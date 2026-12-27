@@ -282,7 +282,7 @@ describe('api()', () => {
     }
   })
 
-  it('does not retry on 401 when retry is disabled, auth is false, or path is /auth/*', async () => {
+  it('does not retry on 401 when retry is disabled, auth is false, or path is an unauthenticated auth endpoint', async () => {
     fetchMock.mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
     await expect(api('/me', { retry: false })).rejects.toMatchObject({ status: 401 })
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -292,7 +292,18 @@ describe('api()', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
 
     fetchMock.mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
-    await expect(api('/auth/me')).rejects.toMatchObject({ status: 401 })
+    await expect(api('/auth/login')).rejects.toMatchObject({ status: 401 })
     expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('refreshes and retries authenticated account endpoints under /auth/me', async () => {
+    tokenStore.set('expired')
+    fetchMock
+      .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
+      .mockResolvedValueOnce(mockResponse({ json: { accessToken: 'fresh', user: { id: 'u1' } } }))
+      .mockResolvedValueOnce(mockResponse({ json: { user: { id: 'u1' } } }))
+    await expect(api('/auth/me')).resolves.toEqual({ user: { id: 'u1' } })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe('Bearer fresh')
   })
 })

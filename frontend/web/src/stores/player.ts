@@ -409,7 +409,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function prev() {
     const el = ensureAudio()
-    if (el.getAttribute('src') && el.currentTime > 3) {
+    if ((el.getAttribute('src') || hls) && el.currentTime > 3) {
       el.currentTime = 0
       return
     }
@@ -420,7 +420,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   function seekRatio(ratio: number) {
     const el = ensureAudio()
-    if (!el.getAttribute('src') || !(el.duration > 0)) return
+    if ((!el.getAttribute('src') && !hls) || !(el.duration > 0)) return
     el.currentTime = Math.max(0, Math.min(1, ratio)) * el.duration
     currentTime.value = el.currentTime
     syncMediaPosition(el)

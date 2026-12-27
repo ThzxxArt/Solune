@@ -640,6 +640,27 @@ watch(
   },
 )
 
+watch(
+  () => party.active,
+  (active) => {
+    if (active) cancelAutoNext()
+  },
+)
+
+watch(
+  () => [party.active, party.lastError] as const,
+  ([active, message]) => {
+    if (active || !message || !showParty.value) return
+    // A terminal WebSocket close clears the store room state; close the panel and surface why.
+    showParty.value = false
+    chatDraft.value = ''
+    lastPartySync = null
+    partySyncReceivedAt = 0
+    partySyncInitialElapsed = 0
+    ui.toast(message, 'error', 3200)
+  },
+)
+
 async function setupPartyForItem(itemId: string) {
   if (party.active) return
   party.setSyncHandler(applyPartySync)
@@ -1410,6 +1431,7 @@ function mountPlayer(d: PlaybackDecision) {
         autoNextTimer = undefined
         if (
           finished &&
+          !party.active &&
           router.currentRoute.value.name === 'play' &&
           item.value?.id === startedFor &&
           nextTarget.value?.id === upcoming.id
@@ -1745,7 +1767,7 @@ function advanceTo(next: Item) {
           <small v-if="decision">
             <span class="mode-dot" :class="decision.mode"></span>
             {{ modeLabel }}
-            <template v-if="decision.profile"> · {{ decision.profile.label }}</template>
+            <template v-if="decision.profile"> · {{ t(decision.profile.label) }}</template>
             <template v-if="decision.source.width"> · {{ decision.source.width }}×{{ decision.source.height }}</template>
           </small>
         </div>
@@ -1986,7 +2008,7 @@ function advanceTo(next: Item) {
 
           <div class="player-info__mode">
             <span class="mode-badge" :class="decision.mode">{{ modeLabel }}</span>
-            <strong v-if="decision.profile">{{ decision.profile.label }} · {{ t('上限 {rate} kbps', { rate: decision.profile.maxrateKbps }) }}</strong>
+            <strong v-if="decision.profile">{{ t(decision.profile.label) }} · {{ t('上限 {rate} kbps', { rate: decision.profile.maxrateKbps }) }}</strong>
             <small>{{ formatDuration(playbackTime * 1000) }} / {{ formatDuration(durationForDisplay) }}</small>
           </div>
 

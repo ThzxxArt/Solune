@@ -2,6 +2,29 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.20] - 2026-12-27
+
+常规优化、安全边界与真实缺陷修复版本：聚焦元数据图片 SSRF / 重定向与演职员边界、插件沙箱探针与市场更新回滚、远程存储下载上限、图片缓存容量淘汰与照片变体清理、可信代理客户端 IP、查询分页 / 年份 / 排序边界与可见性过滤，Web / 管理侧并发竞态与键盘可达性，以及 Tauri / Android / iOS 原生壳资源与导航安全；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **内核、媒体与元数据**：`metadata.py` 新增元数据图片 URL / DNS 校验与逐跳重定向校验（默认拦截内网 / 回环 / link-local，仅显式开启 `SOLUNE_ALLOW_PRIVATE_METADATA_IMAGES=true` 放行），写入前预取季 / 集图片，限制演职员最多 200 条、分块查询并最多预取 32 个头像、批量 flush；NFO 插件演职员上限 200；`danmaku.py` 容错 `OverflowError` 并逐条跳过畸形弹幕；`playback.py` 超长 Range 数字返回 416；`storage.py` 跳过越界文件符号链接并记录失败保护；`probe.py` 流式限制 4 MiB 输出并裁剪 `raw`；`scanner.py` 将抽帧移至写事务之前。
+- **插件沙箱与远程存储**：`plugins/sandbox.py` bwrap 同样应用 rlimits 并新增 `bwrap_usable()` 探针；`plugins/process.py` 仅在 bwrap 探针不可用时降级 limits，启动失败清理子进程与任务，`ProcessPlugin.setup` 失败关闭 RPC；`marketplace.py` 更新后启动失败恢复旧版本目录；SDK 与 `storage.cloud` / `storage.webdav` / `storage.smb` 远程下载统一 64 GiB 单文件上限并支持按声明大小提前截断，SDK 以可选 `max_bytes` 关键字兼容第三方插件；JSON 响应增加上限。
+- **图片缓存**：`images.py` 按 `image_cache_mb` 淘汰派生 JPG（保留 `.src`），并清理旧时间戳照片变体；`context.py` 传入缓存容量配置。
+- **API、权限与认证**：`ws.py` 将 `item.metadata.updated` 收窄为管理员专属事件；`auth.py` 原子化 logout 更新，登录限流与审计 IP 使用可信代理来源（`SOLUNE_TRUSTED_PROXIES`，默认 `127.0.0.1` / `::1`）解析 `X-Real-IP` 与最右不可信 `X-Forwarded-For`；`admin.py` 角色变更同时停止活跃播放会话；`library.py` / `playback.py` 补全可见性与年龄分级过滤；分页 / 年份 / `sortOrder` 参数增加范围上限；`search.py` 在候选窗口填满时继续全量扫描以返回稳定 `total`。
+- **脚本与发布校验**：`deploy/install.sh` 卸载始终校验运行时目录包含关系且仅 `has_unit=1` 时删除运行时；`seed_demo.py` 禁止 `--force` 删除受保护目录；`verify_release.py` 精确匹配 compose 镜像标签边界；`verify_python_dist.py` 校验 sdist `PKG-INFO` 版本；`smoke_python_dist.py` 要求 21 个官方插件全部 `running`；`assemble_release_assets.py` 拒绝未知附件。
+- **Web 前端**：Web 与管理侧 `/auth/me*` 纳入 401 刷新重试；播放器 HLS `seekRatio` / `prev` 依据 `hls` 状态并支持无 `src` 媒体；`SearchPalette` 忽略输入法组合中的 Enter，并支持焦点离开输入框后的全局 Esc / 方向 / Enter；`ShortsView` 全局键盘事件忽略聚焦交互控件；`party` store 在 4401 / 4403 / 4404 终止关闭时清空房间并保留错误；`PlayerView` 修复结束自动续播与创建放映厅 / 离开的竞态、监听放映厅终止并在面板提示、播放档位标签本地化；`DetailView` 季加载失败显示错误与重试且订阅切换使旧 GET 失效；`MyView` 追更加载态；补充放映厅结束文案；iOS `openServerSettings` 优先调用 `SoluneLink.openSetup` 并失败回退。
+- **管理侧**：`ReviewView` 修复被后发请求抢占后 `loading` / `loadingMore` 永久卡住；`LoginView` 初始化遇到 409 `already_initialized` 自动刷新状态；`StoragesView` 对必填字段 trim 校验，并校验端口 1–65535 与超时 1–300 秒，补齐英文词条。
+- **原生壳**：Tauri 改为 app 级菜单安装、下载目录使用系统 `download_dir()`、最小化 / 非法尺寸回退 `normal_size` 或默认值并抽出 `effective_geometry_size`、文件名截断 120 字符后再次清理尾部点 / 空格并新增 Rust 单测；Android 新增 `SoluneBridgeWebViewClient` 在远程服务器下从 `assets/public` 提供 `index.html` / `error.html` / `shell.css` / `shell.js` / `error.js`，修复离线错误页资源与 `openSetup`；iOS 新增 `SoluneNavigationGuard` 将顶层导航锁定到已存服务器 origin 或本地壳，阻止旧服务器历史回退并将外部链接交给系统浏览器，`SoluneFilePlugin` / `SoluneLinkPlugin` 校验页面来源并新增 `setServer` / `clearServer` / `openSetup`，`shell.js` 连接前同步服务器地址。
+- **兼容与测试**：73 个源码版本标记同步为 `0.1.20`（Android `versionCode 21` / iOS `CURRENT_PROJECT_VERSION 21`、三份 Logo、锁文件与 compose 默认标签），API 契约不新增不兼容变更；新增 `backend/tests/test_v0120_kernel_plugin_improvements.py` 18 项与安装器 2 项回归测试，并扩展 Web / 管理侧 / 脚本契约测试。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 与三个 `package-lock.json` 统一升级为 `0.1.20`；Android `versionCode 21` / `versionName 0.1.20`，iOS `CURRENT_PROJECT_VERSION 21` / `MARKETING_VERSION 0.1.20`；`deploy/compose.yaml` 默认标签升级为 `0.1.20`。
+- **测试**：后端 397 项 pytest、前端 685 项 Vitest（Web 490 + Admin 195）、72 项 Playwright E2E / 视觉 / 验收 / 原生壳测试、14 项 Rust 单测与 11 项 Android JVM 单测通过；完整本地与发布验证记录见 `docs/测试报告.md`。
+
+[0.1.20]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.20
+
 ## [0.1.19] - 2026-12-26
 
 内核、插件运行时、管理侧 / 用户侧交互与桌面 / 移动客户端链路完整性及缺陷修复版本：聚焦插件 SQL 守卫与进程外结果边界、任务取消与最终状态原子性、在线字幕并发挂载、投屏 XML / URL 校验、SDK 语义化版本校验，一起看 / 播放器 / 设置页 / 管理后台竞态与陈旧响应，以及 Tauri / Android 客户端边界加固；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。

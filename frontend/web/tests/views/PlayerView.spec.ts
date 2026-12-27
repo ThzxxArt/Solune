@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import PlayerView from '@/views/PlayerView.vue'
 import { api } from '@/lib/api'
 import { DanmakuRenderer } from '@/lib/danmaku'
+import { setLocale } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/auth'
 import { usePartyStore } from '@/stores/party'
 import { usePlayerStore } from '@/stores/player'
@@ -1149,6 +1150,68 @@ describe('PlayerView', () => {
     vi.advanceTimersByTime(2000)
     await flushPromises()
     expect(inParty.replace).not.toHaveBeenCalled()
+
+    // a party started during the 1.2s auto-next delay cancels the pending navigation
+    pinia = freshPinia()
+    const lateParty = await mountPlayer()
+    const art4 = lastArt()
+    controlVideo(art4)
+    art4.emit('ready')
+    art4.currentTime = 599
+    art4.emit('video:ended')
+    await flushPromises()
+    lateParty.party.active = true
+    await flushPromises()
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    expect(lateParty.replace).not.toHaveBeenCalled()
+  })
+
+  it('translates profile labels in the top bar and info panel', async () => {
+    setLocale('en')
+    try {
+      const { wrapper } = await mountPlayer({
+        api: {
+          decision: () => ({
+            ...makeDecision(),
+            profile: { id: '1080p', label: '1080p 高清', maxHeight: 1080, maxrateKbps: 5000 },
+          }),
+        },
+      })
+      expect(wrapper.find('.player-top__title small').text()).toContain('1080p HD')
+      expect(wrapper.find('.player-top__title small').text()).not.toContain('1080p 高清')
+      const infoBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('Playback Info'))!
+      await infoBtn.trigger('click')
+      const infoText = wrapper.find('.player-info').text()
+      expect(infoText).toContain('1080p HD')
+      expect(infoText).not.toContain('1080p 高清')
+    } finally {
+      setLocale('zh-CN')
+    }
+  })
+
+  it('closes the party panel with a toast when the room terminates', async () => {
+    const joined = await mountPlayer({
+      path: '/play/it1?party=room1',
+      beforeMount: ({ party }) => {
+        vi.spyOn(party, 'join').mockImplementation(async () => {
+          party.active = true
+          party.isHost = false
+          party.roomId = 'ROOM1'
+          party.itemId = 'it1'
+          return true
+        })
+      },
+    })
+    expect(joined.wrapper.find('.player-party').exists()).toBe(true)
+    const ui = useUiStore(pinia)
+    const toastSpy = vi.spyOn(ui, 'toast')
+    joined.party.leave()
+    joined.party.lastError = '放映厅不存在或已结束'
+    await flushPromises()
+    await nextTick()
+    expect(joined.wrapper.find('.player-party').exists()).toBe(false)
+    expect(toastSpy).toHaveBeenCalledWith('放映厅不存在或已结束', 'error', 3200)
   })
 
   it('creates a party, copies the invite, manages chat and leaves', async () => {

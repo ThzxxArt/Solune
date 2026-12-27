@@ -226,6 +226,8 @@ def parse_nfo(content: str) -> dict[str, Any]:
     cast: list[dict[str, str]] = []
     seen_cast: set[tuple[str, str, str]] = set()
     for actor in root.findall("actor"):
+        if len(cast) >= 200:
+            break
         name = (actor.findtext("name") or "").strip()
         if not name:
             continue
@@ -236,6 +238,8 @@ def parse_nfo(content: str) -> dict[str, Any]:
         seen_cast.add(key)
         cast.append({"name": name, "role": "actor", "character": character})
     for director in root.findall("director"):
+        if len(cast) >= 200:
+            break
         name = (director.text or "").strip()
         if not name:
             continue
@@ -245,6 +249,8 @@ def parse_nfo(content: str) -> dict[str, Any]:
         seen_cast.add(key)
         cast.append({"name": name, "role": "director", "character": ""})
     for credit in root.findall("credits"):
+        if len(cast) >= 200:
+            break
         name = (credit.text or "").strip()
         if not name:
             continue
