@@ -28,12 +28,20 @@ watch(
       await nextTick()
       inputEl.value?.focus()
       inputEl.value?.select()
+    } else {
+      // Invalidate pending debounce / suggest requests as soon as the palette closes so a late
+      // response cannot repopulate results or flip the loading state afterwards.
+      window.clearTimeout(debounce)
+      debounce = undefined
+      querySeq += 1
+      loading.value = false
     }
   },
 )
 
 watch(query, (value) => {
   window.clearTimeout(debounce)
+  debounce = undefined
   const text = value.trim()
   const seq = ++querySeq
   // Never leave suggestions for the previous query clickable while a new search is pending.
@@ -45,6 +53,8 @@ watch(query, (value) => {
   }
   loading.value = true
   debounce = window.setTimeout(async () => {
+    debounce = undefined
+    if (seq !== querySeq || query.value.trim() !== text) return
     try {
       const data = await api('/search/suggest', { query: { q: text, limit: 8 } })
       if (seq !== querySeq || query.value.trim() !== text) return
@@ -111,7 +121,12 @@ function onGlobalKey(event: KeyboardEvent) {
 }
 
 onMounted(() => window.addEventListener('keydown', onGlobalKey))
-onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKey)
+  window.clearTimeout(debounce)
+  debounce = undefined
+  querySeq += 1
+})
 </script>
 
 <template>

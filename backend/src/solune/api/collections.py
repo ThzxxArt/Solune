@@ -74,6 +74,41 @@ async def _get_accessible(
     return collection, role
 
 
+def _assemble_payload(
+    collection: Collection,
+    items: list[MediaItem],
+    collaborators: list[dict[str, Any]],
+    owner: User | None,
+    *,
+    contains_item: str | None = None,
+    include_secret: bool = False,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": collection.id,
+        "name": collection.name,
+        "description": collection.description or "",
+        "isPublic": bool(collection.is_public),
+        "shared": bool(collection.share_token),
+        "itemCount": len(items),
+        "cover": next((item.poster or item.backdrop for item in items if item.poster or item.backdrop), None),
+        "items": [item_brief(item) for item in items],
+        "createdAt": iso(collection.created_at),
+        "owner": {
+            "id": collection.user_id,
+            "username": owner.username if owner else "",
+            "displayName": owner.display_name if owner else "",
+        },
+        "collaborators": collaborators,
+    }
+    if include_secret:
+        payload["shareToken"] = collection.share_token
+        if collection.share_token:
+            payload["sharePath"] = f"/shared/collections/{collection.share_token}"
+    if contains_item is not None:
+        payload["contains"] = any(item.id == contains_item for item in items)
+    return payload
+
+
 async def _payload(
     db: AsyncSession,
     collection: Collection,
@@ -94,7 +129,6 @@ async def _payload(
     visible = await filter_accessible_items(
         db, [item for _link, item in rows], viewer, public_only=public_only
     )
-    items: list[MediaItem] = list(visible)
     collaborators = (
         await db.execute(
             select(User.id, User.username, User.display_name)
@@ -104,30 +138,80 @@ async def _payload(
         )
     ).all()
     owner = await db.get(User, collection.user_id)
-    payload: dict[str, Any] = {
-        "id": collection.id,
-        "name": collection.name,
-        "description": collection.description or "",
-        "isPublic": bool(collection.is_public),
-        "shared": bool(collection.share_token),
-        "itemCount": len(items),
-        "cover": next((item.poster or item.backdrop for item in items if item.poster or item.backdrop), None),
-        "items": [item_brief(item) for item in items],
-        "createdAt": iso(collection.created_at),
-        "owner": {
-            "id": collection.user_id,
-            "username": owner.username if owner else "",
-            "displayName": owner.display_name if owner else "",
-        },
-        "collaborators": [{"id": row[0], "username": row[1], "displayName": row[2]} for row in collaborators],
-    }
-    if include_secret:
-        payload["shareToken"] = collection.share_token
-        if collection.share_token:
-            payload["sharePath"] = f"/shared/collections/{collection.share_token}"
-    if contains_item is not None:
-        payload["contains"] = any(item.id == contains_item for item in items)
-    return payload
+    return _assemble_payload(
+        collection,
+        list(visible),
+        [{"id": row[0], "username": row[1], "displayName": row[2]} for row in collaborators],
+        owner,
+        contains_item=contains_item,
+        include_secret=include_secret,
+    )
+
+
+async def _list_collection_payloads(
+    db: AsyncSession,
+    collections: list[Collection],
+    *,
+    user: User,
+    contains_item: str | None = None,
+) -> list[dict[str, Any]]:
+    """Assemble many collection payloads with a constant number of queries."""
+
+    if not collections:
+        return []
+    collection_ids = [collection.id for collection in collections]
+    links: list[tuple[str, MediaItem]] = []
+    for start in range(0, len(collection_ids), 400):
+        chunk = collection_ids[start : start + 400]
+        rows = (
+            await db.execute(
+                select(CollectionItem.collection_id, MediaItem)
+                .join(MediaItem, MediaItem.id == CollectionItem.item_id)
+                .where(CollectionItem.collection_id.in_(chunk), MediaItem.deleted_at.is_(None))
+                .order_by(CollectionItem.position, CollectionItem.added_at)
+            )
+        ).all()
+        links.extend((str(row[0]), row[1]) for row in rows)
+    items_by_id = {item.id: item for _collection_id, item in links}
+    accessible_ids = {item.id for item in await filter_accessible_items(db, list(items_by_id.values()), user)}
+    items_by_collection: dict[str, list[MediaItem]] = {}
+    for collection_id, item in links:
+        if item.id in accessible_ids:
+            items_by_collection.setdefault(collection_id, []).append(item)
+    collaborators_by_collection: dict[str, list[dict[str, Any]]] = {}
+    for start in range(0, len(collection_ids), 400):
+        chunk = collection_ids[start : start + 400]
+        rows = (
+            await db.execute(
+                select(CollectionCollaborator.collection_id, User.id, User.username, User.display_name)
+                .join(User, User.id == CollectionCollaborator.user_id)
+                .where(CollectionCollaborator.collection_id.in_(chunk))
+                .order_by(CollectionCollaborator.added_at)
+            )
+        ).all()
+        for row in rows:
+            collaborators_by_collection.setdefault(str(row[0]), []).append(
+                {"id": row[1], "username": row[2], "displayName": row[3]}
+            )
+    owner_ids = sorted({collection.user_id for collection in collections})
+    owners: dict[str, User] = {}
+    for start in range(0, len(owner_ids), 400):
+        chunk = owner_ids[start : start + 400]
+        for owner in (await db.execute(select(User).where(User.id.in_(chunk)))).scalars().all():
+            owners[owner.id] = owner
+    payloads: list[dict[str, Any]] = []
+    for collection in collections:
+        payload = _assemble_payload(
+            collection,
+            items_by_collection.get(collection.id, []),
+            collaborators_by_collection.get(collection.id, []),
+            owners.get(collection.user_id),
+            contains_item=contains_item,
+            include_secret=collection.user_id == user.id,
+        )
+        payload["role"] = "owner" if collection.user_id == user.id else "editor"
+        payloads.append(payload)
+    return payloads
 
 
 @router.get("")
@@ -153,14 +237,7 @@ async def list_collections(
     )
     by_id = {collection.id: collection for collection in [*owned, *shared]}
     collections = sorted(by_id.values(), key=lambda c: c.created_at or utcnow(), reverse=True)
-    items: list[dict[str, Any]] = []
-    for collection in collections:
-        payload = await _payload(
-            db, collection, contains_item=itemId, viewer=user, include_secret=collection.user_id == user.id
-        )
-        role = "owner" if collection.user_id == user.id else "editor"
-        payload["role"] = role
-        items.append(payload)
+    items = await _list_collection_payloads(db, collections, user=user, contains_item=itemId)
     return {"items": items, "total": len(items)}
 
 
@@ -200,43 +277,61 @@ async def import_collection(body: CollectionImport, user: CurrentUser, db: DbDep
     matched = 0
     seen_items: set[str] = set()
     access_conditions = await accessible_item_conditions(db, user)
+
+    explicit_ids = list(dict.fromkeys(entry.itemId for entry in body.items if entry.itemId))
+    items_by_id: dict[str, MediaItem] = {}
+    for start in range(0, len(explicit_ids), 400):
+        chunk = explicit_ids[start : start + 400]
+        rows = (
+            (await db.execute(select(MediaItem).where(MediaItem.id.in_(chunk), *access_conditions)))
+            .scalars()
+            .all()
+        )
+        for item in rows:
+            items_by_id[item.id] = item
+
+    # Batch the title fallback too: a 10k-item import must not issue 10k SELECTs.
+    needed_titles: list[str] = []
+    seen_titles: set[str] = set()
+    for entry in body.items:
+        if entry.itemId and entry.itemId in items_by_id:
+            continue
+        title_key = entry.title.strip().lower()
+        if title_key not in seen_titles:
+            seen_titles.add(title_key)
+            needed_titles.append(title_key)
+    title_candidates: dict[str, list[MediaItem]] = {}
+    for start in range(0, len(needed_titles), 400):
+        chunk = needed_titles[start : start + 400]
+        rows = (
+            await db.execute(
+                select(MediaItem, func.lower(MediaItem.title))
+                .where(func.lower(MediaItem.title).in_(chunk), *access_conditions)
+                .order_by(MediaItem.created_at)
+            )
+        ).all()
+        for item, lowered in rows:
+            title_candidates.setdefault(str(lowered or ""), []).append(item)
+
     for position, entry in enumerate(body.items):
         item: MediaItem | None = None
         if entry.itemId:
-            item = (
-                (await db.execute(select(MediaItem).where(MediaItem.id == entry.itemId, *access_conditions)))
-                .scalars()
-                .first()
-            )
+            item = items_by_id.get(entry.itemId)
         if item is None:
-            conditions = [
-                *access_conditions,
-                func.lower(MediaItem.title) == entry.title.strip().lower(),
-            ]
-            if entry.kind:
-                conditions.append(MediaItem.kind == entry.kind)
-            if entry.year:
-                conditions.append(MediaItem.year == entry.year)
-            item = (
-                (
-                    await db.execute(
-                        select(MediaItem).where(*conditions).order_by(MediaItem.created_at).limit(1)
-                    )
-                )
-                .scalars()
-                .first()
-            )
+            for candidate in title_candidates.get(entry.title.strip().lower(), []):
+                if entry.kind and candidate.kind != entry.kind:
+                    continue
+                if entry.year and candidate.year != entry.year:
+                    continue
+                item = candidate
+                break
         if item is None or item.id in seen_items:
             continue
         seen_items.add(item.id)
-        existing = await db.get(CollectionItem, (collection.id, item.id))
-        if existing is None:
-            db.add(
-                CollectionItem(
-                    collection_id=collection.id, item_id=item.id, position=position, added_at=utcnow()
-                )
-            )
-            matched += 1
+        db.add(
+            CollectionItem(collection_id=collection.id, item_id=item.id, position=position, added_at=utcnow())
+        )
+        matched += 1
     await db.commit()
     await db.refresh(collection)
     payload = await _payload(db, collection, viewer=user, include_secret=True)

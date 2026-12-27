@@ -8,7 +8,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
-from ..access import item_accessible
+from ..access import filter_accessible_items, item_accessible
 from ..db import upsert_row
 from ..kinds import kind_for_library
 from ..models import Library, MediaItem, Subscription, new_id, utcnow
@@ -35,12 +35,20 @@ async def list_subscriptions(user: CurrentUser, db: DbDep) -> dict[str, Any]:
         .scalars()
         .all()
     )
+    series_ids = list(dict.fromkeys(row.series_id for row in rows))
+    series_rows: list[MediaItem] = []
+    for start in range(0, len(series_ids), 400):
+        chunk = series_ids[start : start + 400]
+        series_rows.extend(
+            (await db.execute(select(MediaItem).where(MediaItem.id.in_(chunk)))).scalars().all()
+        )
+    # One batch visibility / inherited-rating pass instead of one ancestor walk per subscription.
+    visible = await filter_accessible_items(db, series_rows, user)
+    series_by_id = {item.id: item for item in visible}
     items: list[dict[str, Any]] = []
     for row in rows:
-        series = await db.get(MediaItem, row.series_id)
-        if series is None or series.deleted_at is not None:
-            continue
-        if not await item_accessible(db, series, user):
+        series = series_by_id.get(row.series_id)
+        if series is None:
             continue
         items.append(
             {

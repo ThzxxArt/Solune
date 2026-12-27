@@ -107,7 +107,12 @@ async def translate_subtitle(
         raise api_error(404, "not_found", "字幕不存在")
     file = await db.get(MediaFile, stream.file_id)
     item = await db.get(MediaItem, file.item_id) if file is not None else None
-    if file is None or item is None or not await item_accessible(db, item, user):
+    if (
+        file is None
+        or file.missing_at is not None
+        or item is None
+        or not await item_accessible(db, item, user)
+    ):
         raise api_error(404, "not_found", "字幕不存在")
     providers = [
         (record.name, record.impl)

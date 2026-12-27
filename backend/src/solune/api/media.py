@@ -14,7 +14,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from sqlalchemy import or_, select
 
-from ..access import item_accessible
+from ..access import filter_accessible_items, item_accessible
 from ..images import VALID_SIZES, is_valid_image_key
 from ..models import (
     MediaCredit,
@@ -87,44 +87,40 @@ async def _image_key_accessible(db: DbDep, key: str, user: object | None) -> boo
     knowing a content hash can never bypass access control.
     """
 
+    public_only = user is None
     rows = (
         (
             await db.execute(
-                select(MediaItem)
-                .where(
+                select(MediaItem).where(
                     MediaItem.deleted_at.is_(None),
                     or_(MediaItem.poster == key, MediaItem.backdrop == key, MediaItem.logo == key),
                 )
-                .order_by(MediaItem.id)
             )
         )
         .scalars()
         .all()
     )
-    public_only = user is None
-    for item in rows:
-        if await item_accessible(db, item, user, public_only=public_only):
-            return True
+    if rows and await filter_accessible_items(db, list(rows), user, public_only=public_only):
+        return True
     # Cast portraits are stored on Person.avatar and may be fetched by viewers who can
-    # access at least one item the person is credited on.
+    # access at least one item the person is credited on. Use an IN subquery instead of
+    # SELECT DISTINCT over the item row (PostgreSQL JSON columns have no equality operator).
     person_ids = (await db.execute(select(Person.id).where(Person.avatar == key))).scalars().all()
-    if person_ids:
-        credited_items = (
-            (
-                await db.execute(
-                    select(MediaItem)
-                    .join(MediaCredit, MediaCredit.item_id == MediaItem.id)
-                    .where(MediaCredit.person_id.in_(person_ids), MediaItem.deleted_at.is_(None))
-                    .distinct()
-                )
+    if not person_ids:
+        return False
+    credited_subquery = select(MediaCredit.item_id).where(MediaCredit.person_id.in_(person_ids))
+    credited_items = (
+        (
+            await db.execute(
+                select(MediaItem).where(MediaItem.id.in_(credited_subquery), MediaItem.deleted_at.is_(None))
             )
-            .scalars()
-            .all()
         )
-        for item in credited_items:
-            if await item_accessible(db, item, user, public_only=public_only):
-                return True
-    return False
+        .scalars()
+        .all()
+    )
+    if not credited_items:
+        return False
+    return bool(await filter_accessible_items(db, list(credited_items), user, public_only=public_only))
 
 
 @router.get("/images/{key}")
@@ -146,7 +142,7 @@ async def get_photo(
     if size not in VALID_SIZES:
         raise api_error(404, "image_not_found", "图片不存在")
     file = await db.get(MediaFile, file_id)
-    if file is None:
+    if file is None or file.missing_at is not None:
         raise api_error(404, "image_not_found", "图片不存在")
     item = await db.get(MediaItem, file.item_id)
     if (
@@ -255,6 +251,30 @@ async def _kill_process(proc: asyncio.subprocess.Process) -> None:
         await proc.wait()
 
 
+def _read_cached_subtitle(cache_path: Path) -> str | None:
+    if not cache_path.is_file():
+        return None
+    try:
+        cached_bytes = cache_path.read_bytes() if cache_path.stat().st_size <= MAX_SUBTITLE_BYTES else b""
+    except OSError:
+        return None
+    if not cached_bytes:
+        with contextlib.suppress(OSError):
+            cache_path.unlink()
+        return None
+    cached = cached_bytes.decode("utf-8", errors="replace")
+    return cached if cached.strip() else None
+
+
+def _subtitle_cache_lock(ctx: CtxDep, cache_path: Path) -> asyncio.Lock:
+    key = str(cache_path)
+    lock = ctx.subtitle_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        ctx.subtitle_locks[key] = lock
+    return lock
+
+
 async def _extract_embedded_subtitle(
     ctx: CtxDep,
     source: Path,
@@ -263,78 +283,72 @@ async def _extract_embedded_subtitle(
     *,
     target_format: str = "webvtt",
 ) -> str | None:
-    if cache_path.is_file():
+    cached = await asyncio.to_thread(_read_cached_subtitle, cache_path)
+    if cached is not None:
+        return cached
+    # Single-flight per cache path: concurrent viewers asking for the same embedded subtitle
+    # must not each spawn an ffmpeg extraction for the same file.
+    async with _subtitle_cache_lock(ctx, cache_path):
+        cached = await asyncio.to_thread(_read_cached_subtitle, cache_path)
+        if cached is not None:
+            return cached
+        args = [
+            ctx.settings.ffmpeg,
+            "-v",
+            "error",
+            "-nostdin",
+            "-i",
+            str(source),
+            "-map",
+            f"0:{stream_idx}",
+        ]
+        if target_format == "ass":
+            args += ["-c:s", "ass"]
+        args += [
+            "-f",
+            target_format,
+            "-",
+        ]
         try:
-            cached_bytes = await asyncio.to_thread(
-                lambda: cache_path.read_bytes() if cache_path.stat().st_size <= MAX_SUBTITLE_BYTES else b""
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                stdin=asyncio.subprocess.DEVNULL,
             )
-            if not cached_bytes:
-                with contextlib.suppress(OSError):
-                    cache_path.unlink()
-            else:
-                cached = cached_bytes.decode("utf-8", errors="replace")
-                if cached.strip():
-                    return cached
-        except OSError:
-            pass
-
-    args = [
-        ctx.settings.ffmpeg,
-        "-v",
-        "error",
-        "-nostdin",
-        "-i",
-        str(source),
-        "-map",
-        f"0:{stream_idx}",
-    ]
-    if target_format == "ass":
-        args += ["-c:s", "ass"]
-    args += [
-        "-f",
-        target_format,
-        "-",
-    ]
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            stdin=asyncio.subprocess.DEVNULL,
-        )
-    except (FileNotFoundError, OSError):
-        return None
-    if proc.stdout is None:
-        await _kill_process(proc)
-        return None
-    try:
-        out = await asyncio.wait_for(
-            _read_limited_stream(proc.stdout, MAX_SUBTITLE_BYTES),
-            timeout=25,
-        )
-        await asyncio.wait_for(proc.wait(), timeout=5)
-    except TimeoutError:
-        await _kill_process(proc)
-        return None
-    except _SubtitleExtractionTooLarge:
-        await _kill_process(proc)
-        return None
-    except BaseException:
-        await _kill_process(proc)
-        raise
-    if proc.returncode != 0 or not out:
-        return None
-    text = out.decode("utf-8", errors="replace")
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cache_path.with_name(f"{cache_path.name}.{secrets.token_hex(4)}.tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        tmp.replace(cache_path)
-    finally:
-        with contextlib.suppress(OSError):
-            if tmp.exists():
-                tmp.unlink()
-    return text
+        except (FileNotFoundError, OSError):
+            return None
+        if proc.stdout is None:
+            await _kill_process(proc)
+            return None
+        try:
+            out = await asyncio.wait_for(
+                _read_limited_stream(proc.stdout, MAX_SUBTITLE_BYTES),
+                timeout=25,
+            )
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except TimeoutError:
+            await _kill_process(proc)
+            return None
+        except _SubtitleExtractionTooLarge:
+            await _kill_process(proc)
+            return None
+        except BaseException:
+            await _kill_process(proc)
+            raise
+        if proc.returncode != 0 or not out:
+            return None
+        text = out.decode("utf-8", errors="replace")
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_name(f"{cache_path.name}.{secrets.token_hex(4)}.tmp")
+        try:
+            await asyncio.to_thread(tmp.write_text, text, encoding="utf-8")
+            await asyncio.to_thread(tmp.replace, cache_path)
+        finally:
+            with contextlib.suppress(OSError):
+                if tmp.exists():
+                    tmp.unlink()
+        return text
 
 
 @router.get("/subtitles/{stream_id}")
@@ -345,7 +359,7 @@ async def get_subtitle(
     if stream is None or stream.kind != "subtitle":
         raise api_error(404, "not_found", "字幕不存在")
     file = await db.get(MediaFile, stream.file_id)
-    if file is None:
+    if file is None or file.missing_at is not None:
         raise api_error(404, "not_found", "字幕不存在")
     item = await db.get(MediaItem, file.item_id)
     if item is None or not await item_accessible(db, item, user):

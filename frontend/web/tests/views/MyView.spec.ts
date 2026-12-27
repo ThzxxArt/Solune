@@ -450,6 +450,57 @@ describe('MyView', () => {
     expect((wrapper.findAll('.sub-card button')[0].element as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('serializes subscription reloads and discards the stale first response after retry', async () => {
+    let resolveFirst!: (v: any) => void
+    let resolveSecond!: (v: any) => void
+    let subscriptionCalls = 0
+    let failMain = true
+    const { wrapper } = await mountView(async (path: string) => {
+      if (path === '/me/subscriptions') {
+        subscriptionCalls += 1
+        if (subscriptionCalls === 1) return new Promise((r) => (resolveFirst = r))
+        return new Promise((r) => (resolveSecond = r))
+      }
+      if (path === '/me/history' || path === '/me/favorites') {
+        if (failMain) {
+          failMain = false
+          throw new Error('加载失败')
+        }
+      }
+      if (path === '/me/history') return historyData
+      if (path === '/me/favorites') return favData
+      return {}
+    })
+    await flushPromises()
+    expect(wrapper.find('.me__empty h3').text()).toBe('加载失败')
+    expect(subscriptionCalls).toBe(1)
+
+    // Retry the failed page while the first subscription request is still in flight.
+    await wrapper.find('.me__empty button').trigger('click')
+    await flushPromises()
+    expect(subscriptionCalls).toBe(2)
+    expect(wrapper.findAll('.h-card')).toHaveLength(3)
+
+    // Second (current) response resolves first, then the stale first response arrives late.
+    resolveSecond({
+      items: [
+        {
+          id: 'fresh',
+          seriesId: 'sf',
+          series: { id: 'sf', kind: 'series', title: '最新追更', genres: [] },
+        },
+      ],
+      total: 1,
+    })
+    await flushPromises()
+    resolveFirst(subscriptionsData)
+    await flushPromises()
+    expect(wrapper.findAll('.tab-btn')[2].text()).toContain('1')
+    await wrapper.findAll('.tab-btn')[2].trigger('click')
+    expect(wrapper.findAll('.sub-card')).toHaveLength(1)
+    expect(wrapper.find('.sub-card').text()).toContain('最新追更')
+  })
+
   it('shows subscription empty state and falls back when total/items are omitted', async () => {
     const { wrapper } = await mountView(
       defaultApi({

@@ -12,7 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query
 from fastapi.responses import Response
-from sqlalchemy import String, cast, delete, func, or_, select
+from sqlalchemy import String, and_, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..access import (
@@ -176,11 +176,16 @@ async def get_library(library_id: str, user: CurrentUser, ctx: CtxDep, db: DbDep
     years: list[int] = []
     for genres, year in rows:
         for genre in genres or []:
-            genre_counter[str(genre)] += 1
+            cleaned = str(genre).strip()
+            if cleaned:
+                genre_counter[cleaned] += 1
         if year:
             years.append(int(year))
     payload["filters"] = {
-        "genres": [g for g, _ in genre_counter.most_common(30)],
+        "genres": [
+            genre
+            for genre, _count in sorted(genre_counter.items(), key=lambda entry: (-entry[1], entry[0]))[:30]
+        ],
         "yearMin": min(years) if years else None,
         "yearMax": max(years) if years else None,
     }
@@ -362,38 +367,62 @@ async def build_item_detail(ctx: CtxDep, db: AsyncSession, item: MediaItem, user
     if children:
         child_ids = [c.id for c in children]
         states = await _progress_map(db, user_id, child_ids)
+        season_ids = [
+            child.id
+            for child in children
+            if is_series_root and season_kind_name and child.kind == season_kind_name and ep_kind
+        ]
+        season_stats: dict[str, tuple[int, int]] = {}
+        if season_ids:
+            # Aggregate every season's episode / watched counts in two queries instead of two
+            # queries per season (series with many seasons previously scaled linearly).
+            episode_counts = {
+                str(parent_id): int(count)
+                for parent_id, count in (
+                    await db.execute(
+                        select(MediaItem.parent_id, func.count(MediaItem.id))
+                        .where(
+                            MediaItem.parent_id.in_(season_ids),
+                            MediaItem.kind == ep_kind,
+                            *accessible_conditions,
+                        )
+                        .group_by(MediaItem.parent_id)
+                    )
+                ).all()
+            }
+            watched_counts = {
+                str(parent_id): int(count)
+                for parent_id, count in (
+                    await db.execute(
+                        select(MediaItem.parent_id, func.count(PlaybackState.item_id))
+                        .select_from(PlaybackState)
+                        .join(MediaItem, MediaItem.id == PlaybackState.item_id)
+                        .where(
+                            PlaybackState.user_id == user_id,
+                            PlaybackState.finished.is_(True),
+                            MediaItem.parent_id.in_(season_ids),
+                            MediaItem.kind == ep_kind,
+                            *accessible_conditions,
+                        )
+                        .group_by(MediaItem.parent_id)
+                    )
+                ).all()
+            }
+            for season_id in season_ids:
+                season_stats[season_id] = (
+                    episode_counts.get(season_id, 0),
+                    watched_counts.get(season_id, 0),
+                )
         child_list: list[dict[str, Any]] = []
         for child in children:
             brief = item_brief(child, states.get(child.id))
-            if is_series_root and season_kind_name and child.kind == season_kind_name and ep_kind:
-                episode_conditions = [
-                    MediaItem.parent_id == child.id,
-                    MediaItem.kind == ep_kind,
-                    *accessible_conditions,
-                ]
-                episode_ids = (
-                    (await db.execute(select(MediaItem.id).where(*episode_conditions))).scalars().all()
-                )
+            if child.id in season_stats:
+                episode_count, watched_count = season_stats[child.id]
                 brief["extra"] = {
                     **brief.get("extra", {}),
-                    "episodeCount": len(episode_ids),
-                    "watchedCount": 0,
+                    "episodeCount": episode_count,
+                    "watchedCount": watched_count,
                 }
-                if episode_ids:
-                    watched = int(
-                        (
-                            await db.execute(
-                                select(func.count())
-                                .select_from(PlaybackState)
-                                .where(
-                                    PlaybackState.user_id == user_id,
-                                    PlaybackState.item_id.in_(episode_ids),
-                                    PlaybackState.finished.is_(True),
-                                )
-                            )
-                        ).scalar_one()
-                    )
-                    brief["extra"]["watchedCount"] = watched
             child_list.append(brief)
         data["children"] = child_list
     else:
@@ -525,22 +554,28 @@ async def similar_items(
     scorer = ctx.registry.one("recommend.similar")
     impl = scorer.impl if scorer is not None and hasattr(scorer.impl, "score") else None
 
-    scored: list[tuple[float, MediaItem]] = []
-    for candidate in candidates:
-        cand = summary(candidate)
-        if impl is not None:
+    scores: list[float] = []
+    if impl is not None:
+        semaphore = asyncio.Semaphore(8)
+
+        async def score_candidate(candidate: MediaItem) -> float:
+            cand = summary(candidate)
             try:
-                value = impl.score(base, cand)
-                if inspect.isawaitable(value):
-                    value = await asyncio.wait_for(value, timeout=5.0)
+                async with semaphore:
+                    value = impl.score(base, cand)
+                    if inspect.isawaitable(value):
+                        value = await asyncio.wait_for(value, timeout=5.0)
                 score = float(value)
                 if not math.isfinite(score):
                     raise ValueError("non-finite similarity score")
+                return score
             except Exception:
-                score = _default_similarity(base, cand)
-        else:
-            score = _default_similarity(base, cand)
-        scored.append((score, candidate))
+                return _default_similarity(base, cand)
+
+        scores = list(await asyncio.gather(*(score_candidate(candidate) for candidate in candidates)))
+    else:
+        scores = [_default_similarity(base, summary(candidate)) for candidate in candidates]
+    scored: list[tuple[float, MediaItem]] = list(zip(scores, candidates, strict=True))
     scored.sort(key=lambda pair: pair[0], reverse=True)
     positive = [row for score, row in scored if score > 0][:limit]
     if len(positive) < limit:
@@ -589,17 +624,14 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
     )
     libraries = [lib for lib in libraries if can_access_library(lib, user)]
     lib_payloads = [await library_payload(ctx, db, lib, user) for lib in libraries]
-    top_kinds = [lib.kind for lib in libraries]
-    visible_ids = {lib.id for lib in libraries}
     age_filter = age_condition(user)
 
     hero: list[MediaItem] = []
     recently: list[MediaItem] = []
-    if top_kinds and visible_ids:
+    if libraries:
         base_conditions = [
             MediaItem.deleted_at.is_(None),
-            MediaItem.kind.in_(top_kinds),
-            MediaItem.library_id.in_(visible_ids),
+            or_(*(and_(MediaItem.library_id == lib.id, MediaItem.kind == lib.kind) for lib in libraries)),
         ]
         if age_filter is not None:
             base_conditions.append(age_filter)

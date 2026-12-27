@@ -302,6 +302,41 @@ describe('SearchPalette', () => {
     expect(wrapper.find('.palette__hints').exists()).toBe(true)
   })
 
+  it('cancels pending debounce and discards in-flight suggestions after closing the palette', async () => {
+    const { wrapper, ui } = await mountPalette()
+    ui.openPalette()
+    await nextTick()
+    const input = wrapper.find('input')
+
+    // Close before the debounce fires: the timer must be cancelled.
+    await input.setValue('未发送')
+    await nextTick()
+    ui.closePalette()
+    await nextTick()
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(mockedApi).not.toHaveBeenCalled()
+
+    // Close while the request is pending: its late response must not mutate the next session.
+    ui.openPalette()
+    await nextTick()
+    const reopenedInput = wrapper.find('input')
+    let resolvePending!: (v: any) => void
+    mockedApi.mockImplementationOnce(() => new Promise((resolve) => (resolvePending = resolve)))
+    await reopenedInput.setValue('延迟')
+    vi.advanceTimersByTime(160)
+    expect(mockedApi).toHaveBeenCalledWith('/search/suggest', { query: { q: '延迟', limit: 8 } })
+    ui.closePalette()
+    await nextTick()
+    resolvePending({ items: results })
+    await flushPromises()
+    await nextTick()
+    ui.openPalette()
+    await nextTick()
+    expect(wrapper.findAll('.palette__item')).toHaveLength(0)
+    expect(wrapper.find('.palette__label').text()).not.toBe('正在搜索…')
+  })
+
   it('does not submit empty values and handles result items without year/rating', async () => {
     const { wrapper, ui, push } = await mountPalette()
     ui.openPalette()

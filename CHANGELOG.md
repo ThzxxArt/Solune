@@ -2,6 +2,25 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.22] - 2026-12-27
+
+常规优化、批量查询与真实缺陷修复版本：聚焦列表 / 详情 / 权限与片单导入的批量 SQL 化消除 N+1、内封字幕与远程缓存的并发去重、任务队列共享唤醒丢失修复、媒体文件缺失时照片与字幕的一致性拒绝、相似推荐并发评分，以及用户侧「我的 / 片单 / 搜索面板」过期响应竞态；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **批量查询与 N+1 消除**：`build_item_detail` 将剧集每个季的 `episodeCount` / `watchedCount` 汇总为两条分组查询；`/me/subscriptions` 一次批量加载系列并复用 `filter_accessible_items` 统一执行库可见性 / 继承年龄分级过滤；`/me/collections` 以批量方式加载全部片单的条目、协作者与所有者并保持条目顺序 / 封面 / `contains` / `itemCount` / `role` / 分享令牌语义，片单导入改为按显式 ID 与标题（含 `kind` / `year` 过滤）批量预取匹配，最多 10000 项不再逐条查询；`_image_key_accessible` 改为批量可见性过滤并用 `MediaItem.id.in_(subquery)` 替代对含 JSON 列条目行的 `SELECT DISTINCT`（修复 PostgreSQL 上演员头像访问的潜在 SQL 错误）；管理侧待确认队列一次加载全部文件与候选；`home()` 首页 Hero / 最近入库按「媒体库 + 条目 kind」配对查询；媒体库筛选项过滤空白类型并稳定排序；`similar_items` 以最多 8 个并发调用推荐打分插件并保留 5 秒单项超时、非有限值拒绝与默认相似度回退。
+- **并发与资源去重**：内封字幕提取以缓存路径为键做单飞（WeakValueDictionary 异步锁），并发请求同一字幕只启动一次 ffmpeg；`JobQueue` 以唤醒纪元 + 等待 future 取代多 worker 共享清理的 `asyncio.Event`，任务提交落在 worker 正在查询数据库期间也不会丢失唤醒（立即重查）；SDK `RemoteCacheBackend` 为每个缓存路径增加线程锁，`resolve()` / `walk()` 并发下载同一远程文件只执行一次，manifest 读取统一受锁保护。
+- **媒体可用性一致性**：`MediaFile.missing_at` 非空时照片原图 / 变体、外挂 / 内封字幕读取与字幕翻译统一返回 404，与媒体流与播放决策保持一致。
+- **用户侧前端竞态**：`MyView` 以页面纪元丢弃刷新后返回的过期加载更多响应，刷新时重置历史 / 收藏加载状态，并以订阅序号避免重试请求被旧响应覆盖（重试会重新发请求而不是被旧 loading 挡住）；`CollectionsView` 删除片单期间禁用删除按钮并忽略重复点击；`SearchPalette` 关闭 / 卸载时取消待触发的防抖定时器并递增查询序号，关闭后才返回的联想响应不再回写结果或 loading。
+- **兼容与测试**：73 个源码版本标记同步为 `0.1.22`（Android `versionCode 23` / iOS `CURRENT_PROJECT_VERSION 23`、三份 Logo、锁文件与 compose 默认标签），API 契约不新增不兼容变更；新增 `backend/tests/test_v0122_kernel_plugin_improvements.py` 9 项回归测试（批量统计与查询次数稳定、订阅 / 片单批量与导入匹配、图片权限与头像、字幕单飞、缺失文件拒绝、任务唤醒、远程缓存并发去重、推荐并发评分），并新增 Web 3 项 Vitest 用例；同步更新版本契约断言。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 的 `solune-desktop` 与三个 `package-lock.json` 统一升级为 `0.1.22`；Android `versionCode 23` / `versionName 0.1.22`，iOS `CURRENT_PROJECT_VERSION 23` / `MARKETING_VERSION 0.1.22`；`deploy/compose.yaml` 默认标签升级为 `0.1.22`。
+- **测试**：后端 415 项 pytest（35 文件）、前端 697 项 Vitest（Web 500 + Admin 197）、72 项 Playwright E2E / 视觉 / 验收 / 原生壳测试、456 项真实服务器系统测试通过；完整本地与发布验证记录见 `docs/测试报告.md`。
+
+[0.1.22]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.22
+
 ## [0.1.21] - 2026-12-27
 
 常规优化、并发竞态与真实缺陷修复版本：聚焦会话瞬时故障恢复闭环、自服务账号与密钥并发串行、一起看 / 搜索 / 筛选分页竞态、配置与请求标识边界、远程路径与用户白名单校验、媒体探测字段截断与音频标签容错、图片缓存并发维护，以及 Android / iOS 原生壳 URL 与文件名边界；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。

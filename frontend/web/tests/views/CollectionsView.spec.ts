@@ -177,6 +177,41 @@ describe('CollectionsView', () => {
     expect(wrapper.findAll('.collection-card')).toHaveLength(1)
   })
 
+  it('prevents duplicate delete submissions while a deletion is pending', async () => {
+    let resolveDelete!: (v: any) => void
+    const { wrapper } = await mountView()
+    await flushPromises()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const defaultImpl = mockedApi.getMockImplementation()!
+    mockedApi.mockImplementation((path: string, options?: any) => {
+      if (path === '/me/collections/c1' && options?.method === 'DELETE') {
+        return new Promise((r) => (resolveDelete = r)) as any
+      }
+      return defaultImpl(path, options)
+    })
+
+    const firstDelete = wrapper.findAll('.collection-card__delete')[0]
+    await firstDelete.trigger('click')
+    expect(firstDelete.attributes('disabled')).toBeDefined()
+    expect(wrapper.findAll('.collection-card__delete').every((b) => b.attributes('disabled') !== undefined)).toBe(true)
+    // Second click / other card click while pending must not issue another DELETE.
+    await wrapper.findAll('.collection-card__delete')[0].trigger('click')
+    await wrapper.findAll('.collection-card__delete')[1].trigger('click')
+    const deleteCalls = () =>
+      mockedApi.mock.calls.filter(([, options]) => options?.method === 'DELETE')
+    expect(deleteCalls()).toHaveLength(1)
+    for (const [, options] of deleteCalls()) {
+      expect(options).toEqual({ method: 'DELETE' })
+    }
+    expect(wrapper.findAll('.collection-card')).toHaveLength(2)
+
+    resolveDelete({})
+    await flushPromises()
+    expect(wrapper.findAll('.collection-card')).toHaveLength(1)
+    expect(wrapper.find('.collection-card strong').text()).toBe('治愈动画')
+    expect(wrapper.find('.collection-card__delete').attributes('disabled')).toBeUndefined()
+  })
+
   it('shows collaborator and shared badges on cards', async () => {
     const { wrapper } = await mountView({
       collection: async () => ({

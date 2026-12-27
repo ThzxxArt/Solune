@@ -168,6 +168,10 @@ class RemoteCacheBackend:
         self._manifest_path = self.cache_root / "manifest.json"
         self._manifest_lock = threading.RLock()
         self._manifest: dict[str, dict] = self._load_manifest()
+        # Per-cache-path locks keep concurrent ``resolve`` / ``walk`` calls from downloading and
+        # replacing the same cached file twice.
+        self._download_locks_guard = threading.Lock()
+        self._download_locks: dict[str, threading.Lock] = {}
         # Relative paths whose download failed during the most recent ``walk``; the scanner uses
         # this to avoid marking existing files missing after a transient storage failure.
         self.last_walk_failures: set[str] = set()
@@ -200,6 +204,20 @@ class RemoteCacheBackend:
                 tmp.replace(self._manifest_path)
         except OSError:
             logger.warning("failed to persist storage cache manifest: %s", self._manifest_path)
+
+    def _manifest_get(self, key: str) -> dict | None:
+        with self._manifest_lock:
+            entry = self._manifest.get(key)
+            return dict(entry) if isinstance(entry, dict) else None
+
+    def _path_lock(self, local: Path) -> threading.Lock:
+        key = str(local)
+        with self._download_locks_guard:
+            lock = self._download_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._download_locks[key] = lock
+            return lock
 
     @staticmethod
     def _part_path(local: Path) -> Path:
@@ -284,28 +302,36 @@ class RemoteCacheBackend:
         if not rel_path:
             return self.cache_root / self._root_hash(root_path)
         local = self._cache_path(root_path, rel_path)
-        if not local.is_file():
-            with self._manifest_lock:
-                entry = self._manifest.get(f"{self._root_hash(root_path)}:{rel_path}")
-            if entry and entry.get("remote_id"):
-                tmp = self._part_path(local)
-                try:
-                    local.parent.mkdir(parents=True, exist_ok=True)
-                    expected = self._expected_size(entry.get("size"))
-                    self._call_download_remote(str(entry["remote_id"]), root_path, rel_path, tmp, expected)
-                    self._verified_download(tmp, expected)
-                    tmp.replace(local)
-                    with self._manifest_lock:
-                        self._manifest[f"{self._root_hash(root_path)}:{rel_path}"] = {
-                            "size": entry.get("size", local.stat().st_size),
-                            "mtime": entry.get("mtime", local.stat().st_mtime),
-                            "remote_id": entry.get("remote_id"),
-                        }
-                    self._save_manifest()
-                except Exception as exc:
-                    tmp.unlink(missing_ok=True)
-                    logger.warning("storage resolve download failed (%s): %s", self.storage_id, exc)
-                    raise RuntimeError(f"无法下载远程文件：{rel_path}") from exc
+        if local.is_file():
+            return local
+        entry_key = f"{self._root_hash(root_path)}:{rel_path}"
+        entry = self._manifest_get(entry_key)
+        if not (entry and entry.get("remote_id")):
+            return local
+        with self._path_lock(local):
+            if local.is_file():
+                return local
+            entry = self._manifest_get(entry_key)
+            if not (entry and entry.get("remote_id")):
+                return local
+            tmp = self._part_path(local)
+            try:
+                local.parent.mkdir(parents=True, exist_ok=True)
+                expected = self._expected_size(entry.get("size"))
+                self._call_download_remote(str(entry["remote_id"]), root_path, rel_path, tmp, expected)
+                self._verified_download(tmp, expected)
+                tmp.replace(local)
+                with self._manifest_lock:
+                    self._manifest[entry_key] = {
+                        "size": entry.get("size", local.stat().st_size),
+                        "mtime": entry.get("mtime", local.stat().st_mtime),
+                        "remote_id": entry.get("remote_id"),
+                    }
+                self._save_manifest()
+            except Exception as exc:
+                tmp.unlink(missing_ok=True)
+                logger.warning("storage resolve download failed (%s): %s", self.storage_id, exc)
+                raise RuntimeError(f"无法下载远程文件：{rel_path}") from exc
         return local
 
     def walk(
@@ -348,7 +374,7 @@ class RemoteCacheBackend:
                     logger.warning("remote entry has unsafe path (%s): %s", self.storage_id, exc)
                     continue
                 entry_key = f"{root_hash}:{rel}"
-                cached = self._manifest.get(entry_key)
+                cached = self._manifest_get(entry_key)
                 try:
                     cached_stat = local.stat() if local.is_file() else None
                 except OSError:
@@ -360,33 +386,48 @@ class RemoteCacheBackend:
                     or cached.get("size") != remote.size
                     or abs(float(cached.get("mtime") or 0) - remote.mtime) >= 0.005
                 ):
-                    tmp: Path | None = None
-                    try:
-                        local.parent.mkdir(parents=True, exist_ok=True)
-                        tmp = self._part_path(local)
-                        expected = self._expected_size(remote.size)
-                        self._call_download_remote(remote.remote_id, root_path, rel, tmp, expected)
-                        self._verified_download(tmp, expected)
-                        tmp.replace(local)
-                    except Exception as exc:
-                        if tmp is not None:
-                            tmp.unlink(missing_ok=True)
-                        if ext in extensions:
-                            self.last_walk_failures.add(rel)
-                        logger.warning(
-                            "remote file download failed (%s) %s: %s",
-                            self.storage_id,
-                            remote.rel_path,
-                            exc,
+                    with self._path_lock(local):
+                        # Another thread may have finished the same download while we waited.
+                        cached = self._manifest_get(entry_key)
+                        try:
+                            cached_stat = local.stat() if local.is_file() else None
+                        except OSError:
+                            cached_stat = None
+                        needs_download = (
+                            cached_stat is None
+                            or cached_stat.st_size <= 0
+                            or not cached
+                            or cached.get("size") != remote.size
+                            or abs(float(cached.get("mtime") or 0) - remote.mtime) >= 0.005
                         )
-                        continue
-                    with self._manifest_lock:
-                        self._manifest[entry_key] = {
-                            "size": remote.size,
-                            "mtime": remote.mtime,
-                            "remote_id": remote.remote_id,
-                        }
-                        dirty = True
+                        if needs_download:
+                            tmp: Path | None = None
+                            try:
+                                local.parent.mkdir(parents=True, exist_ok=True)
+                                tmp = self._part_path(local)
+                                expected = self._expected_size(remote.size)
+                                self._call_download_remote(remote.remote_id, root_path, rel, tmp, expected)
+                                self._verified_download(tmp, expected)
+                                tmp.replace(local)
+                            except Exception as exc:
+                                if tmp is not None:
+                                    tmp.unlink(missing_ok=True)
+                                if ext in extensions:
+                                    self.last_walk_failures.add(rel)
+                                logger.warning(
+                                    "remote file download failed (%s) %s: %s",
+                                    self.storage_id,
+                                    remote.rel_path,
+                                    exc,
+                                )
+                                continue
+                            with self._manifest_lock:
+                                self._manifest[entry_key] = {
+                                    "size": remote.size,
+                                    "mtime": remote.mtime,
+                                    "remote_id": remote.remote_id,
+                                }
+                                dirty = True
                 if ext in extensions:
                     yield FoundFile(
                         rel_path=rel,

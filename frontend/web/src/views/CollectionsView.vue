@@ -19,6 +19,7 @@ const creating = ref(false)
 const newName = ref('')
 const newDesc = ref('')
 const saving = ref(false)
+const removingId = ref('')
 const importing = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024
@@ -75,7 +76,9 @@ async function create() {
 }
 
 async function remove(collection: Collection) {
+  if (removingId.value) return
   if (!window.confirm(t('确定删除片单「{name}」吗？（不会删除作品本身）', { name: collection.name }))) return
+  removingId.value = collection.id
   try {
     await api(`/me/collections/${collection.id}`, { method: 'DELETE' })
     invalidateLoad()
@@ -83,6 +86,8 @@ async function remove(collection: Collection) {
     ui.toast(t('片单已删除'), 'success')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
+  } finally {
+    removingId.value = ''
   }
 }
 
@@ -227,6 +232,7 @@ async function onImportFile(event: Event) {
           type="button"
           :title="t('删除片单')"
           :aria-label="t('删除片单')"
+          :disabled="!!removingId"
           @click.stop="remove(collection)"
         >
           <Trash2 :size="15" />

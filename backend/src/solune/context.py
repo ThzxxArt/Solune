@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import weakref
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -63,6 +64,8 @@ class AppContext:
     admin_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     login_failures: dict[str, list[float]] = field(default_factory=dict)
     login_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
+    # Weak single-flight locks keyed by subtitle cache path; waiters keep their lock alive.
+    subtitle_locks: Any = field(default_factory=weakref.WeakValueDictionary)
 
     @classmethod
     def create(cls, settings: Settings) -> AppContext:

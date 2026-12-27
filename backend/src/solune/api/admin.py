@@ -903,29 +903,43 @@ async def admin_review_queue(
         .all()
     )
     entries: list[dict[str, Any]] = []
-    for item in items:
-        files = (await db.execute(select(MediaFile).where(MediaFile.item_id == item.id))).scalars().all()
-        candidates = (
-            (
-                await db.execute(
-                    select(MetadataCandidate)
-                    .where(MetadataCandidate.item_id == item.id)
-                    .order_by(MetadataCandidate.score.desc())
-                )
+    if items:
+        item_ids = [item.id for item in items]
+        files_by_item: dict[str, list[MediaFile]] = {}
+        candidates_by_item: dict[str, list[MetadataCandidate]] = {}
+        for start in range(0, len(item_ids), 400):
+            chunk = item_ids[start : start + 400]
+            file_rows = (
+                (await db.execute(select(MediaFile).where(MediaFile.item_id.in_(chunk)))).scalars().all()
             )
-            .scalars()
-            .all()
-        )
-        entries.append(
-            {
-                "item": item_brief(item),
-                "files": [
-                    {"id": f.id, "relPath": f.rel_path, "size": f.size, "durationMs": f.duration_ms}
-                    for f in files
-                ],
-                "candidates": [_candidate_public(row) for row in candidates],
-            }
-        )
+            for file in file_rows:
+                files_by_item.setdefault(file.item_id, []).append(file)
+            candidate_rows = (
+                (
+                    await db.execute(
+                        select(MetadataCandidate)
+                        .where(MetadataCandidate.item_id.in_(chunk))
+                        .order_by(MetadataCandidate.score.desc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for candidate in candidate_rows:
+                candidates_by_item.setdefault(candidate.item_id, []).append(candidate)
+        for item in items:
+            files = files_by_item.get(item.id, [])
+            candidates = candidates_by_item.get(item.id, [])
+            entries.append(
+                {
+                    "item": item_brief(item),
+                    "files": [
+                        {"id": f.id, "relPath": f.rel_path, "size": f.size, "durationMs": f.duration_ms}
+                        for f in files
+                    ],
+                    "candidates": [_candidate_public(row) for row in candidates],
+                }
+            )
     return {"items": entries, "total": total}
 
 

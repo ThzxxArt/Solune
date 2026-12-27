@@ -57,6 +57,11 @@ const subscriptionBusy = ref('')
 const loading = ref(true)
 const error = ref('')
 
+// Bumped on every full reload so stale load-more / subscription responses from the previous
+// dataset cannot append to or overwrite the refreshed lists.
+let pageEpoch = 0
+let subscriptionsSeq = 0
+
 const historyHasMore = computed(() => history.value.length < historyTotal.value)
 const favoritesHasMore = computed(() => favorites.value.length < favoritesTotal.value)
 
@@ -68,29 +73,34 @@ const initial = computed(() => (auth.user?.displayName || auth.user?.username ||
 const avatarBg = computed(() => gradientFor(auth.user?.username || 'solune'))
 
 async function loadSubscriptions() {
-  if (subscriptionsLoading.value) return
+  const seq = ++subscriptionsSeq
   subscriptionsLoading.value = true
   subscriptionsError.value = ''
   try {
     const s = await api<{ items: SubscriptionEntry[]; total: number }>('/me/subscriptions')
+    if (seq !== subscriptionsSeq) return
     subscriptions.value = s.items || []
     subscriptionsTotal.value = s.total ?? subscriptions.value.length
   } catch (e) {
-    subscriptionsError.value = errorMessage(e)
+    if (seq === subscriptionsSeq) subscriptionsError.value = errorMessage(e)
   } finally {
-    subscriptionsLoading.value = false
+    if (seq === subscriptionsSeq) subscriptionsLoading.value = false
   }
 }
 
 async function load() {
+  const epoch = ++pageEpoch
   loading.value = true
   error.value = ''
+  historyLoadingMore.value = false
+  favoritesLoadingMore.value = false
   void loadSubscriptions()
   try {
     const [h, f] = await Promise.all([
       api<Paged<HistoryEntry>>('/me/history', { query: { page: 1, page_size: 50 } }),
       api<Paged<Item>>('/me/favorites', { query: { page: 1, page_size: 60 } }),
     ])
+    if (epoch !== pageEpoch) return
     history.value = h.items
     historyTotal.value = h.total
     historyPage.value = 1
@@ -98,9 +108,9 @@ async function load() {
     favoritesTotal.value = f.total
     favoritesPage.value = 1
   } catch (e) {
-    error.value = errorMessage(e)
+    if (epoch === pageEpoch) error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (epoch === pageEpoch) loading.value = false
   }
 }
 
@@ -108,37 +118,41 @@ onMounted(load)
 
 async function loadMoreHistory() {
   if (historyLoadingMore.value || !historyHasMore.value) return
+  const epoch = pageEpoch
   historyLoadingMore.value = true
   try {
     const next = historyPage.value + 1
     const res = await api<Paged<HistoryEntry>>('/me/history', { query: { page: next, page_size: 50 } })
+    if (epoch !== pageEpoch) return
     const existing = new Set(history.value.map((entry) => entry.item.id))
     const incoming = (res.items || []).filter((entry) => !existing.has(entry.item.id))
     history.value = [...history.value, ...incoming]
     historyTotal.value = incoming.length ? (res.total ?? history.value.length) : history.value.length
     historyPage.value = next
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (epoch === pageEpoch) ui.toast(errorMessage(e), 'error')
   } finally {
-    historyLoadingMore.value = false
+    if (epoch === pageEpoch) historyLoadingMore.value = false
   }
 }
 
 async function loadMoreFavorites() {
   if (favoritesLoadingMore.value || !favoritesHasMore.value) return
+  const epoch = pageEpoch
   favoritesLoadingMore.value = true
   try {
     const next = favoritesPage.value + 1
     const res = await api<Paged<Item>>('/me/favorites', { query: { page: next, page_size: 60 } })
+    if (epoch !== pageEpoch) return
     const existing = new Set(favorites.value.map((item) => item.id))
     const incoming = (res.items || []).filter((item) => !existing.has(item.id))
     favorites.value = [...favorites.value, ...incoming]
     favoritesTotal.value = incoming.length ? (res.total ?? favorites.value.length) : favorites.value.length
     favoritesPage.value = next
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (epoch === pageEpoch) ui.toast(errorMessage(e), 'error')
   } finally {
-    favoritesLoadingMore.value = false
+    if (epoch === pageEpoch) favoritesLoadingMore.value = false
   }
 }
 

@@ -154,7 +154,8 @@ class JobQueue:
         self._events = events
         self.tasks = tasks or TaskRegistry()
         self._workers: list[asyncio.Task[None]] = []
-        self._wake = asyncio.Event()
+        self._waiters: set[asyncio.Future[None]] = set()
+        self._wake_epoch = 0
         self._claim_lock = asyncio.Lock()
         self._cancelled: set[str] = set()
         self._type_sems: dict[str, asyncio.Semaphore] = {}
@@ -319,7 +320,11 @@ class JobQueue:
     # -- internals ------------------------------------------------------------------
 
     def _wakeup(self) -> None:
-        self._wake.set()
+        self._wake_epoch += 1
+        waiters, self._waiters = self._waiters, set()
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
 
     def _emit(self, job: Job) -> None:
         self._events.publish(
@@ -425,7 +430,11 @@ class JobQueue:
             return job
 
     async def _worker(self, queue: str) -> None:
+        loop = asyncio.get_running_loop()
         while True:
+            # A wakeup that lands while ``_claim`` awaits the database must make this worker
+            # re-poll immediately; a single shared Event cleared by any worker could lose it.
+            epoch = self._wake_epoch
             try:
                 job = await self._claim(queue)
             except asyncio.CancelledError:
@@ -443,9 +452,18 @@ class JobQueue:
                     # never kill the worker task itself; keep draining other queued jobs.
                     logger.exception("job worker failed to finalize job", job_id=job.id, type=job.type)
                 continue
-            self._wake.clear()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), timeout=1.0)
+            if self._wake_epoch != epoch:
+                continue
+            waiter: asyncio.Future[None] = loop.create_future()
+            self._waiters.add(waiter)
+            if self._wake_epoch != epoch:
+                self._waiters.discard(waiter)
+                continue
+            try:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(waiter, timeout=1.0)
+            finally:
+                self._waiters.discard(waiter)
 
     async def _run(self, job: Job) -> None:
         spec = self.tasks.get(job.type)
