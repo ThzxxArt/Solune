@@ -281,7 +281,12 @@ class PartyManager:
             return False
 
     async def broadcast(
-        self, room: PartyRoom, message: dict[str, Any], *, exclude: str | None = None
+        self,
+        room: PartyRoom,
+        message: dict[str, Any],
+        *,
+        exclude: str | None = None,
+        _notify_membership: bool = True,
     ) -> None:
         targets = [
             (member, websocket)
@@ -300,9 +305,25 @@ class PartyManager:
             for (member, websocket), ok in zip(targets, results, strict=False)
             if ok is not True
         ]
+        if not dead:
+            return
+        before_members = {member.user_id for member in room.members.values()}
+        before_host = room.host_id
         for user_id, websocket in dead:
             with contextlib.suppress(Exception):
                 self.detach(room.id, user_id, websocket=websocket)
+        if not _notify_membership or room.id not in self._rooms:
+            return
+        remaining_members = {member.user_id for member in room.members.values()}
+        if remaining_members != before_members or room.host_id != before_host:
+            # A dead socket may have removed a member or promoted a new host; remaining clients
+            # need the authoritative member list and sync state instead of stale host metadata.
+            await self.broadcast(
+                room,
+                {"type": "members", "members": self.members_public(room), "hostId": room.host_id},
+                _notify_membership=False,
+            )
+            await self.broadcast(room, self.sync_payload(room), _notify_membership=False)
 
     async def broadcast_members(self, room: PartyRoom) -> None:
         await self.broadcast(

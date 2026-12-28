@@ -144,23 +144,32 @@ class ImageService:
 
     # -- user photos (variants derived on demand from the source file) ------------
 
+    def _photo_target(self, file_id: str, source: Path, size: str) -> Path | None:
+        try:
+            stat = source.stat()
+        except OSError:
+            return None
+        stamp = f"{stat.st_mtime_ns:x}-{stat.st_size:x}"
+        return self._photos_dir / f"{file_id}_{stamp}_{size}.jpg"
+
     def photo_variant(self, file_id: str, source: Path, size: str) -> Path | None:
         if size not in VALID_SIZES:
             size = "md"
         if size == "orig":
             # Keep the source format for originals; callers serve the source file.
             return source if source.is_file() else None
-        try:
-            stat = source.stat()
-            stamp = f"{stat.st_mtime_ns:x}-{stat.st_size:x}"
-        except OSError:
+        target = self._photo_target(file_id, source, size)
+        if target is None:
             return None
-        target = self._photos_dir / f"{file_id}_{stamp}_{size}.jpg"
         if target.exists():
-            self._prune_photo_variants(file_id, target, size)
             return target
         try:
             with self._guard:
+                # Re-stat under the lock: the source may have changed while we waited, and an old
+                # stamp written now would immediately be pruned by a newer request.
+                target = self._photo_target(file_id, source, size)
+                if target is None:
+                    return None
                 if target.exists():
                     created = False
                 else:
@@ -169,10 +178,12 @@ class ImageService:
                         img.load()
                         self._write_jpeg(img, target, SIZE_MAX_EDGE[size], 82)
                     created = True
+                # Prune only while holding the generation lock so concurrent variants cannot delete
+                # each other's freshly written files.
+                self._prune_photo_variants(file_id, target, size)
         except Exception:
             return None
         if created:
-            self._prune_photo_variants(file_id, target, size)
             with contextlib.suppress(OSError):
                 self._note_growth(target.stat().st_size)
         return target
@@ -196,11 +207,15 @@ class ImageService:
     def _note_growth(self, size_bytes: int) -> None:
         if self._max_bytes <= 0:
             return
-        self._pending_bytes += max(0, int(size_bytes))
-        threshold = max(1, min(8 * 1024 * 1024, self._max_bytes // 10))
-        if self._scan_needed or self._pending_bytes >= threshold:
-            self._pending_bytes = 0
-            self._scan_needed = False
+        enforce = False
+        with self._guard:
+            self._pending_bytes += max(0, int(size_bytes))
+            threshold = max(1, min(8 * 1024 * 1024, self._max_bytes // 10))
+            if self._scan_needed or self._pending_bytes >= threshold:
+                self._pending_bytes = 0
+                self._scan_needed = False
+                enforce = True
+        if enforce:
             self._enforce_cache_limit()
 
     def _enforce_cache_limit(self) -> None:

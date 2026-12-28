@@ -126,30 +126,39 @@ class DanmakuService:
                 "cached": True,
             }
         context = await self.context_for(db, item)
+        semaphore = asyncio.Semaphore(4)
+
+        async def query_provider(name: str, impl: Any) -> tuple[str, list[dict[str, Any]], bool]:
+            async with semaphore:
+                try:
+                    raw_list = await asyncio.wait_for(
+                        impl.fetch_comments(context), timeout=PROVIDER_TIMEOUT_SECONDS
+                    )
+                    if raw_list is None:
+                        iterator: Any = iter(())
+                    else:
+                        iterator = iter(raw_list)
+                    normalized_items: list[dict[str, Any]] = []
+                    for raw in itertools.islice(iterator, MAX_PROVIDER_ITEMS):
+                        try:
+                            comment = normalize_comment(raw)
+                        except Exception:
+                            # One malformed entry must never discard the rest of a provider batch.
+                            continue
+                        if comment is not None:
+                            normalized_items.append(comment)
+                    return name, normalized_items, True
+                except Exception as exc:  # providers must never break playback
+                    logger.warning("danmaku provider failed", provider=name, error=str(exc))
+                    return name, [], False
+
+        provider_results = await asyncio.gather(*(query_provider(name, impl) for name, impl in providers))
         merged: list[dict[str, Any]] = []
         used: list[str] = []
         seen: set[tuple[float, str]] = set()
         succeeded = 0
-        for name, impl in providers:
-            try:
-                raw_list = await asyncio.wait_for(
-                    impl.fetch_comments(context), timeout=PROVIDER_TIMEOUT_SECONDS
-                )
-                if raw_list is None:
-                    iterator: Any = iter(())
-                else:
-                    iterator = iter(raw_list)
-                normalized_items: list[dict[str, Any]] = []
-                for raw in itertools.islice(iterator, MAX_PROVIDER_ITEMS):
-                    try:
-                        comment = normalize_comment(raw)
-                    except Exception:
-                        # One malformed entry must never discard the rest of a provider batch.
-                        continue
-                    if comment is not None:
-                        normalized_items.append(comment)
-            except Exception as exc:  # providers must never break playback
-                logger.warning("danmaku provider failed", provider=name, error=str(exc))
+        for name, normalized_items, ok in provider_results:
+            if not ok:
                 continue
             succeeded += 1
             if not normalized_items:

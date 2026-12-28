@@ -118,19 +118,28 @@ class SubtitleSearchService:
         if language:
             context["language"] = language
         providers = self.providers()
-        results: list[dict[str, Any]] = []
-        searched: list[str] = []
-        for name, impl in providers:
+        semaphore = asyncio.Semaphore(4)
+
+        async def query_provider(name: str, impl: Any) -> tuple[str, list[Any] | None]:
+            async with semaphore:
+                try:
+                    found = await asyncio.wait_for(impl.search(context), timeout=PROVIDER_TIMEOUT_SECONDS)
+                except Exception as exc:
+                    logger.warning("subtitle provider search failed", provider=name, error=str(exc))
+                    return name, None
             try:
-                found = await asyncio.wait_for(impl.search(context), timeout=PROVIDER_TIMEOUT_SECONDS)
+                return name, list(found or [])[:MAX_PROVIDER_RESULTS]
             except Exception as exc:
                 logger.warning("subtitle provider search failed", provider=name, error=str(exc))
+                return name, None
+
+        provider_results = await asyncio.gather(*(query_provider(name, impl) for name, impl in providers))
+        results: list[dict[str, Any]] = []
+        searched: list[str] = []
+        for name, found_items in provider_results:
+            if found_items is None:
                 continue
             searched.append(name)
-            try:
-                found_items = list(found or [])[:MAX_PROVIDER_RESULTS]
-            except TypeError:
-                found_items = []
             for entry in found_items:
                 if not isinstance(entry, dict):
                     continue

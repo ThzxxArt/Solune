@@ -7,6 +7,7 @@ const dict: Record<string, string> = {
   '加载失败': 'Failed to load',
   '重试': 'Retry',
   '删除片单': 'Delete collection',
+  '删除中…': 'Deleting…',
   '片单已删除': 'Collection deleted',
   '确定删除片单「{name}」吗？（不会删除作品本身）': "Delete collection \"{name}\"? (Items themselves won't be deleted)",
   '我的片单': 'My Collections',

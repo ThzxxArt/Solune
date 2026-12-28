@@ -294,4 +294,33 @@ describe('MusicView', () => {
     expect(emptyFirst).toHaveBeenCalledTimes(2)
     expect(w2.findAll('.pcard')).toHaveLength(2)
   })
+
+  it('discards a stale load-more response after a full reload', async () => {
+    let call = 0
+    let resolveReload!: (v: any) => void
+    let resolveMore!: (v: any) => void
+    const { wrapper } = await mountView(async (path: string, options?: any) => {
+      if (path === '/libraries') return { items: [musicLib], kinds: [musicKind] }
+      if (path === '/libraries/mu/items') {
+        call += 1
+        if (call === 1) return { items: albums, total: 3 }
+        if (options?.query?.page === 2) return new Promise((r) => (resolveMore = r))
+        return new Promise((r) => (resolveReload = r))
+      }
+      return {}
+    })
+    await flushPromises()
+    await wrapper.find('.grid-more button').trigger('click')
+    const state = (wrapper.vm as any).$.setupState
+    const reload = state.load()
+    resolveReload({ items: [{ id: 'al9', kind: 'music', title: '新专辑' }], total: 1 })
+    await flushPromises()
+    resolveMore({ items: [{ id: 'al3', kind: 'music', title: '旧分页' }], total: 3 })
+    await flushPromises()
+    await reload
+    expect(wrapper.findAll('.music-grid .pcard')).toHaveLength(1)
+    expect(wrapper.text()).toContain('新专辑')
+    expect(wrapper.text()).not.toContain('旧分页')
+    expect(wrapper.find('.grid-more').exists()).toBe(false)
+  })
 })

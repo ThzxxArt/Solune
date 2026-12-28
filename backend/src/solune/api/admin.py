@@ -317,22 +317,10 @@ async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
         ).scalar_one()
     )
 
+    library_counts = await _item_counts_for_libraries(db, libraries)
     items_by_library: list[dict[str, Any]] = []
     for library in libraries:
         spec = kind_for_library(ctx.registry, library.kind)
-        count = int(
-            (
-                await db.execute(
-                    select(func.count())
-                    .select_from(MediaItem)
-                    .where(
-                        MediaItem.library_id == library.id,
-                        MediaItem.kind == library.kind,
-                        MediaItem.deleted_at.is_(None),
-                    )
-                )
-            ).scalar_one()
-        )
         items_by_library.append(
             {
                 "libraryId": library.id,
@@ -341,7 +329,7 @@ async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
                 "kindLabel": spec.label if spec else library.kind,
                 "icon": spec.icon if spec else "library",
                 "accent": spec.accent if spec else "#F6B64B",
-                "count": count,
+                "count": library_counts.get((str(library.id), str(library.kind)), 0),
             }
         )
 
@@ -383,10 +371,22 @@ async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
         .scalars()
         .all()
     )
+    session_users: dict[str, User] = {}
+    user_ids = sorted({str(playback.user_id) for playback in sessions if playback.user_id})
+    for start in range(0, len(user_ids), 400):
+        chunk = user_ids[start : start + 400]
+        for row in (await db.execute(select(User).where(User.id.in_(chunk)))).scalars().all():
+            session_users[row.id] = row
+    session_items: dict[str, MediaItem] = {}
+    session_item_ids = sorted({str(playback.item_id) for playback in sessions if playback.item_id})
+    for start in range(0, len(session_item_ids), 400):
+        chunk = session_item_ids[start : start + 400]
+        for row in (await db.execute(select(MediaItem).where(MediaItem.id.in_(chunk)))).scalars().all():
+            session_items[row.id] = row
     active_sessions: list[dict[str, Any]] = []
     for playback in sessions:
-        user = await db.get(User, playback.user_id)
-        item = await db.get(MediaItem, playback.item_id) if playback.item_id else None
+        user = session_users.get(playback.user_id)
+        item = session_items.get(playback.item_id) if playback.item_id else None
         active_sessions.append(
             {
                 "id": playback.id,
@@ -472,34 +472,63 @@ async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-async def _admin_library_payload(ctx: CtxDep, db: AsyncSession, library: Library) -> dict[str, Any]:
-    spec = kind_for_library(ctx.registry, library.kind)
-    item_count = int(
-        (
-            await db.execute(
-                select(func.count())
-                .select_from(MediaItem)
-                .where(
-                    MediaItem.library_id == library.id,
-                    MediaItem.deleted_at.is_(None),
-                    MediaItem.kind == library.kind,
-                )
+async def _item_counts_for_libraries(
+    db: AsyncSession, libraries: list[Library]
+) -> dict[tuple[str, str], int]:
+    counts: dict[tuple[str, str], int] = {}
+    if not libraries:
+        return counts
+    ids = [library.id for library in libraries]
+    kinds = sorted({library.kind for library in libraries})
+    for start in range(0, len(ids), 400):
+        chunk = ids[start : start + 400]
+        rows = await db.execute(
+            select(MediaItem.library_id, MediaItem.kind, func.count())
+            .select_from(MediaItem)
+            .where(
+                MediaItem.library_id.in_(chunk),
+                MediaItem.kind.in_(kinds),
+                MediaItem.deleted_at.is_(None),
             )
-        ).scalar_one()
-    )
-    file_count = int(
-        (
-            await db.execute(
-                select(func.count())
-                .select_from(MediaFile)
-                .join(MediaItem, MediaItem.id == MediaFile.item_id)
-                .where(MediaItem.library_id == library.id, MediaItem.deleted_at.is_(None))
+            .group_by(MediaItem.library_id, MediaItem.kind)
+        )
+        for library_id, kind, count in rows.all():
+            counts[(str(library_id), str(kind))] = int(count)
+    return counts
+
+
+async def _admin_library_payloads(
+    ctx: CtxDep, db: AsyncSession, libraries: list[Library]
+) -> dict[str, dict[str, Any]]:
+    if not libraries:
+        return {}
+    ids = [library.id for library in libraries]
+    item_counts = await _item_counts_for_libraries(db, libraries)
+    file_counts: dict[str, int] = {}
+    paths_by_library: dict[str, list[dict[str, Any]]] = {}
+    for start in range(0, len(ids), 400):
+        chunk = ids[start : start + 400]
+        file_rows = await db.execute(
+            select(MediaItem.library_id, func.count(MediaFile.id))
+            .select_from(MediaFile)
+            .join(MediaItem, MediaItem.id == MediaFile.item_id)
+            .where(MediaItem.library_id.in_(chunk), MediaItem.deleted_at.is_(None))
+            .group_by(MediaItem.library_id)
+        )
+        for library_id, count in file_rows.all():
+            file_counts[str(library_id)] = int(count)
+        path_rows = (
+            (await db.execute(select(LibraryPath).where(LibraryPath.library_id.in_(chunk)))).scalars().all()
+        )
+        for row in path_rows:
+            paths_by_library.setdefault(row.library_id, []).append(
+                {
+                    "id": row.id,
+                    "storageId": row.storage_id,
+                    "rootPath": row.root_path,
+                    "exclude": row.exclude or [],
+                }
             )
-        ).scalar_one()
-    )
-    paths = (
-        (await db.execute(select(LibraryPath).where(LibraryPath.library_id == library.id))).scalars().all()
-    )
     active_jobs = (
         (
             await db.execute(
@@ -511,28 +540,36 @@ async def _admin_library_payload(ctx: CtxDep, db: AsyncSession, library: Library
         .scalars()
         .all()
     )
-    scan_job = next(
-        (job for job in active_jobs if str((job.payload or {}).get("libraryId")) == library.id), None
-    )
-    payload = library_public(library, spec.to_dict() if spec else None, item_count, None)
-    payload.update(
-        {
-            "paths": [
-                {
-                    "id": row.id,
-                    "storageId": row.storage_id,
-                    "rootPath": row.root_path,
-                    "exclude": row.exclude or [],
-                }
-                for row in paths
-            ],
-            "fileCount": file_count,
-            "scanJob": job_public(scan_job) if scan_job is not None else None,
-            "visibility": library.visibility or "public",
-            "allowedUserIds": list(library.allowed_user_ids or []),
-        }
-    )
-    return payload
+    scan_jobs: dict[str, Job] = {}
+    for job in active_jobs:
+        library_id = str((job.payload or {}).get("libraryId") or "")
+        if library_id and library_id not in scan_jobs:
+            scan_jobs[library_id] = job
+    payloads: dict[str, dict[str, Any]] = {}
+    for library in libraries:
+        spec = kind_for_library(ctx.registry, library.kind)
+        scan_job = scan_jobs.get(library.id)
+        payload = library_public(
+            library,
+            spec.to_dict() if spec else None,
+            item_counts.get((str(library.id), str(library.kind)), 0),
+            None,
+        )
+        payload.update(
+            {
+                "paths": paths_by_library.get(library.id, []),
+                "fileCount": file_counts.get(library.id, 0),
+                "scanJob": job_public(scan_job) if scan_job is not None else None,
+                "visibility": library.visibility or "public",
+                "allowedUserIds": list(library.allowed_user_ids or []),
+            }
+        )
+        payloads[library.id] = payload
+    return payloads
+
+
+async def _admin_library_payload(ctx: CtxDep, db: AsyncSession, library: Library) -> dict[str, Any]:
+    return (await _admin_library_payloads(ctx, db, [library]))[library.id]
 
 
 async def _get_library_or_404(db: AsyncSession, library_id: str) -> Library:
@@ -548,8 +585,9 @@ async def admin_list_libraries(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict
         (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
     )
     storages = (await db.execute(select(Storage).order_by(Storage.created_at))).scalars().all()
+    payloads = await _admin_library_payloads(ctx, db, libraries)
     return {
-        "items": [await _admin_library_payload(ctx, db, library) for library in libraries],
+        "items": [payloads[library.id] for library in libraries],
         "kinds": [spec.to_dict() for spec in all_kinds(ctx.registry).values()],
         "storages": [
             {
@@ -1077,10 +1115,10 @@ async def admin_list_items(
     if kind:
         conditions.append(MediaItem.kind == kind)
     if q and q.strip():
-        like = like_contains(q.strip())
+        like = like_contains(q.strip().lower())
         conditions.append(
-            MediaItem.title.like(like, escape="!")
-            | func.coalesce(MediaItem.original_title, "").like(like, escape="!")
+            func.lower(MediaItem.title).like(like, escape="!")
+            | func.lower(func.coalesce(MediaItem.original_title, "")).like(like, escape="!")
         )
     total = int(
         (await db.execute(select(func.count()).select_from(MediaItem).where(*conditions))).scalar_one()

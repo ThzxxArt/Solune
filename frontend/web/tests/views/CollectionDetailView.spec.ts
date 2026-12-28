@@ -600,4 +600,32 @@ describe('CollectionDetailView', () => {
     expect(mockedSaveBlob).toHaveBeenCalledWith('我的片单.solune.json', 'application/json', expect.any(Blob))
     expect(toastSpy).toHaveBeenCalledWith('已取消保存', 'info', 2000)
   })
+
+  it('ignores duplicate delete clicks while the delete request is pending', async () => {
+    let resolveDelete!: (v: any) => void
+    const { wrapper, push } = await mountView(async (path: string, options?: any) => {
+      if (path === '/me/collections/c1' && !options?.method) return { collection: makeCollection() }
+      if (path === '/me/collections/c1' && options?.method === 'DELETE') {
+        return new Promise((r) => (resolveDelete = r))
+      }
+      return {}
+    })
+    await flushPromises()
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const deleteBtn = wrapper.findAll('.collection-hero__actions button').find((b) => b.text().includes('删除片单'))!
+    await deleteBtn.trigger('click')
+    await nextTick()
+    expect(deleteBtn.attributes('disabled')).toBeDefined()
+    expect(deleteBtn.text()).toContain('删除中')
+    await deleteBtn.trigger('click')
+    expect(
+      mockedApi.mock.calls.filter(
+        ([path, options]) => path === '/me/collections/c1' && options?.method === 'DELETE',
+      ),
+    ).toHaveLength(1)
+    resolveDelete({ ok: true })
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith('/collections')
+    confirmSpy.mockRestore()
+  })
 })

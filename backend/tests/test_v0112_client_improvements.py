@@ -34,20 +34,20 @@ def test_release_version_markers_cover_v0112_client_assets():
     assert "verified across 73 version markers" in result.stdout
 
     shell = _text("native/shell/shell.js")
-    assert "const VERSION = '0.1.22'" in shell
-    assert "Solune 客户端 · v0.1.22" in _text("native/shell/index.html")
-    assert "solune-shell-v0.1.22" in _text("frontend/web/public/sw.js")
-    assert "SoluneMobile/0.1.22 Android" in _text(
+    assert "const VERSION = '0.1.23'" in shell
+    assert "Solune 客户端 · v0.1.23" in _text("native/shell/index.html")
+    assert "solune-shell-v0.1.23" in _text("frontend/web/public/sw.js")
+    assert "SoluneMobile/0.1.23 Android" in _text(
         "mobile/capacitor/android/app/src/main/java/com/thzxxart/solune/MainActivity.java"
     )
     capacitor = _text("mobile/capacitor/capacitor.config.ts")
-    assert "SoluneMobile/0.1.22 Android" in capacitor
-    assert "SoluneMobile/0.1.22 iOS" in capacitor
+    assert "SoluneMobile/0.1.23 Android" in capacitor
+    assert "SoluneMobile/0.1.23 iOS" in capacitor
     gradle = _text("mobile/capacitor/android/app/build.gradle")
-    assert "versionCode 23" in gradle and 'versionName "0.1.22"' in gradle
+    assert "versionCode 24" in gradle and 'versionName "0.1.23"' in gradle
     pbxproj = _text("mobile/capacitor/ios/App/App.xcodeproj/project.pbxproj")
-    assert "CURRENT_PROJECT_VERSION = 23;" in pbxproj
-    assert "MARKETING_VERSION = 0.1.22;" in pbxproj
+    assert "CURRENT_PROJECT_VERSION = 24;" in pbxproj
+    assert "MARKETING_VERSION = 0.1.23;" in pbxproj
 
 
 def test_native_shell_validates_addresses_consistently_and_handles_offline_probes():

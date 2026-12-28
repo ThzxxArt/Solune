@@ -66,9 +66,9 @@ def _json_array_contains(column: Any, value: str) -> Any:
 
 
 def _json_text_like(column: Any, value: str) -> Any:
-    """LIKE-pre-filter helper for JSON columns where non-ASCII may be escaped on disk."""
+    """Case-insensitive LIKE pre-filter for JSON columns whose non-ASCII may be escaped on disk."""
 
-    text = func.coalesce(cast(column, String), "")
+    text = func.lower(func.coalesce(cast(column, String), ""))
     clauses = [text.like(like_contains(value), escape="!")]
     encoded = json.dumps(value, ensure_ascii=True)[1:-1]
     if encoded != value:
@@ -83,35 +83,77 @@ async def get_library_or_404(db: AsyncSession, library_id: str) -> Library:
     return library
 
 
+async def library_payloads(
+    ctx: CtxDep, db: AsyncSession, libraries: list[Library], user: Any | None = None
+) -> dict[str, dict[str, Any]]:
+    """Assemble user-side library payloads with batched counts and covers."""
+
+    if not libraries:
+        return {}
+    age_filter = age_condition(user) if user is not None else None
+    ids = [library.id for library in libraries]
+    kinds = sorted({library.kind for library in libraries})
+    counts: dict[tuple[str, str], int] = {}
+    covers: dict[tuple[str, str], str | None] = {}
+    for start in range(0, len(ids), 400):
+        chunk = ids[start : start + 400]
+        count_conditions = [
+            MediaItem.library_id.in_(chunk),
+            MediaItem.kind.in_(kinds),
+            MediaItem.deleted_at.is_(None),
+        ]
+        cover_conditions = [
+            *count_conditions,
+            MediaItem.poster.is_not(None),
+        ]
+        if age_filter is not None:
+            count_conditions.append(age_filter)
+            cover_conditions.append(age_filter)
+        count_rows = await db.execute(
+            select(MediaItem.library_id, MediaItem.kind, func.count())
+            .select_from(MediaItem)
+            .where(*count_conditions)
+            .group_by(MediaItem.library_id, MediaItem.kind)
+        )
+        for library_id, kind, count in count_rows.all():
+            counts[(str(library_id), str(kind))] = int(count)
+        ranked = (
+            select(
+                MediaItem.library_id.label("library_id"),
+                MediaItem.kind.label("kind"),
+                MediaItem.poster.label("poster"),
+                func.row_number()
+                .over(
+                    partition_by=[MediaItem.library_id, MediaItem.kind],
+                    order_by=[MediaItem.created_at.desc(), MediaItem.id.desc()],
+                )
+                .label("rn"),
+            )
+            .where(*cover_conditions)
+            .subquery()
+        )
+        cover_rows = await db.execute(
+            select(ranked.c.library_id, ranked.c.kind, ranked.c.poster).where(ranked.c.rn == 1)
+        )
+        for library_id, kind, poster in cover_rows.all():
+            covers[(str(library_id), str(kind))] = poster
+    payloads: dict[str, dict[str, Any]] = {}
+    for library in libraries:
+        spec = kind_for_library(ctx.registry, library.kind)
+        key = (str(library.id), str(library.kind))
+        payloads[library.id] = library_public(
+            library,
+            spec.to_dict() if spec else None,
+            counts.get(key, 0),
+            covers.get(key),
+        )
+    return payloads
+
+
 async def library_payload(
     ctx: CtxDep, db: AsyncSession, library: Library, user: Any | None = None
 ) -> dict[str, Any]:
-    spec = kind_for_library(ctx.registry, library.kind)
-    age_filter = age_condition(user) if user is not None else None
-    count_conditions = [
-        MediaItem.library_id == library.id,
-        MediaItem.kind == library.kind,
-        MediaItem.deleted_at.is_(None),
-    ]
-    if age_filter is not None:
-        count_conditions.append(age_filter)
-    count = int(
-        (await db.execute(select(func.count()).select_from(MediaItem).where(*count_conditions))).scalar_one()
-    )
-    cover_conditions = [
-        MediaItem.library_id == library.id,
-        MediaItem.kind == library.kind,
-        MediaItem.poster.is_not(None),
-        MediaItem.deleted_at.is_(None),
-    ]
-    if age_filter is not None:
-        cover_conditions.append(age_filter)
-    cover = (
-        await db.execute(
-            select(MediaItem.poster).where(*cover_conditions).order_by(MediaItem.created_at.desc()).limit(1)
-        )
-    ).scalar_one_or_none()
-    return library_public(library, spec.to_dict() if spec else None, count, cover)
+    return (await library_payloads(ctx, db, [library], user))[library.id]
 
 
 async def _progress_map(db: AsyncSession, user_id: str, ids: list[str]) -> dict[str, PlaybackState]:
@@ -151,8 +193,9 @@ async def list_libraries(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str,
         (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
     )
     libraries = [lib for lib in libraries if can_access_library(lib, user)]
+    payloads = await library_payloads(ctx, db, libraries, user)
     return {
-        "items": [await library_payload(ctx, db, lib, user) for lib in libraries],
+        "items": [payloads[lib.id] for lib in libraries],
         "kinds": [spec.to_dict() for spec in nav_kinds(ctx.registry)],
     }
 
@@ -232,11 +275,11 @@ async def list_library_items(
             raise api_error(422, "invalid_year_range", "年份筛选范围不合法")
         conditions.append(MediaItem.year <= year_to)
     if q and q.strip():
-        needle = q.strip()
+        needle = q.strip().lower()
         like = like_contains(needle)
         conditions.append(
-            MediaItem.title.like(like, escape="!")
-            | func.coalesce(MediaItem.original_title, "").like(like, escape="!")
+            func.lower(MediaItem.title).like(like, escape="!")
+            | func.lower(func.coalesce(MediaItem.original_title, "")).like(like, escape="!")
             | _json_text_like(MediaItem.aliases, needle)
         )
 
@@ -623,7 +666,8 @@ async def home(user: CurrentUser, ctx: CtxDep, db: DbDep) -> dict[str, Any]:
         (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
     )
     libraries = [lib for lib in libraries if can_access_library(lib, user)]
-    lib_payloads = [await library_payload(ctx, db, lib, user) for lib in libraries]
+    payload_map = await library_payloads(ctx, db, libraries, user)
+    lib_payloads = [payload_map[lib.id] for lib in libraries]
     age_filter = age_condition(user)
 
     hero: list[MediaItem] = []

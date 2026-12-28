@@ -22,6 +22,7 @@ const error = ref('')
 const busy = ref('')
 const shareBusy = ref(false)
 const exportBusy = ref(false)
+const deleteBusy = ref(false)
 const collabName = ref('')
 const collabBusy = ref(false)
 const copyState = ref(false)
@@ -99,15 +100,18 @@ async function removeItem(itemId: string, title: string) {
 
 async function removeCollection() {
   const current = collection.value
-  if (!current) return
+  if (!current || deleteBusy.value) return
   const sourceId = current.id
   if (!window.confirm(t('确定删除片单「{name}」吗？（不会删除作品本身）', { name: current.name }))) return
+  deleteBusy.value = true
   try {
     await api(`/me/collections/${sourceId}`, { method: 'DELETE' })
     ui.toast(t('片单已删除'), 'success')
     if (collection.value?.id === sourceId) await router.push('/collections')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
+  } finally {
+    deleteBusy.value = false
   }
 }
 
@@ -293,8 +297,8 @@ async function exportCollection() {
           <button class="btn btn-ghost" type="button" :disabled="exportBusy" @click="exportCollection">
             <Download :size="16" /> {{ exportBusy ? t('导出中…') : t('导出 JSON') }}
           </button>
-          <button v-if="isOwner" class="btn btn-ghost" type="button" @click="removeCollection">
-            <Trash2 :size="16" /> {{ t('删除片单') }}
+          <button v-if="isOwner" class="btn btn-ghost" type="button" :disabled="deleteBusy" @click="removeCollection">
+            <Trash2 :size="16" /> {{ deleteBusy ? t('删除中…') : t('删除片单') }}
           </button>
         </div>
       </header>

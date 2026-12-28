@@ -312,12 +312,13 @@ async def test_party_manager_broadcast_drops_dead_sockets():
     room.members["u2"].websocket = bad
 
     await manager.broadcast(room, {"type": "chat", "text": "hi"})
-    assert good.sent == [{"type": "chat", "text": "hi"}]
-    # the dead socket's owner is detached
+    # the dead socket's owner is detached, and remaining clients receive updated membership/sync
+    assert [message["type"] for message in good.sent] == ["chat", "members", "sync"]
+    assert good.sent[0] == {"type": "chat", "text": "hi"}
     assert "u2" not in room.members
 
     await manager.broadcast(room, {"type": "x"}, exclude="u1")
-    assert len(good.sent) == 1
+    assert len(good.sent) == 3
     await manager.broadcast_members(room)
     assert good.sent[-1]["type"] == "members"
     assert await manager.send_to(_FakeSocket(), {"type": "ping"}) is True

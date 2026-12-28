@@ -52,6 +52,7 @@ MAX_CAST_MEMBERS = 200
 MAX_CAST_AVATARS = 32
 MAX_IMAGE_REDIRECTS = 5
 PROVIDER_TIMEOUT_SECONDS = 30.0
+PROVIDER_CONCURRENCY = 4
 _DROP = object()
 _RATING_PRIORITY = ("nfo", "douban", "tmdb", "bangumi", "imdb")
 _EXTERNAL_ID_ALIASES = {
@@ -243,26 +244,47 @@ class MetadataService:
         cand.score = score_candidate(query, cand)
         return cand
 
-    async def search(self, query: MetadataQuery) -> list[MetadataCandidate]:
-        """Ask every applicable provider and return scored candidates (best first)."""
-
-        collected: list[MetadataCandidate] = []
-        for name, impl in self.providers_for(query.kind):
+    async def _query_provider(
+        self, name: str, impl: Any, query: MetadataQuery, *, item_title: str
+    ) -> list[MetadataCandidate]:
+        try:
+            raw_list = await asyncio.wait_for(impl.search(query), timeout=PROVIDER_TIMEOUT_SECONDS)
+        except Exception:
+            logger.exception("metadata provider search failed", provider=name, title=item_title)
+            return []
+        if not isinstance(raw_list, (list, tuple)):
+            return []
+        scored: list[MetadataCandidate] = []
+        for raw in raw_list:
             try:
-                raw_list = await asyncio.wait_for(impl.search(query), timeout=PROVIDER_TIMEOUT_SECONDS)
+                cand = self._normalize_candidate(name, raw, query)
             except Exception:
-                logger.exception("metadata provider search failed", provider=name, title=query.title)
+                logger.warning("invalid metadata candidate ignored", provider=name)
                 continue
-            if not isinstance(raw_list, (list, tuple)):
-                continue
-            for raw in raw_list:
-                try:
-                    cand = self._normalize_candidate(name, raw, query)
-                except Exception:
-                    logger.warning("invalid metadata candidate ignored", provider=name)
-                    continue
-                if cand is not None:
-                    collected.append(cand)
+            if cand is not None:
+                scored.append(cand)
+        scored.sort(key=lambda c: c.score, reverse=True)
+        return scored
+
+    async def _query_providers(
+        self, providers: list[tuple[str, Any]], query: MetadataQuery, *, item_title: str
+    ) -> list[list[MetadataCandidate]]:
+        semaphore = asyncio.Semaphore(PROVIDER_CONCURRENCY)
+
+        async def run(name: str, impl: Any) -> list[MetadataCandidate]:
+            async with semaphore:
+                return await self._query_provider(name, impl, query, item_title=item_title)
+
+        return list(await asyncio.gather(*(run(name, impl) for name, impl in providers)))
+
+    async def search(self, query: MetadataQuery) -> list[MetadataCandidate]:
+        """Ask every applicable provider concurrently and return candidates (best first)."""
+
+        providers = self.providers_for(query.kind)
+        if not providers:
+            return []
+        scored_lists = await self._query_providers(providers, query, item_title=query.title)
+        collected = [cand for scored in scored_lists for cand in scored]
         collected.sort(key=lambda c: c.score, reverse=True)
         return collected
 
@@ -374,29 +396,13 @@ class MetadataService:
             item.status = "ready"
             return "no_provider"
         query = await self._build_query(session, item)
+        scored_lists = await self._query_providers(providers, query, item_title=item.title)
         collected: list[MetadataCandidate] = []
         failures: list[str] = []
         persisted = False
-        for name, impl in providers:
-            try:
-                raw_list = await asyncio.wait_for(impl.search(query), timeout=PROVIDER_TIMEOUT_SECONDS)
-            except Exception:
-                logger.exception("metadata provider search failed", provider=name, item=item.title)
-                continue
-            if not isinstance(raw_list, (list, tuple)):
-                continue
-            scored: list[MetadataCandidate] = []
-            for raw in raw_list:
-                try:
-                    cand = self._normalize_candidate(name, raw, query)
-                except Exception:
-                    logger.warning("invalid metadata candidate ignored", provider=name)
-                    continue
-                if cand is not None:
-                    scored.append(cand)
+        for scored in scored_lists:
             if not scored:
                 continue
-            scored.sort(key=lambda c: c.score, reverse=True)
             collected.extend(scored[:5])
             confident = [cand for cand in scored[:5] if cand.score >= REVIEW_THRESHOLD]
             if not confident:
@@ -728,7 +734,7 @@ class MetadataService:
             return None
         current = str(url)
         headers = {
-            "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.22; +https://github.com/ThzxxArt/Solune)"
+            "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.23; +https://github.com/ThzxxArt/Solune)"
         }
         try:
             async with httpx.AsyncClient(

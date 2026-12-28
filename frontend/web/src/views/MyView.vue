@@ -210,6 +210,11 @@ async function unsubscribe(seriesId: string) {
   subscriptionBusy.value = seriesId
   try {
     await api(`/me/subscriptions/${seriesId}`, { method: 'DELETE' })
+    // Invalidate any subscription list request started before this removal so it cannot restore
+    // the just-unsubscribed entry.
+    subscriptionsSeq += 1
+    subscriptionsLoading.value = false
+    subscriptionsError.value = ''
     subscriptions.value = subscriptions.value.filter((entry) => entry.seriesId !== seriesId)
     subscriptionsTotal.value = Math.max(0, subscriptionsTotal.value - 1)
     ui.toast(t('已取消追更'), 'info', 1600)

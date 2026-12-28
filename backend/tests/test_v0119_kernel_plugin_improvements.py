@@ -1,4 +1,4 @@
-"""v0.1.22 kernel, plugin runtime and client-link regression tests."""
+"""v0.1.23 kernel, plugin runtime and client-link regression tests."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def test_plugin_db_forbidden_functions_cannot_be_bypassed_with_quoted_identifier
 
 
 def test_parse_semver_rejects_empty_and_malformed_components():
-    assert parse_semver("0.1.22") == (0, 1, 22)
+    assert parse_semver("0.1.23") == (0, 1, 23)
     assert parse_semver("v1.2") == (1, 2, 0)
     assert parse_semver("2") == (2, 0, 0)
     assert version_satisfies("1.0.0", ">=v1.0,<2.0")

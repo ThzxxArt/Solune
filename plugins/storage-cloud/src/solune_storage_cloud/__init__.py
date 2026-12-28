@@ -29,7 +29,7 @@ from solune_plugin_sdk.storage import (
     write_limited_chunks,
 )
 
-USER_AGENT = "Solune/0.1.22"
+USER_AGENT = "Solune/0.1.23"
 MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
 
 

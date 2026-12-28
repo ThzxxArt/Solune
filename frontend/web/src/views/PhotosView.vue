@@ -28,11 +28,18 @@ const albumSummary = computed(() => {
   return t('共 {count} 个相册。', { count: total.value })
 })
 
+let loadSeq = 0
+let loadMoreToken = 0
+
 async function load() {
+  const seq = ++loadSeq
+  loadMoreToken += 1
   loading.value = true
+  loadingMore.value = false
   error.value = ''
   try {
     if (!libraryStore.loaded) await libraryStore.load()
+    if (seq !== loadSeq) return
     const lib = libraryStore.byKind['photo']
     if (!lib) {
       library.value = null
@@ -42,34 +49,38 @@ async function load() {
     }
     library.value = lib
     const res = await api(`/libraries/${lib.id}/items`, { query: { sort: 'recent', page_size: 100 } })
+    if (seq !== loadSeq) return
     albums.value = res.items || []
     total.value = res.total ?? albums.value.length
     page.value = 1
   } catch (e) {
-    error.value = errorMessage(e)
+    if (seq === loadSeq) error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 async function loadMore() {
   const lib = library.value
-  if (!lib || loadingMore.value || !hasMore.value) return
+  if (!lib || loading.value || loadingMore.value || !hasMore.value) return
+  const seq = loadSeq
+  const token = ++loadMoreToken
   loadingMore.value = true
   try {
     const next = page.value + 1
     const res = await api(`/libraries/${lib.id}/items`, {
       query: { sort: 'recent', page: next, page_size: 100 },
     })
+    if (seq !== loadSeq || token !== loadMoreToken) return
     const existing = new Set(albums.value.map((album) => album.id))
     const incoming = (res.items || []).filter((album: Item) => !existing.has(album.id))
     albums.value = [...albums.value, ...incoming]
     total.value = incoming.length ? (res.total ?? albums.value.length) : albums.value.length
     page.value = next
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (seq === loadSeq && token === loadMoreToken) ui.toast(errorMessage(e), 'error')
   } finally {
-    loadingMore.value = false
+    if (token === loadMoreToken) loadingMore.value = false
   }
 }
 

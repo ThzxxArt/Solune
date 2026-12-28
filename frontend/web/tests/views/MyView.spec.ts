@@ -526,4 +526,34 @@ describe('MyView', () => {
     await fallback.wrapper.findAll('.tab-btn')[2].trigger('click')
     expect(fallback.wrapper.findAll('.sub-card')).toHaveLength(2)
   })
+
+  it('does not let a stale subscription list response restore a just-removed subscription', async () => {
+    let subscriptionCalls = 0
+    let resolveReload!: (v: any) => void
+    let resolveDelete!: (v: any) => void
+    const { wrapper } = await mountView(async (path: string) => {
+      if (path === '/me/subscriptions') {
+        subscriptionCalls += 1
+        if (subscriptionCalls === 1) return subscriptionsData
+        return new Promise((r) => (resolveReload = r))
+      }
+      if (path === '/me/subscriptions/s1') {
+        return new Promise((r) => (resolveDelete = r))
+      }
+      return defaultApi()(path)
+    })
+    await flushPromises()
+    await wrapper.findAll('.tab-btn')[2].trigger('click')
+    const state = (wrapper.vm as any).$.setupState
+    const reload = state.loadSubscriptions()
+    await wrapper.findAll('.sub-card button')[0].trigger('click')
+    resolveDelete({ subscribed: false })
+    await flushPromises()
+    resolveReload(subscriptionsData)
+    await flushPromises()
+    await reload
+    expect(wrapper.findAll('.sub-card')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('追更剧集')
+    expect(wrapper.find('.sub-card').text()).toContain('无年份剧集')
+  })
 })

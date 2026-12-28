@@ -185,4 +185,32 @@ describe('PhotosView', () => {
     await flushPromises()
     expect(itemsMock).toHaveBeenCalledTimes(1)
   })
+
+  it('ignores stale reload responses from an earlier request', async () => {
+    let call = 0
+    let resolveOld!: (v: any) => void
+    let resolveNew!: (v: any) => void
+    const { wrapper } = await mountView(async (path: string) => {
+      if (path === '/libraries') return { items: [photoLib], kinds: [photoKind] }
+      if (path === '/libraries/ph/items') {
+        call += 1
+        if (call === 1) return { items: albums, total: 2 }
+        if (call === 2) return new Promise((r) => (resolveOld = r))
+        return new Promise((r) => (resolveNew = r))
+      }
+      return {}
+    })
+    await flushPromises()
+    const state = (wrapper.vm as any).$.setupState
+    const oldRequest = state.load()
+    const newRequest = state.load()
+    resolveNew({ items: [{ id: 'new', kind: 'photo', title: '新相册' }], total: 1 })
+    await flushPromises()
+    resolveOld({ items: [{ id: 'old', kind: 'photo', title: '旧相册' }], total: 1 })
+    await flushPromises()
+    await Promise.all([oldRequest, newRequest])
+    expect(wrapper.findAll('.album-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('新相册')
+    expect(wrapper.text()).not.toContain('旧相册')
+  })
 })

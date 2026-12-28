@@ -230,23 +230,24 @@ class CastService:
             if not force and self._devices and time.monotonic() - self._discovered_at < 15.0:
                 return list(self._devices.values())
             locations = await asyncio.to_thread(_ssdp_discover, timeout)
-            devices: dict[str, CastDevice] = {}
-            async with httpx.AsyncClient(timeout=httpx.Timeout(4.0), follow_redirects=False) as client:
-                for location in locations:
-                    parsed_location = urlparse(location)
-                    if parsed_location.scheme not in {"http", "https"} or not parsed_location.hostname:
-                        continue
+            semaphore = asyncio.Semaphore(8)
+
+            async def fetch_device(client: httpx.AsyncClient, location: str) -> CastDevice | None:
+                parsed_location = urlparse(location)
+                if parsed_location.scheme not in {"http", "https"} or not parsed_location.hostname:
+                    return None
+                async with semaphore:
                     try:
                         if hasattr(client, "stream"):
                             async with client.stream("GET", location) as response:
                                 if response.status_code != 200:
-                                    continue
+                                    return None
                                 try:
                                     declared = int(response.headers.get("content-length") or 0)
                                 except (TypeError, ValueError):
                                     declared = 0
                                 if declared > 256 * 1024:
-                                    continue
+                                    return None
                                 chunks: list[bytes] = []
                                 size = 0
                                 async for chunk in response.aiter_bytes():
@@ -258,16 +259,23 @@ class CastService:
                         else:
                             response = await client.get(location)
                             if response.status_code != 200:
-                                continue
+                                return None
                             text = response.text
                             if len(text.encode("utf-8", errors="replace")) > 256 * 1024:
-                                continue
-                        device = parse_device_description(text, location)
+                                return None
+                        return parse_device_description(text, location)
                     except Exception as exc:
                         logger.warning("cast device description failed", location=location, error=str(exc))
-                        continue
-                    if device is not None:
-                        devices[device.id] = device
+                        return None
+
+            async with httpx.AsyncClient(timeout=httpx.Timeout(4.0), follow_redirects=False) as client:
+                found_devices = await asyncio.gather(
+                    *(fetch_device(client, location) for location in locations)
+                )
+            devices: dict[str, CastDevice] = {}
+            for device in found_devices:
+                if device is not None:
+                    devices[device.id] = device
             self._devices = devices
             self._discovered_at = time.monotonic()
             return list(devices.values())
