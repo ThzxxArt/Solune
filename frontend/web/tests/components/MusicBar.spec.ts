@@ -244,6 +244,19 @@ describe('MusicBar', () => {
     expect(spies.close).toHaveBeenCalled()
   })
 
+  it('closes the expanded now-playing overlay with Escape', async () => {
+    const { player } = setupPlayer()
+    player.expanded = true
+    const wrapper = mountBar()
+    expect(wrapper.find('.np').exists()).toBe(true)
+    const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    window.dispatchEvent(event)
+    await nextTick()
+    expect(event.defaultPrevented).toBe(true)
+    expect(player.expanded).toBe(false)
+    expect(wrapper.find('.np').exists()).toBe(false)
+  })
+
   it('hides the overlay when there is no track but expanded', () => {
     const player = usePlayerStore(pinia)
     vi.spyOn(player, 'init').mockImplementation(() => {})

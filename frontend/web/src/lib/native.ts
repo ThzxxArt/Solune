@@ -271,9 +271,18 @@ export function sanitizeFilename(raw: string, fallback = 'solune-download'): str
     .trim()
     .replace(/^[. ]+/, '')
     .replace(/[. ]+$/g, '')
-  const safe = cleaned.slice(0, 120) || fallback
+  let safe = cleaned.slice(0, 120)
+  // Do not leave an unpaired UTF-16 high surrogate from slicing an emoji at the limit.
+  const lastCode = safe.charCodeAt(safe.length - 1)
+  if (safe && lastCode >= 0xd800 && lastCode <= 0xdbff) safe = safe.slice(0, -1)
+  // Truncation may expose a new trailing dot/space that was previously inside the name.
+  safe = safe.replace(/[. ]+$/g, '')
+  if (!safe) safe = fallback
   // Windows rejects reserved device names even when they carry an extension (e.g. CON.jpg).
-  return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe) ? `_${safe}` : safe
+  if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe)) {
+    safe = `_${safe}`.slice(0, 120).replace(/[. ]+$/g, '')
+  }
+  return safe || fallback
 }
 
 function blobToBase64(blob: Blob): Promise<string> {

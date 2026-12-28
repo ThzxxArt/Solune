@@ -30,6 +30,7 @@ function invalidateLoad() {
   // Any still-pending initial list response must not overwrite a newer local mutation.
   loadSeq += 1
   loading.value = false
+  error.value = ''
 }
 
 async function load() {

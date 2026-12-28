@@ -708,8 +708,8 @@ async def test_cloud_pagination_duplicate_guards(tmp_path):
 
     client_115 = Client115()
     adapter_115 = Cloud115Adapter({"cookie": "c=1", "base_url": "https://115.test"}, client=client_115)
-    # A repeated page is treated as end-of-pagination (compatible with endpoints that ignore
-    # offset) and must not loop forever or duplicate already collected rows.
+    # A repeated partial page is treated as end-of-pagination (compatible with endpoints that
+    # ignore offset) and must not loop forever or duplicate already collected rows.
     rows = adapter_115._list_folder("0")
     assert [row["fid"] for row in rows] == ["f1"]
     assert client_115.calls == 2

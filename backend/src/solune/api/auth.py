@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import __version__
 from ..context import AppContext
-from ..models import ApiKey, AuditLog, RefreshToken, User, as_utc, utcnow
+from ..models import ApiKey, AuditLog, PlaybackSession, RefreshToken, User, as_utc, utcnow
 from ..security import (
     create_access_token,
     hash_password,
@@ -428,6 +428,22 @@ async def change_password(
         await db.execute(delete(ApiKey).where(ApiKey.user_id == user.id))
         await db.commit()
         result = await _issue_tokens(ctx, db, user, request, response, "password-change")
+    # Match admin password resets: changing the password also ends active transcode sessions.
+    async with ctx.sessionmaker() as session_db:
+        active_ids = (
+            (
+                await session_db.execute(
+                    select(PlaybackSession.id).where(
+                        PlaybackSession.user_id == user.id,
+                        PlaybackSession.status == "active",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    for session_id in active_ids:
+        await ctx.transcode.stop_session(str(session_id))
     # Other devices must lose live realtime/party sockets in addition to refresh tokens.
     await ctx.ws.disconnect_user(user.id)
     await ctx.party.disconnect_user(user.id)

@@ -225,10 +225,12 @@ async function activate(target: number) {
     el.muted = muted.value
     try {
       await el.play()
+      if (seq !== requestSeq || index.value !== target) return
       paused.value = false
     } catch {
-      paused.value = true
+      if (seq === requestSeq && index.value === target) paused.value = true
     }
+    if (seq !== requestSeq || index.value !== target) return
     syncMediaState()
   } catch (e) {
     if (seq === requestSeq) {

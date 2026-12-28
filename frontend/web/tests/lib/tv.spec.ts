@@ -387,6 +387,35 @@ describe('installTvNavigation', () => {
     expect(removeEventListener).toHaveBeenCalledWith('keydown', handler)
   })
 
+  it('scopes arrow navigation inside an open dialog instead of moving focus behind it', () => {
+    const background = makeButton(document.body, '后台按钮')
+    setRect(background, 200, 0, 40, 20)
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    const first = makeButton(dialog, '弹窗一')
+    const second = makeButton(dialog, '弹窗二')
+    document.body.appendChild(dialog)
+    setRect(first, 0, 0, 40, 20)
+    setRect(second, 100, 0, 40, 20)
+    localStorage.setItem('solune.tv', '1')
+    document.documentElement.dataset.tv = 'on'
+
+    const { target, addEventListener } = fakeTarget()
+    const cleanup = installTvNavigation(target)
+    cleanups.push(cleanup)
+    const handler = addEventListener.mock.calls[0][1] as (event: KeyboardEvent) => void
+    first.focus()
+    const event = makeKey('ArrowRight')
+    handler(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(second)
+    // At the dialog edge there is no focusable target to the right; the background button must
+    // not be activated.
+    const blocked = makeKey('ArrowRight')
+    handler(blocked)
+    expect(document.activeElement).toBe(second)
+  })
+
   it('handles TV remote back and media keys', () => {
     localStorage.setItem('solune.tv', '1')
     document.documentElement.dataset.tv = 'on'

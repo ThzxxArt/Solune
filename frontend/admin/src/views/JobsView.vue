@@ -37,16 +37,17 @@ const typeOptions = computed(() => [
   })),
 ])
 
-async function load(silent = false) {
+async function load(silent = false, targetPage = page.value) {
   const seq = ++loadSeq
   if (!silent) loading.value = true
   try {
     const res = await api('/admin/jobs', {
-      query: { status: status.value || undefined, type: type.value || undefined, page: page.value, page_size: pageSize },
+      query: { status: status.value || undefined, type: type.value || undefined, page: targetPage, page_size: pageSize },
     })
     if (seq !== loadSeq) return
     items.value = res.items
     total.value = res.total
+    page.value = targetPage
     error.value = ''
     refreshError.value = ''
     if (Array.isArray(res.types) && res.types.length) jobTypes.value = res.types
@@ -256,9 +257,9 @@ const columns = computed<DataTableColumns<any>>(() => [
       <div class="panel" style="padding: 8px 6px 12px">
         <n-data-table :columns="columns" :data="items" :loading="loading" :bordered="false" :row-key="(row: any) => row.id" :scroll-x="1080" />
         <div class="pager">
-          <n-button size="small" secondary :disabled="page <= 1" @click="page--; load()">{{ t('上一页') }}</n-button>
+          <n-button size="small" secondary :disabled="loading || page <= 1" @click="load(false, page - 1)">{{ t('上一页') }}</n-button>
           <span class="muted">{{ t('第 {page} / {pages} 页', { page, pages: Math.max(1, Math.ceil(total / pageSize)) }) }}</span>
-          <n-button size="small" secondary :disabled="page >= Math.ceil(total / pageSize)" @click="page++; load()">{{ t('下一页') }}</n-button>
+          <n-button size="small" secondary :disabled="loading || page >= Math.ceil(total / pageSize)" @click="load(false, page + 1)">{{ t('下一页') }}</n-button>
         </div>
       </div>
     </template>

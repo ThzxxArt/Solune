@@ -62,6 +62,7 @@ describe('ItemsView.vue', () => {
   it('loads and renders items table with statuses, ratings and pagination', async () => {
     let resolveLoad!: (value: any) => void
     mockApi.mockImplementationOnce(() => new Promise((resolve) => (resolveLoad = resolve)))
+    mockApi.mockResolvedValue({ items, total: 30 })
     const wrapper = mountView()
     expect(wrapper.find('.n-data-table').attributes('data-loading')).toBe('true')
 
@@ -109,6 +110,24 @@ describe('ItemsView.vue', () => {
     for (const button of wrapper.findAll('.pager button')) {
       expect(button.attributes('disabled')).toBeDefined()
     }
+  })
+
+  it('keeps the current page and rows when a pager request fails', async () => {
+    mockApi.mockResolvedValueOnce({ items, total: 30 })
+    const wrapper = mountView()
+    await flushPromises()
+    mockApi.mockRejectedValueOnce(new Error('翻页失败'))
+    const next = wrapper.findAll('.pager button')[1]
+    await next.trigger('click')
+    await flushPromises()
+    expect(message.error).toHaveBeenCalledWith('翻页失败')
+    expect(wrapper.text()).toContain('第 1 / 2 页')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(6)
+
+    mockApi.mockResolvedValueOnce({ items, total: 30 })
+    await wrapper.findAll('.pager button')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('第 2 / 2 页')
   })
 
   it('searches, filters by status, resets filters and refreshes', async () => {

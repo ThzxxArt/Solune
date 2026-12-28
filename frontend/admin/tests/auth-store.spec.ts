@@ -247,6 +247,25 @@ describe('stores/auth', () => {
     expect(mocks.tokenStore.set).toHaveBeenCalledWith('tok-setup')
   })
 
+  it('serializes concurrent updateProfile writes to avoid out-of-order responses', async () => {
+    let resolveFirst!: (value: any) => void
+    let resolveSecond!: (value: any) => void
+    mocks.api
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveSecond = resolve)))
+    const auth = useAuthStore()
+    const first = auth.updateProfile({ preferences: { language: 'en' } })
+    const second = auth.updateProfile({ preferences: { language: 'zh-CN' } })
+    await Promise.resolve()
+    expect(mocks.api).toHaveBeenCalledTimes(1)
+    expect(mocks.api.mock.calls[0][1]?.body).toEqual({ preferences: { language: 'en' } })
+    resolveFirst({ user: { ...adminUser, preferences: { language: 'en' } } })
+    await vi.waitFor(() => expect(mocks.api).toHaveBeenCalledTimes(2))
+    resolveSecond({ user: { ...adminUser, preferences: { language: 'zh-CN' } } })
+    await Promise.all([first, second])
+    expect(auth.user?.preferences).toEqual({ language: 'zh-CN' })
+  })
+
   it('logout calls API, clears token and user even if API fails', async () => {
     const auth = useAuthStore()
     auth.user = adminUser

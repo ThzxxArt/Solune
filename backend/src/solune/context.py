@@ -66,6 +66,26 @@ class AppContext:
     login_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     # Weak single-flight locks keyed by subtitle cache path; waiters keep their lock alive.
     subtitle_locks: Any = field(default_factory=weakref.WeakValueDictionary)
+    _ffmpeg_status: tuple[float, bool] | None = None
+    _ffmpeg_probe_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def ffmpeg_available(self, *, refresh: bool = False, ttl_seconds: float = 60.0) -> bool:
+        """Whether ffmpeg/ffprobe respond, cached briefly so dashboard polling stays cheap."""
+
+        cached = self._ffmpeg_status
+        now = time.monotonic()
+        if not refresh and cached is not None and now - cached[0] < ttl_seconds:
+            return cached[1]
+        async with self._ffmpeg_probe_lock:
+            cached = self._ffmpeg_status
+            now = time.monotonic()
+            if not refresh and cached is not None and now - cached[0] < ttl_seconds:
+                return cached[1]
+            from .probe import ffmpeg_available as probe_ffmpeg
+
+            result = await probe_ffmpeg(self.settings)
+            self._ffmpeg_status = (time.monotonic(), result)
+            return result
 
     @classmethod
     def create(cls, settings: Settings) -> AppContext:

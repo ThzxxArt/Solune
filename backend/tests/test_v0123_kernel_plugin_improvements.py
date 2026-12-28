@@ -1,4 +1,4 @@
-"""v0.1.23 batching, provider concurrency and state-consistency regression tests."""
+"""v0.1.24 batching, provider concurrency and state-consistency regression tests."""
 
 from __future__ import annotations
 

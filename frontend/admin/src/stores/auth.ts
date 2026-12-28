@@ -22,6 +22,7 @@ export const useAuthStore = defineStore('auth', () => {
   const isAdmin = computed(() => user.value?.role === 'admin')
   let bootstrapping: Promise<void> | null = null
   let onlineRetryHandler: (() => void) | null = null
+  let profileWrite: Promise<void> = Promise.resolve()
 
   function apply(payload: { accessToken: string; user: AdminUser }) {
     detachOnlineRetry()
@@ -134,9 +135,18 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function updateProfile(payload: { preferences?: Record<string, any> }) {
-    const data = await api('/auth/me', { method: 'PATCH', body: payload })
-    user.value = data.user
-    return data.user as AdminUser
+    // Serialize profile writes so rapid toggles cannot commit/apply responses out of order.
+    const run = async () => {
+      const data = await api('/auth/me', { method: 'PATCH', body: payload })
+      user.value = data.user
+      return data.user as AdminUser
+    }
+    const result = profileWrite.then(run, run)
+    profileWrite = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
   }
 
   return { user, ready, isAdmin, bootstrap, login, setup, logout, clearSession, updateProfile }

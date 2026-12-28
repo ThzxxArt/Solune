@@ -495,7 +495,7 @@ async def extract_video_frame(
 
 
 async def ffmpeg_available(settings: Settings) -> bool:
-    for binary in (settings.ffmpeg, settings.ffprobe):
+    async def probe(binary: str) -> bool:
         try:
             proc = await asyncio.create_subprocess_exec(
                 binary, "-version", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
@@ -516,6 +516,7 @@ async def ffmpeg_available(settings: Settings) -> bool:
             with contextlib.suppress(Exception):
                 await proc.wait()
             raise
-        if code != 0:
-            return False
-    return True
+        return code == 0
+
+    results = await asyncio.gather(probe(settings.ffmpeg), probe(settings.ffprobe))
+    return all(results)

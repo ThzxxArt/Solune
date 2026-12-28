@@ -62,8 +62,27 @@ describe('PhotoLightbox', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
     expect(wrapper.emitted('update:index')).toHaveLength(4)
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    window.dispatchEvent(escape)
+    expect(escape.defaultPrevented).toBe(true)
     expect(wrapper.emitted('close')).toBeTruthy()
+  })
+
+  it('focuses the close button on open and prevents default for handled keys', async () => {
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+    const wrapper = mountBox(images, 0, true)
+    expect(document.activeElement).toBe(wrapper.find('.lightbox__btn').element)
+    const arrow = new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true })
+    window.dispatchEvent(arrow)
+    expect(arrow.defaultPrevented).toBe(true)
+    const ignored = new KeyboardEvent('keydown', { key: 'a', cancelable: true })
+    window.dispatchEvent(ignored)
+    expect(ignored.defaultPrevented).toBe(false)
+    wrapper.unmount()
+    expect(document.activeElement).toBe(trigger)
+    trigger.remove()
   })
 
   it('resets loader state when the index prop changes', async () => {

@@ -157,6 +157,8 @@ let marksSeq = 0
 let danmakuSeq = 0
 let onlineSubSeq = 0
 let translateSeq = 0
+let castSeq = 0
+let castDevicesSeq = 0
 let finished = false
 let readyHandler: (() => void) | null = null
 let playerReady = false
@@ -664,11 +666,13 @@ watch(
 
 async function setupPartyForItem(itemId: string) {
   if (party.active) return
+  const seq = loadSeq
   party.setSyncHandler(applyPartySync)
   const code = typeof route.query.party === 'string' ? route.query.party.trim().toUpperCase() : ''
   if (!code || !auth.user) return
   try {
     const ok = await party.join(code, auth.user.id)
+    if (seq !== loadSeq || route.name !== 'play') return
     if (!ok) {
       ui.toast(party.lastError || t('无法加入放映厅'), 'error')
       return
@@ -679,6 +683,7 @@ async function setupPartyForItem(itemId: string) {
       await router.replace(`/play/${party.itemId}?party=${party.roomId}`)
     }
   } catch (e) {
+    if (seq !== loadSeq || route.name !== 'play') return
     party.leave()
     ui.toast(errorMessage(e) || t('无法加入放映厅'), 'error')
   }
@@ -842,21 +847,26 @@ async function toggleCast() {
 }
 
 async function loadCastDevices(refresh = false) {
+  const seq = ++castDevicesSeq
   castLoading.value = true
   try {
     const res = await api<{ items: any[] }>('/cast/devices', { query: refresh ? { refresh: 'true' } : undefined })
+    if (seq !== castDevicesSeq) return
     castDevices.value = res.items || []
   } catch (e) {
+    if (seq !== castDevicesSeq) return
     castDevices.value = []
     ui.toast(errorMessage(e), 'error')
   } finally {
-    castLoading.value = false
+    if (seq === castDevicesSeq) castLoading.value = false
   }
 }
 
 async function castTo(device: any) {
   const current = decision.value
   if (!current || castBusy.value) return
+  const token = ++castSeq
+  const seq = loadSeq
   castBusy.value = device.id
   try {
     const url = new URL(current.url, window.location.origin).toString()
@@ -870,15 +880,25 @@ async function castTo(device: any) {
         mime: current.mode === 'direct' ? 'video/mp4' : 'application/vnd.apple.mpegurl',
       },
     })
+    if (token !== castSeq || seq !== loadSeq || decision.value !== current || item.value?.id !== current.itemId) {
+      // The user switched items while the request was in flight: stop the now-stale cast and
+      // leave the new playback state untouched.
+      api('/cast/control', { method: 'POST', body: { deviceId: device.id, action: 'stop' } }).catch(
+        () => undefined,
+      )
+      return
+    }
     if (attachedVideo && !attachedVideo.paused) attachedVideo.pause()
     else if (art && typeof (art as any).pause === 'function' && !(art as any).paused) (art as any).pause()
     activeCast.value = { itemId: current.itemId, deviceId: device.id, name: device.name || device.id, paused: false }
     ui.toast(t('已投屏到「{name}」', { name: device.name }), 'success', 2200)
     showCast.value = false
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (token === castSeq && seq === loadSeq && decision.value === current) {
+      ui.toast(errorMessage(e), 'error')
+    }
   } finally {
-    castBusy.value = ''
+    if (token === castSeq) castBusy.value = ''
   }
 }
 
@@ -1097,6 +1117,7 @@ async function clearMark(kindName: 'intro' | 'outro') {
   if (!marksTargetId.value || marksBusy.value || marksDetecting.value) return
   const seq = marksSeq
   const target = marksTargetId.value
+  marksBusy.value = true
   try {
     const res = await api<SkipMarks>(`/items/${target}/skip-marks/${kindName}`, { method: 'DELETE' })
     if (seq !== marksSeq) return
@@ -1104,6 +1125,8 @@ async function clearMark(kindName: 'intro' | 'outro') {
     ui.toast(kindName === 'intro' ? t('片头标记已清除') : t('片尾标记已清除'), 'success', 1800)
   } catch (e) {
     if (seq === marksSeq) ui.toast(errorMessage(e), 'error')
+  } finally {
+    if (seq === marksSeq) marksBusy.value = false
   }
 }
 
@@ -1538,6 +1561,11 @@ async function load(rawId: string, keepParty = false) {
   onlineSubSearching.value = false
   onlineSubBusy.value = ''
   translatingSub.value = false
+  castSeq += 1
+  castDevicesSeq += 1
+  castBusy.value = ''
+  castLoading.value = false
+  castControlBusy.value = false
   activeSub.value = 'off'
   playbackTime.value = 0
   playbackDuration.value = 0
@@ -1599,12 +1627,21 @@ function onMediaKey(event: Event) {
   } else if (action === 'stop') art.pause()
 }
 
+function resizeDanmaku() {
+  danmakuRenderer?.resize()
+}
+
 async function leave() {
   loadSeq += 1
   marksSeq += 1
   danmakuSeq += 1
   onlineSubSeq += 1
   translateSeq += 1
+  castSeq += 1
+  castDevicesSeq += 1
+  castBusy.value = ''
+  castLoading.value = false
+  castControlBusy.value = false
   pendingResume = null
   if (autoNextTimer) {
     window.clearTimeout(autoNextTimer)
@@ -1636,10 +1673,16 @@ onMounted(() => {
   }
   danmakuRenderer = new DanmakuRenderer(danmakuCanvas.value, [], { ...danmakuSettings.value })
   applyDanmakuSettings()
+  window.addEventListener('resize', resizeDanmaku)
+  document.addEventListener('fullscreenchange', resizeDanmaku)
   void loadProfiles()
   void load(String(route.params.itemId || ''), !!route.query.party || party.active)
 })
-onBeforeUnmount(() => void leave())
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', resizeDanmaku)
+  document.removeEventListener('fullscreenchange', resizeDanmaku)
+  void leave()
+})
 
 watch(
   () => route.params.itemId,

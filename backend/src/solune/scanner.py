@@ -13,7 +13,7 @@ import structlog
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .access import item_accessible
+from .access import filter_accessible_items
 from .jobs import JobCancelled, JobContext
 from .kinds import KindSpec, episode_kind, image_kind, kind_for_library, season_kind, track_kind
 from .models import (
@@ -392,56 +392,8 @@ class Scanner:
             self.ctx.events.publish("item.imported", {"itemId": top_id, "libraryId": library_id})
 
         # Follow / watchlist notifications for newly imported episodes (追更).
-        watch_events: list[dict[str, Any]] = []
         async with self.ctx.sessionmaker() as session:
-            episode_rows = (
-                (
-                    await session.execute(
-                        select(MediaItem).where(
-                            MediaItem.library_id == library_id,
-                            MediaItem.kind.like("%.episode"),
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            for episode in episode_rows:
-                if episode.id in existing_episode_ids:
-                    continue
-                if not episode.series_id:
-                    continue
-                subscribers = (
-                    (
-                        await session.execute(
-                            select(Subscription.user_id).where(Subscription.series_id == episode.series_id)
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
-                allowed_subscribers: list[str] = []
-                for subscriber_id in dict.fromkeys(subscribers):
-                    subscriber = await session.get(User, subscriber_id)
-                    if subscriber is None or subscriber.disabled:
-                        continue
-                    if await item_accessible(session, episode, subscriber):
-                        allowed_subscribers.append(str(subscriber_id))
-                if not allowed_subscribers:
-                    continue
-                series = await session.get(MediaItem, episode.series_id)
-                watch_events.append(
-                    {
-                        "seriesId": episode.series_id,
-                        "episodeId": episode.id,
-                        "seriesTitle": series.title if series else "",
-                        "episodeTitle": episode.title,
-                        "seasonNumber": episode.season_number,
-                        "episodeNumber": episode.episode_number,
-                        "userIds": allowed_subscribers,
-                        "libraryId": library_id,
-                    }
-                )
+            watch_events = await self._collect_watch_events(session, library_id, existing_episode_ids)
         for event in watch_events:
             self.ctx.events.publish("episode.imported", event)
             self.ctx.events.publish("watchlist.new_episode", event)
@@ -451,6 +403,105 @@ class Scanner:
         self.ctx.events.publish("library.scanned", payload)
         await self._report(progress, 1.0, "扫描完成")
         return payload
+
+    async def _collect_watch_events(
+        self, session: AsyncSession, library_id: str, existing_episode_ids: set[str]
+    ) -> list[dict[str, Any]]:
+        """Build watchlist events for newly imported episodes with batched lookups.
+
+        Subscriptions, users, series titles and accessibility are resolved in batches so the
+        notification tail of a scan does not issue one query per episode/subscriber.
+        """
+
+        episode_rows = (
+            (
+                await session.execute(
+                    select(MediaItem).where(
+                        MediaItem.library_id == library_id,
+                        MediaItem.kind.like("%.episode"),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        new_episodes = [
+            episode
+            for episode in episode_rows
+            if episode.id not in existing_episode_ids and episode.series_id
+        ]
+        if not new_episodes:
+            return []
+        episodes_by_series: dict[str, list[MediaItem]] = {}
+        for episode in new_episodes:
+            episodes_by_series.setdefault(str(episode.series_id), []).append(episode)
+        series_ids = sorted(episodes_by_series)
+        subscribers_by_series: dict[str, list[str]] = {}
+        for start in range(0, len(series_ids), 400):
+            chunk = series_ids[start : start + 400]
+            rows = (
+                await session.execute(
+                    select(Subscription.series_id, Subscription.user_id).where(
+                        Subscription.series_id.in_(chunk)
+                    )
+                )
+            ).all()
+            for series_id, user_id in rows:
+                key = str(series_id)
+                uid = str(user_id)
+                bucket = subscribers_by_series.setdefault(key, [])
+                if uid not in bucket:
+                    bucket.append(uid)
+        user_ids = sorted({uid for users in subscribers_by_series.values() for uid in users})
+        users: dict[str, User] = {}
+        for start in range(0, len(user_ids), 400):
+            chunk = user_ids[start : start + 400]
+            for user in (await session.execute(select(User).where(User.id.in_(chunk)))).scalars().all():
+                if not user.disabled:
+                    users[user.id] = user
+        series_titles: dict[str, str] = {}
+        for start in range(0, len(series_ids), 400):
+            chunk = series_ids[start : start + 400]
+            rows = (
+                await session.execute(select(MediaItem.id, MediaItem.title).where(MediaItem.id.in_(chunk)))
+            ).all()
+            for series_id, title in rows:
+                series_titles[str(series_id)] = title or ""
+        series_for_user: dict[str, list[str]] = {}
+        for series_id, subscriber_ids in subscribers_by_series.items():
+            for uid in subscriber_ids:
+                if uid in users:
+                    series_for_user.setdefault(uid, []).append(series_id)
+        accessible_ids_by_user: dict[str, set[str]] = {}
+        for uid, followed_series in series_for_user.items():
+            candidate_episodes = [
+                episode for series_id in followed_series for episode in episodes_by_series.get(series_id, [])
+            ]
+            visible = await filter_accessible_items(session, candidate_episodes, users[uid])
+            accessible_ids_by_user[uid] = {episode.id for episode in visible}
+        watch_events: list[dict[str, Any]] = []
+        for episode in new_episodes:
+            series_id = str(episode.series_id)
+            allowed_subscribers = [
+                uid
+                for uid in subscribers_by_series.get(series_id, [])
+                if uid in users and episode.id in accessible_ids_by_user.get(uid, set())
+            ]
+            if not allowed_subscribers:
+                continue
+            watch_events.append(
+                {
+                    "seriesId": episode.series_id,
+                    "episodeId": episode.id,
+                    "seriesTitle": series_titles.get(series_id, ""),
+                    "episodeTitle": episode.title,
+                    "seasonNumber": episode.season_number,
+                    "episodeNumber": episode.episode_number,
+                    "userIds": allowed_subscribers,
+                    "libraryId": library_id,
+                }
+            )
+        return watch_events
 
     # -- enumeration / reconciliation -------------------------------------------------
 
@@ -766,7 +817,9 @@ class Scanner:
                 top_extra = artist
                 owner_extra = " ".join(part for part in (artist, top.title) if part)
             await self.ctx.search.index_item(session, owner, extra_text=owner_extra)
-            if top.id != owner.id:
+            if top.id != owner.id and new_top:
+                # Container rows only need indexing when first created; re-indexing them for every
+                # child file scans the same series/album repeatedly.
                 await self.ctx.search.index_item(session, top, extra_text=top_extra)
             top_id, top_new = top.id, new_top
             await session.commit()
@@ -986,7 +1039,6 @@ class Scanner:
             )
             session.add(episode)
             await session.flush()
-            await self.ctx.search.index_item(session, episode)
         return series, new_top, episode
 
     async def _sync_container_counts(self, session: AsyncSession, library_id: str, spec: KindSpec) -> None:
@@ -1026,6 +1078,78 @@ class Scanner:
             .scalars()
             .all()
         )
+        cover_files: dict[str, MediaFile] = {}
+        cover_owners: dict[str, MediaItem] = {}
+        replacements: dict[str, str | None] = {}
+        if spec.structure == "photo_album":
+            file_cover_parents = [parent for parent in parents if (parent.poster or "").startswith("file:")]
+            poster_file_ids = sorted(
+                {
+                    str(parent.poster or "")[5:]
+                    for parent in file_cover_parents
+                    if str(parent.poster or "")[5:]
+                }
+            )
+            for start in range(0, len(poster_file_ids), 400):
+                chunk = poster_file_ids[start : start + 400]
+                for media_file in (
+                    (await session.execute(select(MediaFile).where(MediaFile.id.in_(chunk)))).scalars().all()
+                ):
+                    cover_files[media_file.id] = media_file
+            owner_ids = sorted({media_file.item_id for media_file in cover_files.values()})
+            for start in range(0, len(owner_ids), 400):
+                chunk = owner_ids[start : start + 400]
+                for owner in (
+                    (await session.execute(select(MediaItem).where(MediaItem.id.in_(chunk)))).scalars().all()
+                ):
+                    cover_owners[owner.id] = owner
+            invalid_parents: list[MediaItem] = []
+            for parent in file_cover_parents:
+                poster_file_id = str(parent.poster or "")[5:]
+                poster_file = cover_files.get(poster_file_id)
+                valid_cover = False
+                if poster_file is not None and poster_file.missing_at is None:
+                    owner = cover_owners.get(poster_file.item_id)
+                    valid_cover = (
+                        owner is not None and owner.deleted_at is None and owner.parent_id == parent.id
+                    )
+                if not valid_cover:
+                    invalid_parents.append(parent)
+            invalid_ids = [parent.id for parent in invalid_parents]
+            first_files: dict[str, str] = {}
+            for start in range(0, len(invalid_ids), 400):
+                chunk = invalid_ids[start : start + 400]
+                ranked = (
+                    select(
+                        MediaItem.parent_id.label("parent_id"),
+                        MediaFile.id.label("file_id"),
+                        func.row_number()
+                        .over(
+                            partition_by=MediaItem.parent_id,
+                            order_by=[MediaItem.sort_index, MediaFile.added_at],
+                        )
+                        .label("rn"),
+                    )
+                    .select_from(MediaFile)
+                    .join(MediaItem, MediaItem.id == MediaFile.item_id)
+                    .where(
+                        MediaItem.parent_id.in_(chunk),
+                        MediaItem.deleted_at.is_(None),
+                        MediaFile.missing_at.is_(None),
+                    )
+                    .subquery()
+                )
+                rows = (
+                    await session.execute(
+                        select(ranked.c.parent_id, ranked.c.file_id).where(ranked.c.rn == 1)
+                    )
+                ).all()
+                for parent_id, file_id in rows:
+                    if parent_id:
+                        first_files[str(parent_id)] = str(file_id)
+            for parent in invalid_parents:
+                replacement_id = first_files.get(parent.id)
+                replacements[parent.id] = f"file:{replacement_id}" if replacement_id else None
         for parent in parents:
             extra = dict(parent.extra or {})
             count = counts.get(parent.id, 0)
@@ -1033,33 +1157,15 @@ class Scanner:
             if changed:
                 extra[key] = count
                 extra.pop(legacy_key, None)
-            if spec.structure == "photo_album" and (parent.poster or "").startswith("file:"):
-                poster_file_id = str(parent.poster or "")[5:]
-                poster_file = await session.get(MediaFile, poster_file_id) if poster_file_id else None
-                valid_cover = False
-                if poster_file is not None and poster_file.missing_at is None:
-                    owner = await session.get(MediaItem, poster_file.item_id)
-                    valid_cover = (
-                        owner is not None and owner.deleted_at is None and owner.parent_id == parent.id
-                    )
-                if not valid_cover:
-                    replacement = (
-                        await session.execute(
-                            select(MediaFile)
-                            .join(MediaItem, MediaItem.id == MediaFile.item_id)
-                            .where(
-                                MediaItem.parent_id == parent.id,
-                                MediaItem.deleted_at.is_(None),
-                                MediaFile.missing_at.is_(None),
-                            )
-                            .order_by(MediaItem.sort_index, MediaFile.added_at)
-                            .limit(1)
-                        )
-                    ).scalar_one_or_none()
-                    new_cover = f"file:{replacement.id}" if replacement is not None else None
-                    parent.poster = new_cover
-                    parent.backdrop = new_cover
-                    changed = True
+            if (
+                spec.structure == "photo_album"
+                and (parent.poster or "").startswith("file:")
+                and parent.id in replacements
+            ):
+                new_cover = replacements[parent.id]
+                parent.poster = new_cover
+                parent.backdrop = new_cover
+                changed = True
             if changed:
                 parent.extra = extra
                 parent.updated_at = utcnow()

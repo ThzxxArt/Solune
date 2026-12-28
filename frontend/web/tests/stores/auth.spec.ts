@@ -170,7 +170,7 @@ describe('useAuthStore', () => {
     const original = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
-      value: 'Mozilla/5.0 SoluneMobile/0.1.23 Android',
+      value: 'Mozilla/5.0 SoluneMobile/0.1.24 Android',
     })
     try {
       mockedApi.mockResolvedValueOnce({ accessToken: 'phone-token', user: admin })
@@ -284,6 +284,30 @@ describe('useAuthStore', () => {
     expect(mockedApi).toHaveBeenCalledWith('/auth/me', { method: 'PATCH', body: { displayName: 'New Name' } })
     expect(result).toEqual(updated)
     expect(auth.user).toEqual(updated)
+  })
+
+  it('serializes concurrent profile writes so older responses cannot overwrite newer state', async () => {
+    let resolveFirst!: (value: any) => void
+    let resolveSecond!: (value: any) => void
+    mockedApi
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)) as any)
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveSecond = resolve)) as any)
+    const auth = useAuthStore(pinia)
+    const first = auth.updateProfile({ preferences: { theme: 'light' } })
+    const second = auth.updateProfile({ preferences: { language: 'en' } })
+    await Promise.resolve()
+    expect(mockedApi).toHaveBeenCalledTimes(1)
+    expect(mockedApi.mock.calls[0][1]?.body).toEqual({ preferences: { theme: 'light' } })
+    resolveFirst({ user: { ...admin, preferences: { theme: 'light' } } })
+    await vi.waitFor(() => expect(mockedApi).toHaveBeenCalledTimes(2))
+    resolveSecond({ user: { ...admin, preferences: { theme: 'light', language: 'en' } } })
+    await Promise.all([first, second])
+    expect(auth.user?.preferences).toEqual({ theme: 'light', language: 'en' })
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(document.documentElement.lang).toBe('en')
+    // Restore locale for other specs.
+    const { setLocale } = await import('@/lib/i18n')
+    setLocale('zh-CN')
   })
 
   it('applies account theme, language and TV preferences on a fresh device', async () => {

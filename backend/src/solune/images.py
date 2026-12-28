@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import glob
 import hashlib
 import io
 import os
@@ -189,14 +190,15 @@ class ImageService:
         return target
 
     def _prune_photo_variants(self, file_id: str, keep: Path, size: str) -> None:
-        prefix = f"{file_id}_"
-        suffix = f"_{size}.jpg"
+        # Target only this photo's stale variants instead of scanning the whole photos cache
+        # directory while holding the generation lock.
+        pattern = f"{glob.escape(str(file_id))}_*_{glob.escape(str(size))}.jpg"
         try:
-            entries = list(self._photos_dir.iterdir())
+            candidates = list(self._photos_dir.glob(pattern))
         except OSError:
             return
-        for path in entries:
-            if path == keep or not (path.name.startswith(prefix) and path.name.endswith(suffix)):
+        for path in candidates:
+            if path == keep:
                 continue
             with contextlib.suppress(OSError):
                 if path.is_file():

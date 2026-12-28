@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -130,18 +131,95 @@ def split_vtt_chunks(vtt: str, max_chars: int | None = None) -> list[str]:
     if not blocks:
         return [prefix]
     chunks: list[str] = []
+    overhead = len(prefix) + 2
+    available = max(1, max_chars - overhead)
     current: list[str] = []
-    current_len = len(prefix) + 2
+    current_len = overhead
+
+    def flush() -> None:
+        nonlocal current, current_len
+        if current:
+            chunk = prefix + "\n\n" + "\n\n".join(current)
+            chunks.append(chunk[:max_chars])
+            current = []
+            current_len = overhead
+
+    def oversized_parts(block: str) -> list[str]:
+        # A single cue / line can exceed the provider window (e.g. one giant WEBVTT block with no
+        # blank lines). Split it on line boundaries and, if needed, hard-slice long lines so no
+        # outgoing request ever exceeds ``max_chars``. Continuation pieces keep the cue timing line
+        # when present so each piece remains structurally valid WebVTT for the model.
+        lines = block.split("\n")
+        cue_header = lines[0] if lines and "-->" in lines[0] else ""
+        continuation_prefix = ""
+        if cue_header and len(cue_header) + 1 <= available // 2:
+            continuation_prefix = cue_header + "\n"
+        budget = max(1, available - len(continuation_prefix))
+        pieces: list[str] = []
+        buffer: list[str] = []
+        buffer_len = 0
+        is_first_piece = True
+
+        def flush_line_group() -> None:
+            nonlocal buffer, buffer_len, is_first_piece
+            if not buffer:
+                return
+            body = "\n".join(buffer)
+            if not is_first_piece and continuation_prefix:
+                body = continuation_prefix + body
+            pieces.append(body)
+            buffer = []
+            buffer_len = 0
+            is_first_piece = False
+
+        for index, line in enumerate(lines):
+            if index == 0 and cue_header:
+                # The timing line is handled as the first line so the first piece keeps it.
+                pass
+            limit = budget if not is_first_piece else available
+            if len(line) > limit:
+                flush_line_group()
+                start = 0
+                while start < len(line):
+                    piece_budget = budget if not is_first_piece else available
+                    piece = line[start : start + piece_budget]
+                    if not is_first_piece and continuation_prefix:
+                        piece = continuation_prefix + piece
+                    pieces.append(piece[:available])
+                    is_first_piece = False
+                    start += piece_budget
+                continue
+            extra = len(line) + (1 if buffer else 0)
+            if buffer and buffer_len + extra > limit:
+                flush_line_group()
+                limit = budget if not is_first_piece else available
+                if len(line) > limit:
+                    start = 0
+                    while start < len(line):
+                        piece = line[start : start + limit]
+                        if not is_first_piece and continuation_prefix:
+                            piece = continuation_prefix + piece
+                        pieces.append(piece[:available])
+                        is_first_piece = False
+                        start += limit
+                    continue
+            buffer.append(line)
+            buffer_len += len(line) + (1 if len(buffer) > 1 else 0)
+        flush_line_group()
+        return [piece[:available] for piece in pieces if piece]
+
     for block in blocks:
+        if len(block) > available:
+            flush()
+            for part in oversized_parts(block):
+                chunks.append(prefix + "\n\n" + part[:available])
+            continue
         extra = len(block) + 2
         if current and current_len + extra > max_chars:
-            chunks.append(prefix + "\n\n" + "\n\n".join(current))
-            current = []
-            current_len = len(prefix) + 2
+            flush()
         current.append(block)
         current_len += extra
-    if current:
-        chunks.append(prefix + "\n\n" + "\n\n".join(current))
+    flush()
     return chunks
 
 
@@ -272,15 +350,20 @@ class AiProvider:
             return None
         system = TRANSLATE_SYSTEM_PROMPT.replace("{language}", target_language)
         chunks = split_vtt_chunks(text)
-        translated: list[str] = []
-        for chunk in chunks:
-            content = await self._chat(
-                [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": chunk},
-                ]
-            )
-            translated.append(content)
+        semaphore = asyncio.Semaphore(3)
+
+        async def translate_chunk(chunk: str) -> str:
+            async with semaphore:
+                return await self._chat(
+                    [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": chunk},
+                    ]
+                )
+
+        # Translate chunks concurrently (bounded so providers are not rate-limited) while keeping
+        # merge order identical to the original subtitle timeline.
+        translated = list(await asyncio.gather(*(translate_chunk(chunk) for chunk in chunks)))
         return merge_vtt_chunks(translated)
 
 

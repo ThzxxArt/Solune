@@ -2,6 +2,29 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.24] - 2026-12-28
+
+批处理、并发健壮性与前端交互一致性版本：聚焦扫描追更 / 相册封面 / FTS 清理 / 后台总览的批量 SQL 化与 ffmpeg 探测缓存、片头片尾检测与弹幕 / 字幕挂载并发去重、115 / WebDAV 远程存储边界、AI 字幕翻译与 TMDB 多季并发，以及播放器 / 一起看 / 短视频 / 管理后台分页与多语言切换、鉴权刷新、TV 对话框作用域、相册灯箱与音乐浮层的交互竞态和可访问性修复；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **扫描与后台批处理**：`scanner.py` 的追更事件收集批量加载订阅 / 用户 / 剧集标题并复用 `filter_accessible_items` 统一执行可见性与年龄分级过滤；相册容器同步批量校验照片 `file:` 封面并改用窗口函数选取替换封面；移除 `_resolve_series()` 内重复的条目索引，顶层容器仅在新建时索引一次。`search.py` 新增 `SearchService.remove_items()` 每 400 项按表分批执行 `DELETE ... IN`，删除媒体库时批量清理 FTS 索引。
+- **后台总览与 ffmpeg 探测**：`/admin/overview` 标量统计合并为单条标量子查询 SELECT；`AppContext.ffmpeg_available()` 增加 60 秒 TTL 单飞缓存，`probe.ffmpeg_available()` 并发探测 ffmpeg / ffprobe，总览与系统页复用缓存避免重复探测。
+- **并发与资源去重**：片头片尾检测先以最多 3 并发探测章节，章节已命中时跳过对应抽帧，无章节场景按剧集最多 3 并发抽取头尾帧并保持原顺序与时长对齐；弹幕 `fetch()` 按「条目 + 提供方签名」单飞并在锁内重查缓存；在线字幕挂载锁由全局单锁改为按文件分锁；照片变体清理改用定向 `glob` 匹配同照片同尺寸旧文件；自助改密成功后立即停止该用户全部活跃播放会话，与管理员重置密码保持一致。
+- **一起看广播收敛**：`PartyManager` 拆分发送与成员通知逻辑，死连接清理后最多 4 轮补发 `members` 与 `sync`，处理成员通知过程中再次遇到死连接的级联场景，剩余客户端不再停留在过期成员 / 房主状态。
+- **插件边界与并发**：115 云盘遇到满页重复（>=1000 条）时中止遍历并抛出明确错误，避免误标文件缺失，同时保留小页重复视为分页结束的兼容；WebDAV 真实客户端改为流式 PROPFIND 并在 8 MiB 提前中止，保留 fake client 兼容路径；OpenAI 字幕翻译以最多 3 并发调用并保序落盘，`split_vtt_chunks` 切分超大字幕块且每块不超过上限；TMDB 多季分集以最多 4 并发拉取并保持季 / 集顺序。
+- **用户侧前端交互一致性**：`PlayerView` 为继续观看标记增加互斥、投屏请求以序号与加载代数丢弃过期响应且过期请求仅 best-effort 停止旧投屏、设备列表与放映厅加入结果按序号 / 路由校验，窗口尺寸与全屏变化时重算弹幕层尺寸；`ShortsView` 自动播放后校验序号与索引避免过期结果覆盖播放状态；`CollectionsView` 重试时清除错误；`SearchPalette` 关闭时清空查询与结果避免重开出现假空态；Web 鉴权刷新重试仍 401 时清理令牌并派发 `solune:unauthorized`；Web / 管理侧 `updateProfile` 串行队列避免响应乱序覆盖；`sanitizeFilename` 截断不拆断 UTF-16 代理对并再次清理尾部点 / 空格；TV 方向键与 Enter 在存在 `[role="dialog"]` 时限定在对话框内；音乐「正在播放」浮层支持 Escape 关闭；相册灯箱关闭按钮自动聚焦、卸载恢复焦点并拦截已处理按键的默认滚动行为。
+- **管理侧前端**：`LayoutView` 切换语言防重入、仅提交语言字段并在失败时回滚到原语言；`ItemsView` / `JobsView` / `SystemView` 分页仅在请求成功后提交页码，加载期间禁用翻页按钮，系统信息加载以序号丢弃过期响应。
+- **iOS 原生壳**：`AppDelegate.clearServer` 仅允许从本地壳页面调用，收紧来源校验。
+- **兼容与测试**：73 个源码版本标记同步为 `0.1.24`（Android `versionCode 25` / iOS `CURRENT_PROJECT_VERSION 25`、三份 Logo、锁文件与 compose 默认标签），API 契约不新增不兼容变更；新增 `backend/tests/test_v0124_kernel_plugin_improvements.py` 15 项回归测试（115 满页重复、WebDAV 流式上限、AI 并发切块、TMDB 多季并发、片头片尾跳过抽帧与并发、扫描 FTS 去重索引、追更批量与权限过滤、相册封面批量校验与回退、删除库 FTS 批量、总览 ffmpeg 缓存、改密停会话、一起看级联死连接收敛、弹幕单飞、照片变体定向清理、iOS `clearServer` 契约），并新增 Web 9 项、管理侧 5 项 Vitest 用例；同步更新版本契约断言。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 的 `solune-desktop` 与三个 `package-lock.json` 统一升级为 `0.1.24`；Android `versionCode 25` / `versionName 0.1.24`，iOS `CURRENT_PROJECT_VERSION 25` / `MARKETING_VERSION 0.1.24`；`deploy/compose.yaml` 默认标签升级为 `0.1.24`。
+- **测试**：后端 440 项 pytest（37 文件）、前端 715 项 Vitest（Web 513 + Admin 202）、72 项 Playwright E2E / 视觉 / 验收 / 原生壳测试、456 项真实服务器系统测试通过；完整本地与发布验证记录见 `docs/测试报告.md`。
+
+[0.1.24]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.24
+
 ## [0.1.23] - 2026-12-28
 
 常规优化、提供方并发与状态一致性版本：聚焦用户首页 / 后台媒体库与总览的批量 SQL 化、元数据 / 字幕 / 弹幕 / 投屏提供方并发调用、一起看广播失败后的成员与房主同步、字幕翻译并发单飞与缓存保护、照片变体生成锁内重读源指纹，以及音乐 / 相册 / 片单页面的请求竞态与重复提交；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。

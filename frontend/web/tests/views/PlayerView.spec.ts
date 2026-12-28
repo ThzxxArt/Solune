@@ -527,6 +527,26 @@ describe('PlayerView', () => {
     ).toBe(true)
   })
 
+  it('ignores a stale party join result after navigating to another item', async () => {
+    let resolveJoin!: (ok: boolean) => void
+    const { router } = await mountPlayer({
+      path: '/play/it1?party=ROOM1',
+      mockNavigation: false,
+      beforeMount: ({ party }) => {
+        vi.spyOn(party, 'join').mockImplementation(
+          () => new Promise<boolean>((resolve) => (resolveJoin = resolve)),
+        )
+      },
+    })
+    const ui = useUiStore(pinia)
+    await router.push('/play/it2')
+    await flushPromises()
+    await flushPromises()
+    resolveJoin(false)
+    await flushPromises()
+    expect(ui.toasts.some((toast) => toast.tone === 'error')).toBe(false)
+  })
+
   it('shows a retryable error state when the video element fails', async () => {
     const { wrapper } = await mountPlayer()
     const art = lastArt()
@@ -868,6 +888,41 @@ describe('PlayerView', () => {
     await flushPromises()
     expect(toastSpy2).toHaveBeenCalledWith('清除失败', 'error')
     expect(ui2.toasts.some((t) => t.message === '清除失败' && t.tone === 'error')).toBe(true)
+  })
+
+  it('serializes skip-mark clearing and disables actions while pending', async () => {
+    const marks: SkipMarks = {
+      targetId: 'it1',
+      intro: { startMs: 1000, endMs: 2000 },
+      outro: null,
+    }
+    const { wrapper } = await mountPlayer({ api: { marks } })
+    const base = mockedApi.getMockImplementation()!
+    let resolveDelete!: (value: any) => void
+    mockedApi.mockImplementation((path: string, options?: any) => {
+      if (path === '/items/it1/skip-marks/intro' && options?.method === 'DELETE') {
+        return new Promise((resolve) => (resolveDelete = resolve)) as any
+      }
+      return base(path, options)
+    })
+    const art = lastArt()
+    controlVideo(art)
+    art.emit('ready')
+    const skipBtn = wrapper.findAll('.player-top__actions .player-pill').find((b) => b.text().includes('跳过'))!
+    await skipBtn.trigger('click')
+    const clearButton = wrapper.find('.player-menu--wide .skip-block').findAll('.skip-action')[2]
+    await clearButton.trigger('click')
+    await nextTick()
+    expect(clearButton.attributes('disabled')).toBeDefined()
+    await clearButton.trigger('click')
+    expect(
+      mockedApi.mock.calls.filter(
+        ([path, options]) => path === '/items/it1/skip-marks/intro' && options?.method === 'DELETE',
+      ),
+    ).toHaveLength(1)
+    resolveDelete({ targetId: 'it1', intro: null, outro: null })
+    await flushPromises()
+    expect(useUiStore(pinia).toasts.some((toast) => toast.message === '片头标记已清除')).toBe(true)
   })
 
   it('skips intro fallback when art.currentTime setter throws and clears skip after skipping outro', async () => {
@@ -2159,6 +2214,45 @@ describe('PlayerView', () => {
     await flushPromises()
     expect(toastSpy2).toHaveBeenCalledWith('搜索失败', 'error')
     expect(empty.wrapper.find('.cast-menu').text()).toContain('未发现支持 DLNA 的播放设备')
+  })
+
+  it('stops stale cast requests after switching items and keeps new playback untouched', async () => {
+    let resolveCast!: (value: any) => void
+    const { wrapper, router } = await mountPlayer({
+      path: '/play/it1',
+      mockNavigation: false,
+      api: {
+        decision: (itemId) => makeDecision({ itemId, next: null, url: `https://media.test/${itemId}.mp4` }),
+        castDevices: [{ id: 'd1', name: '客厅电视' }],
+        castPlay: () => new Promise((resolve) => (resolveCast = resolve)),
+      },
+    })
+    const firstArt = lastArt()
+    controlVideo(firstArt)
+    firstArt.emit('ready')
+    await wrapper.find('[aria-label="投屏"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('.cast-list li button').trigger('click')
+    await nextTick()
+
+    await router.push('/play/it2')
+    await flushPromises()
+    await flushPromises()
+    const secondArt = lastArt()
+    expect(secondArt).not.toBe(firstArt)
+    const secondVideo = controlVideo(secondArt)
+    secondVideo.setPaused(false)
+    secondArt.emit('ready')
+    resolveCast({ ok: true })
+    await flushPromises()
+
+    expect(secondVideo.pause).not.toHaveBeenCalled()
+    const stopBodies = mockedApi.mock.calls
+      .filter(([path, options]) => path === '/cast/control' && options?.method === 'POST')
+      .map(([, options]) => options.body)
+    expect(stopBodies).toContainEqual({ deviceId: 'd1', action: 'stop' })
+    expect(wrapper.text()).not.toContain('正在投屏到')
+    expect(useUiStore(pinia).toasts.some((toast) => toast.message.includes('已投屏到'))).toBe(false)
   })
 
   it('pauses, resumes and stops an active cast session with error handling', async () => {

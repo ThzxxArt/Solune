@@ -335,6 +335,10 @@ describe('SearchPalette', () => {
     await nextTick()
     expect(wrapper.findAll('.palette__item')).toHaveLength(0)
     expect(wrapper.find('.palette__label').text()).not.toBe('正在搜索…')
+    // Closing reset the interrupted query so the reopened palette shows fresh hints instead of
+    // a dead "no results" state.
+    expect((wrapper.find('input').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.find('.palette__hints').exists()).toBe(true)
   })
 
   it('does not submit empty values and handles result items without year/rating', async () => {

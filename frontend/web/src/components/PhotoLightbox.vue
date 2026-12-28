@@ -16,9 +16,11 @@ const emit = defineEmits<{ (e: 'close'): void; (e: 'update:index', value: number
 
 const current = computed(() => props.images[props.index] || null)
 const loaded = ref(false)
+const closeButton = ref<HTMLButtonElement | null>(null)
 let touchStartX = 0
 let touchStartY = 0
 let previousBodyOverflow = ''
+let previousFocus: HTMLElement | null = null
 
 function go(delta: number) {
   const total = props.images.length
@@ -28,9 +30,16 @@ function go(delta: number) {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') emit('close')
-  else if (event.key === 'ArrowLeft') go(-1)
-  else if (event.key === 'ArrowRight') go(1)
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    emit('close')
+  } else if (event.key === 'ArrowLeft') {
+    event.preventDefault()
+    go(-1)
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault()
+    go(1)
+  }
 }
 
 function onTouchStart(event: TouchEvent) {
@@ -58,10 +67,13 @@ onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   previousBodyOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
+  previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  closeButton.value?.focus()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   document.body.style.overflow = previousBodyOverflow
+  if (previousFocus?.isConnected) previousFocus.focus()
 })
 </script>
 
@@ -76,7 +88,7 @@ onBeforeUnmount(() => {
             <template v-if="current?.subtitle"> · {{ current.subtitle }}</template>
           </small>
         </div>
-        <button class="lightbox__btn" type="button" :aria-label="t('关闭')" @click="emit('close')"><X :size="20" /></button>
+        <button ref="closeButton" class="lightbox__btn" type="button" :aria-label="t('关闭')" @click="emit('close')"><X :size="20" /></button>
       </header>
 
       <div class="lightbox__stage" @click.self="emit('close')">

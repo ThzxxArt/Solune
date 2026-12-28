@@ -76,6 +76,29 @@ describe('CollectionsView', () => {
     expect(wrapper.find('.create-card').exists()).toBe(false)
   })
 
+  it('clears a stale load error after creating a collection', async () => {
+    mockedApi.mockImplementation(async (path: string, options?: any) => {
+      if (path === '/me/collections' && !options?.method) throw new Error('片单加载失败')
+      if (path === '/me/collections' && options?.method === 'POST') {
+        return {
+          collection: { ...colWithCover, id: 'fresh', name: options.body.name, description: options.body.description },
+        }
+      }
+      return {}
+    })
+    const router = await makeTestRouter('/collections')
+    const wrapper = mount(CollectionsView, { global: { plugins: [pinia, router] } })
+    await flushPromises()
+    expect(wrapper.find('.collections-empty h3').text()).toBe('加载失败')
+
+    await wrapper.find('.page-head .btn-primary').trigger('click')
+    await wrapper.find('.create-card input').setValue('错误后新建')
+    await wrapper.find('.create-card').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('.collections-empty').exists()).toBe(false)
+    expect(wrapper.find('.collection-card strong').text()).toBe('错误后新建')
+  })
+
   it('shows load error and retries', async () => {
     const { wrapper } = await mountView({
       collection: () => Promise.reject(new Error('加载失败')),

@@ -37,7 +37,6 @@ from ..models import (
 )
 from ..naming import like_contains, to_sort_title
 from ..plugins.sandbox import sandbox_status
-from ..probe import ffmpeg_available
 from ..security import hash_password
 from ..serializers import iso, item_brief, job_public, library_public, user_public
 from .auth import sanitize_preferences
@@ -295,26 +294,48 @@ async def _validate_paths(
 
 @router.get("/overview")
 async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
-    user_count = int((await db.execute(select(func.count()).select_from(User))).scalar_one())
+    # Fold independent scalar dashboard counters into one SELECT of scalar subqueries.
+    totals = (
+        await db.execute(
+            select(
+                select(func.count()).select_from(User).scalar_subquery().label("users"),
+                select(func.count())
+                .select_from(MediaItem)
+                .where(MediaItem.deleted_at.is_(None))
+                .scalar_subquery()
+                .label("items"),
+                select(func.count()).select_from(MediaFile).scalar_subquery().label("files"),
+                select(func.coalesce(func.sum(MediaFile.size), 0)).scalar_subquery().label("total_size"),
+                select(func.count())
+                .select_from(MediaFile)
+                .where(MediaFile.missing_at.is_not(None))
+                .scalar_subquery()
+                .label("missing_files"),
+                select(func.count())
+                .select_from(MediaItem)
+                .where(MediaItem.status == "needs_review", MediaItem.deleted_at.is_(None))
+                .scalar_subquery()
+                .label("review_count"),
+                select(func.count())
+                .select_from(PlaybackSession)
+                .where(PlaybackSession.status == "active")
+                .scalar_subquery()
+                .label("sessions_total"),
+                select(func.count())
+                .select_from(Job)
+                .where(Job.status.in_(("pending", "running")))
+                .scalar_subquery()
+                .label("active_jobs_total"),
+            )
+        )
+    ).one()
+    user_count = int(totals.users)
+    items_total = int(totals.items)
+    files_total = int(totals.files)
+    total_size = int(totals.total_size)
+    missing_files = int(totals.missing_files)
     libraries = (
         (await db.execute(select(Library).order_by(Library.sort_order, Library.created_at))).scalars().all()
-    )
-
-    items_total = int(
-        (
-            await db.execute(
-                select(func.count()).select_from(MediaItem).where(MediaItem.deleted_at.is_(None))
-            )
-        ).scalar_one()
-    )
-    files_total = int((await db.execute(select(func.count()).select_from(MediaFile))).scalar_one())
-    total_size = int((await db.execute(select(func.coalesce(func.sum(MediaFile.size), 0)))).scalar_one())
-    missing_files = int(
-        (
-            await db.execute(
-                select(func.count()).select_from(MediaFile).where(MediaFile.missing_at.is_not(None))
-            )
-        ).scalar_one()
     )
 
     library_counts = await _item_counts_for_libraries(db, libraries)
@@ -349,15 +370,7 @@ async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
             .all()
         )
 
-    review_count = int(
-        (
-            await db.execute(
-                select(func.count())
-                .select_from(MediaItem)
-                .where(MediaItem.status == "needs_review", MediaItem.deleted_at.is_(None))
-            )
-        ).scalar_one()
-    )
+    review_count = int(totals.review_count)
 
     sessions = (
         (
@@ -402,7 +415,7 @@ async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
         )
     jobs, jobs_total = await ctx.jobs.list_jobs(limit=8)
 
-    ffmpeg_ok = await ffmpeg_available(ctx.settings)
+    ffmpeg_ok = await ctx.ffmpeg_available()
     try:
         disk = shutil.disk_usage(ctx.settings.data_dir)
         disk_info = {"total": disk.total, "used": disk.used, "free": disk.free}
@@ -414,20 +427,8 @@ async def overview(ctx: CtxDep, db: DbDep, admin: AdminUser) -> dict[str, Any]:
         if candidate.exists():
             db_bytes += candidate.stat().st_size
 
-    sessions_total = int(
-        (
-            await db.execute(
-                select(func.count()).select_from(PlaybackSession).where(PlaybackSession.status == "active")
-            )
-        ).scalar_one()
-    )
-    active_jobs_total = int(
-        (
-            await db.execute(
-                select(func.count()).select_from(Job).where(Job.status.in_(("pending", "running")))
-            )
-        ).scalar_one()
-    )
+    sessions_total = int(totals.sessions_total)
+    active_jobs_total = int(totals.active_jobs_total)
     states = ctx.runtime.states
     plugin_summary = {
         "total": len(states),
@@ -736,11 +737,9 @@ async def admin_delete_library(
         )
         for session_id in session_ids:
             await ctx.transcode.stop_session(str(session_id), mark_db=False)
-    # Remove FTS rows in chunks, then delete the library (items/files cascade at the DB level).
-    for start in range(0, len(item_ids), 400):
-        chunk = item_ids[start : start + 400]
-        for item_id in chunk:
-            await ctx.search.remove_item(db, str(item_id))
+    # Remove FTS rows in batches (constant statements per 400 items), then delete the library
+    # (items/files cascade at the DB level).
+    await ctx.search.remove_items(db, [str(item_id) for item_id in item_ids])
     name = library.name
     await db.delete(library)
     _audit(db, admin, "library.delete", name, {"items": len(item_ids)}, request)
@@ -1465,7 +1464,7 @@ async def admin_retry_job(
 
 @router.get("/system")
 async def admin_system(ctx: CtxDep, admin: AdminUser) -> dict[str, Any]:
-    ffmpeg_ok = await ffmpeg_available(ctx.settings)
+    ffmpeg_ok = await ctx.ffmpeg_available()
     return {
         "version": __version__,
         "kernelApi": API_VERSION,

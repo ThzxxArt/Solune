@@ -1,4 +1,4 @@
-"""v0.1.23 kernel, API boundary, media robustness and client contract regression tests."""
+"""v0.1.24 kernel, API boundary, media robustness and client contract regression tests."""
 
 from __future__ import annotations
 

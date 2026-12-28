@@ -280,14 +280,15 @@ class PartyManager:
         except Exception:
             return False
 
-    async def broadcast(
+    async def _send_and_detach(
         self,
         room: PartyRoom,
         message: dict[str, Any],
         *,
         exclude: str | None = None,
-        _notify_membership: bool = True,
-    ) -> None:
+    ) -> bool:
+        """Send one message; detach failed sockets and report whether membership/host changed."""
+
         targets = [
             (member, websocket)
             for member in list(room.members.values())
@@ -295,7 +296,7 @@ class PartyManager:
             for websocket in self._member_sockets(member)
         ]
         if not targets:
-            return
+            return False
         results = await asyncio.gather(
             *(self.send_to(websocket, message) for _member, websocket in targets),
             return_exceptions=True,
@@ -306,24 +307,51 @@ class PartyManager:
             if ok is not True
         ]
         if not dead:
-            return
+            return False
         before_members = {member.user_id for member in room.members.values()}
         before_host = room.host_id
         for user_id, websocket in dead:
             with contextlib.suppress(Exception):
                 self.detach(room.id, user_id, websocket=websocket)
-        if not _notify_membership or room.id not in self._rooms:
-            return
         remaining_members = {member.user_id for member in room.members.values()}
-        if remaining_members != before_members or room.host_id != before_host:
-            # A dead socket may have removed a member or promoted a new host; remaining clients
-            # need the authoritative member list and sync state instead of stale host metadata.
-            await self.broadcast(
+        return remaining_members != before_members or room.host_id != before_host
+
+    async def _notify_membership_change(self, room: PartyRoom) -> None:
+        """Converge remaining clients on members + sync even if dead sockets cascade."""
+
+        for _ in range(4):
+            if room.id not in self._rooms:
+                return
+            changed = await self._send_and_detach(
                 room,
                 {"type": "members", "members": self.members_public(room), "hostId": room.host_id},
-                _notify_membership=False,
             )
-            await self.broadcast(room, self.sync_payload(room), _notify_membership=False)
+            if room.id not in self._rooms:
+                return
+            if changed:
+                # A members notification itself hit another dead socket; resend the new roster
+                # before broadcasting playback state.
+                continue
+            changed = await self._send_and_detach(room, self.sync_payload(room))
+            if room.id not in self._rooms:
+                return
+            if not changed:
+                return
+
+    async def broadcast(
+        self,
+        room: PartyRoom,
+        message: dict[str, Any],
+        *,
+        exclude: str | None = None,
+        _notify_membership: bool = True,
+    ) -> None:
+        changed = await self._send_and_detach(room, message, exclude=exclude)
+        if not changed or not _notify_membership or room.id not in self._rooms:
+            return
+        # A dead socket may have removed a member or promoted a new host; remaining clients
+        # need the authoritative member list and sync state instead of stale host metadata.
+        await self._notify_membership_change(room)
 
     async def broadcast_members(self, room: PartyRoom) -> None:
         await self.broadcast(

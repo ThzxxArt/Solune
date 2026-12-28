@@ -29,7 +29,7 @@ from solune_plugin_sdk.storage import (
     write_limited_chunks,
 )
 
-USER_AGENT = "Solune/0.1.23"
+USER_AGENT = "Solune/0.1.24"
 MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
@@ -456,6 +456,13 @@ class Cloud115Adapter(CloudAdapter):
                     seen_keys.add(key)
                 fresh.append(item)
             if not fresh:
+                if len(batch) >= page_size:
+                    # A full page made entirely of already-seen keys means the endpoint ignored
+                    # paging and repeated a full page: fail closed instead of returning a truncated
+                    # listing that the scanner would then mark as missing.
+                    raise RuntimeError("115 目录分页重复，已中止遍历以免误标缺失")
+                # Small folders whose final partial page is repeated by endpoints ignoring offset
+                # are complete already; preserve that compatibility.
                 completed = True
                 break
             rows.extend(fresh)

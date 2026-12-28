@@ -94,13 +94,20 @@ async function logout() {
   await router.push('/login')
 }
 
+const savingLocale = ref(false)
+
 async function switchLocale() {
-  const next = locale.value === 'en' ? 'zh-CN' : 'en'
+  if (savingLocale.value) return
+  const previous = locale.value
+  const next = previous === 'en' ? 'zh-CN' : 'en'
+  savingLocale.value = true
   setLocale(next)
   try {
-    await auth.updateProfile({ preferences: { ...(auth.user?.preferences || {}), language: next } })
+    await auth.updateProfile({ preferences: { language: next } })
   } catch {
-    /* keep the local language even if the server preference cannot be saved */
+    setLocale(previous)
+  } finally {
+    savingLocale.value = false
   }
 }
 
@@ -172,7 +179,7 @@ function badgeFor(kind?: string): number {
         <div class="admin-top__actions">
           <a :href="withBase('/')" class="admin-top__link">{{ t('用户侧') }} <ExternalLink :size="13" /></a>
           <n-button size="small" secondary @click="refreshBadges">{{ t('刷新状态') }}</n-button>
-          <n-button size="small" secondary @click="switchLocale">{{ locale === 'en' ? '中文' : 'EN' }}</n-button>
+          <n-button size="small" secondary :disabled="savingLocale" :loading="savingLocale" @click="switchLocale">{{ locale === 'en' ? '中文' : 'EN' }}</n-button>
         </div>
       </header>
       <main class="admin-content">

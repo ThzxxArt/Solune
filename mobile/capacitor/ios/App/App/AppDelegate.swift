@@ -388,8 +388,9 @@ public class SoluneLinkPlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve(["ok": true])
     }
 
+    /// Clear the remembered server only from the bundled local shell page.
     @objc func clearServer(_ call: CAPPluginCall) {
-        guard solunePageAllowed(webView?.url, serverBase: soluneCurrentServerBase()) else {
+        guard soluneIsLocalShellPage(webView?.url) else {
             call.reject("Untrusted page origin")
             return
         }

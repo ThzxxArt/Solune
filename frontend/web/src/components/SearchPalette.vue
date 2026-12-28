@@ -35,6 +35,11 @@ watch(
       debounce = undefined
       querySeq += 1
       loading.value = false
+      // Reset the palette so reopening after an interrupted lookup starts from a clean state
+      // instead of showing a stale "no results" empty state for a discarded request.
+      query.value = ''
+      items.value = []
+      active.value = 0
     }
   },
 )

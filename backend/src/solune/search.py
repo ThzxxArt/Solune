@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import jieba
 import structlog
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import MediaItem
@@ -166,9 +166,20 @@ class SearchService:
                 {"item_id": item.id, "p": full, "i": initials},
             )
 
+    async def remove_items(self, session: AsyncSession, item_ids: list[str]) -> None:
+        """Delete many FTS rows with two statements per batch instead of two per item."""
+
+        ids = [str(item_id) for item_id in item_ids if item_id]
+        for start in range(0, len(ids), 400):
+            chunk = ids[start : start + 400]
+            for table in ("media_fts", "media_fts_py"):
+                statement = text(f"DELETE FROM {table} WHERE item_id IN :ids").bindparams(
+                    bindparam("ids", expanding=True)
+                )
+                await session.execute(statement, {"ids": chunk})
+
     async def remove_item(self, session: AsyncSession, item_id: str) -> None:
-        await session.execute(text("DELETE FROM media_fts WHERE item_id = :id"), {"id": item_id})
-        await session.execute(text("DELETE FROM media_fts_py WHERE item_id = :id"), {"id": item_id})
+        await self.remove_items(session, [item_id])
 
     async def _credits_text(self, session: AsyncSession, item_id: str) -> str:
         rows = await session.execute(

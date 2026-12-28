@@ -244,6 +244,24 @@ describe('api()', () => {
     expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe('Bearer newtok')
   })
 
+  it('clears the session when the refreshed retry still returns 401', async () => {
+    tokenStore.set('stale')
+    const unauthorized = vi.fn()
+    window.addEventListener('solune:unauthorized', unauthorized)
+    try {
+      fetchMock
+        .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
+        .mockResolvedValueOnce(mockResponse({ json: { accessToken: 'fresh', user: { id: 'u1' } } }))
+        .mockResolvedValueOnce(mockResponse({ status: 401, json: {} }))
+      await expect(api('/me')).rejects.toMatchObject({ status: 401, transient: false })
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(tokenStore.get()).toBe('')
+      expect(unauthorized).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('solune:unauthorized', unauthorized)
+    }
+  })
+
   it('throws the 401 when refresh fails', async () => {
     tokenStore.set('stale')
     const unauthorized = vi.fn()

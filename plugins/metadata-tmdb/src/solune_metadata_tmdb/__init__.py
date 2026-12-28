@@ -7,6 +7,7 @@ TMDB/IMDb/TVDB external IDs and a mapped age rating (content ratings).
 
 from __future__ import annotations
 
+import asyncio
 import math
 from pathlib import Path
 from typing import Any
@@ -377,12 +378,23 @@ class TmdbProvider:
 
         episodes: list[EpisodeInfo] = []
         if media == "tv" and valid_seasons:
-            for number, _season in valid_seasons[:_MAX_EPISODE_SEASONS]:
-                season_data = await self._cached_get(
-                    f"tmdb:sn:{self.base_url}:{self.language}:{candidate.external_id}:{number}",
-                    f"/tv/{candidate.external_id}/season/{number}",
-                    {"language": self.language},
-                )
+            season_semaphore = asyncio.Semaphore(4)
+
+            async def fetch_season(number: int) -> tuple[int, Any]:
+                async with season_semaphore:
+                    data_ = await self._cached_get(
+                        f"tmdb:sn:{self.base_url}:{self.language}:{candidate.external_id}:{number}",
+                        f"/tv/{candidate.external_id}/season/{number}",
+                        {"language": self.language},
+                    )
+                    return number, data_
+
+            # Multi-season shows previously paid one sequential TMDB round-trip per season; fetch
+            # a bounded batch concurrently and reassemble in season order below.
+            season_results = await asyncio.gather(
+                *(fetch_season(number) for number, _season in valid_seasons[:_MAX_EPISODE_SEASONS])
+            )
+            for number, season_data in season_results:
                 if not isinstance(season_data, dict):
                     continue
                 raw_episodes = season_data.get("episodes")

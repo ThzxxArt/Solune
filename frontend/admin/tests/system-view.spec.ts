@@ -23,7 +23,7 @@ function buttonWithText(root: { findAll: (selector: string) => any[] }, text: st
 }
 
 const system = {
-  version: '0.1.23',
+  version: '0.1.24',
   kernelApi: '2.0',
   python: '3.12.1',
   platform: 'linux',
@@ -104,7 +104,7 @@ describe('SystemView.vue', () => {
 
     expect(mockApi).toHaveBeenCalledWith('/admin/system')
     expect(mockApi).toHaveBeenCalledWith('/admin/audit-logs', { query: { page: 1, page_size: 15 } })
-    expect(wrapper.text()).toContain('v0.1.23')
+    expect(wrapper.text()).toContain('v0.1.24')
     expect(wrapper.text()).toContain('2.0')
     expect(wrapper.text()).toContain('3.12.1 · linux')
     expect(wrapper.text()).toContain('sqlite:///data/solune.db')
@@ -250,6 +250,28 @@ describe('SystemView.vue', () => {
     expect(mockApi).toHaveBeenCalledTimes(4)
     expect(mockApi.mock.calls.filter(([path]) => path === '/admin/system')).toHaveLength(2)
     expect(mockApi.mock.calls.filter(([path]) => path === '/admin/audit-logs')).toHaveLength(2)
+  })
+
+  it('keeps the audit log page unchanged when a pager request fails', async () => {
+    let auditCalls = 0
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === '/admin/system') return system
+      auditCalls += 1
+      if (auditCalls === 1) return { items: logs, total: 40 }
+      if (auditCalls === 2) throw new Error('日志翻页失败')
+      return { items: logs, total: 40 }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.findAll('.pager button')[1].trigger('click')
+    await flushPromises()
+    expect(message.error).toHaveBeenCalledWith('日志翻页失败')
+    expect(wrapper.text()).toContain('第 1 / 3 页')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(3)
+
+    await wrapper.findAll('.pager button')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('第 2 / 3 页')
   })
 
   it('ignores a stale audit-log page response after a newer request', async () => {

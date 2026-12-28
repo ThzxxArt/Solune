@@ -67,7 +67,7 @@ const statusOptions = computed(() => [
   { label: t('已匹配'), value: 'matched' },
 ])
 
-async function load() {
+async function load(targetPage = page.value) {
   const seq = ++loadSeq
   loading.value = true
   error.value = ''
@@ -76,13 +76,14 @@ async function load() {
       query: {
         q: query.value.trim() || undefined,
         status: status.value || undefined,
-        page: page.value,
+        page: targetPage,
         page_size: pageSize.value,
       },
     })
     if (seq !== loadSeq) return
     items.value = res.items
     total.value = res.total
+    page.value = targetPage
   } catch (e) {
     if (seq !== loadSeq) return
     const text = errorText(e)
@@ -238,13 +239,13 @@ const columns = computed<DataTableColumns<any>>(() => [
         <p>{{ t('检索所有已入库的条目，修正标题、简介、类型与标签，或重新触发刮削。带') }} <code>locked</code> {{ t('锁的字段不会被后续刮削覆盖。') }}</p>
       </div>
       <div class="page-head__actions">
-        <n-button secondary :loading="loading" @click="load"><template #icon><RefreshCw :size="15" /></template>{{ t('刷新') }}</n-button>
+        <n-button secondary :loading="loading" @click="load()"><template #icon><RefreshCw :size="15" /></template>{{ t('刷新') }}</n-button>
       </div>
     </div>
 
     <div v-if="error" class="panel" style="text-align: center">
       <p style="margin-bottom: 10px">{{ error }}</p>
-      <n-button @click="load">{{ t('重试') }}</n-button>
+      <n-button @click="load()">{{ t('重试') }}</n-button>
     </div>
 
     <template v-else>
@@ -272,9 +273,9 @@ const columns = computed<DataTableColumns<any>>(() => [
       <div class="panel" style="padding: 8px 6px 12px">
         <n-data-table :columns="columns" :data="items" :loading="loading" :bordered="false" :row-key="(row: any) => row.id" :scroll-x="900" />
         <div class="pager">
-          <n-button size="small" secondary :disabled="page <= 1" @click="page--; load()">{{ t('上一页') }}</n-button>
+          <n-button size="small" secondary :disabled="loading || page <= 1" @click="load(page - 1)">{{ t('上一页') }}</n-button>
           <span class="muted">{{ t('第 {page} / {pages} 页', { page, pages: Math.max(1, Math.ceil(total / pageSize)) }) }}</span>
-          <n-button size="small" secondary :disabled="page >= Math.ceil(total / pageSize)" @click="page++; load()">{{ t('下一页') }}</n-button>
+          <n-button size="small" secondary :disabled="loading || page >= Math.ceil(total / pageSize)" @click="load(page + 1)">{{ t('下一页') }}</n-button>
         </div>
       </div>
     </template>

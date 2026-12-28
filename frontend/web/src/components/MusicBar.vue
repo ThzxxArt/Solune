@@ -31,11 +31,21 @@ function onMediaKey(event: Event) {
   else if (action === 'stop' && player.playing) player.toggle()
 }
 
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !player.expanded) return
+  event.preventDefault()
+  player.expanded = false
+}
+
 onMounted(() => {
   player.init()
   window.addEventListener('solune:media-key', onMediaKey)
+  window.addEventListener('keydown', onKeydown)
 })
-onBeforeUnmount(() => window.removeEventListener('solune:media-key', onMediaKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('solune:media-key', onMediaKey)
+  window.removeEventListener('keydown', onKeydown)
+})
 
 const track = computed(() => player.current)
 const artGradient = computed(() => gradientFor(track.value?.album || track.value?.title || 'solune'))

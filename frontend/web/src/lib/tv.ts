@@ -148,10 +148,12 @@ export function installTvNavigation(targetWindow: Window = window): () => void {
       ArrowLeft: 'left',
       ArrowRight: 'right',
     }
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')
+    const scope: Document | HTMLElement = dialog || document
     const direction = map[event.key]
     if (direction) {
       const current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      const next = findNextFocusable(current, direction)
+      const next = findNextFocusable(current, direction, scope)
       if (next) {
         event.preventDefault()
         next.focus()
@@ -161,7 +163,7 @@ export function installTvNavigation(targetWindow: Window = window): () => void {
     if (event.key === 'Enter') {
       const current = document.activeElement
       if (!current || current === document.body) {
-        const first = focusableElements()[0]
+        const first = focusableElements(scope)[0]
         if (first) {
           event.preventDefault()
           first.focus()

@@ -1,4 +1,4 @@
-"""v0.1.23 kernel, plugin, media pipeline and release-script regression tests."""
+"""v0.1.24 kernel, plugin, media pipeline and release-script regression tests."""
 
 from __future__ import annotations
 

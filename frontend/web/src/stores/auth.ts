@@ -15,6 +15,7 @@ export const useAuthStore = defineStore('auth', () => {
   const ui = useUiStore()
   let bootstrapping: Promise<void> | null = null
   let onlineRetryHandler: (() => void) | null = null
+  let profileWrite: Promise<void> = Promise.resolve()
 
   function detachOnlineRetry() {
     if (onlineRetryHandler && typeof window !== 'undefined') {
@@ -148,10 +149,20 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function updateProfile(payload: { displayName?: string; preferences?: Record<string, any> }) {
-    const data = await api('/auth/me', { method: 'PATCH', body: payload })
-    user.value = data.user
-    syncPreferences(data.user?.preferences)
-    return data.user as User
+    // Serialize profile writes so concurrent preference toggles cannot apply responses out of
+    // order and overwrite newer local preferences with an older snapshot.
+    const run = async () => {
+      const data = await api('/auth/me', { method: 'PATCH', body: payload })
+      user.value = data.user
+      syncPreferences(data.user?.preferences)
+      return data.user as User
+    }
+    const result = profileWrite.then(run, run)
+    profileWrite = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
   }
 
   function clearSession() {

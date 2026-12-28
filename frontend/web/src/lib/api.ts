@@ -162,16 +162,24 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
   }
 
   let refreshTransient = false
-  if (res.status === 401 && auth && retry && requiresRefreshOn401(path)) {
-    const refreshed = await refreshSessionWithStatus()
-    if (refreshed.data) return api<T>(path, { ...options, retry: false })
-    // Network failures, 429 and 5xx must not log the user out: the refresh cookie is still
-    // valid and an online retry can restore the session once connectivity returns.
-    if (!refreshed.transient && token) {
+  if (res.status === 401 && auth && requiresRefreshOn401(path)) {
+    let freshToken = false
+    if (retry) {
+      const refreshed = await refreshSessionWithStatus()
+      if (refreshed.data) return api<T>(path, { ...options, retry: false })
+      // Network failures, 429 and 5xx must not log the user out: the refresh cookie is still
+      // valid and an online retry can restore the session once connectivity returns.
+      refreshTransient = refreshed.transient
+      freshToken = !refreshed.transient && !!token
+    } else {
+      freshToken = !!token
+    }
+    if (freshToken && !refreshTransient) {
+      // Refresh may have succeeded while the retried request still got 401 (account disabled,
+      // session revoked, stale cross-tab token): clear the session just like admin does.
       tokenStore.clear()
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('solune:unauthorized'))
     }
-    refreshTransient = refreshed.transient
   }
 
   if (!res.ok) {

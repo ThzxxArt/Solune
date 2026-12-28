@@ -572,38 +572,74 @@ class IntroDetectionService:
             result.notes.append("没有可分析的视频文件")
             return result
 
+        source_list = list(sources)
+        semaphore = asyncio.Semaphore(3)
+
+        async def probe_episode(path: Any) -> dict[str, Segment]:
+            async with semaphore:
+                return await probe_chapters(self.ctx.settings.ffprobe, str(path))
+
+        # Probe chapters first (bounded concurrency); if every episode already provides chapter
+        # markers for a kind, skip the expensive head/tail audio extraction entirely.
+        chapter_results = await asyncio.gather(*(probe_episode(path) for _id, path, _dur in source_list))
         chapter_hits: dict[str, list[Segment]] = {"intro": [], "outro": []}
+        for chapters in chapter_results:
+            for kind in ("intro", "outro"):
+                if kind in chapters:
+                    chapter_hits[kind].append(chapters[kind])
+        need_intro = not chapter_hits["intro"]
+        need_outro = not chapter_hits["outro"]
+
+        async def extract_episode(
+            path: Any, duration_ms: int
+        ) -> tuple[
+            list[list[float] | None],
+            int | None,
+            list[list[float] | None],
+            int | None,
+        ]:
+            if not need_intro and not need_outro:
+                return [], None, [], None
+            window = min(float(SCAN_WINDOW_SECONDS), max(1.0, (duration_ms / 1000) if duration_ms else 60.0))
+            async with semaphore:
+                frames: list[list[float] | None] = []
+                tail: list[list[float] | None] = []
+                if need_intro:
+                    frames = await extract_frames(
+                        self.ctx.settings.ffmpeg,
+                        str(path),
+                        start_seconds=0.0,
+                        duration_seconds=window,
+                    )
+                if need_outro and duration_ms > 0:
+                    outro_start = max(0.0, duration_ms / 1000 - window)
+                    tail = await extract_frames(
+                        self.ctx.settings.ffmpeg,
+                        str(path),
+                        start_seconds=outro_start,
+                        duration_seconds=window,
+                    )
+            return (
+                frames,
+                duration_ms if frames else None,
+                tail,
+                duration_ms if tail else None,
+            )
+
         intro_frames: list[list[list[float] | None]] = []
         outro_frames: list[list[list[float] | None]] = []
         intro_durations: list[int] = []
         outro_durations: list[int] = []
-        for _episode_id, path, duration_ms in sources:
-            chapters = await probe_chapters(self.ctx.settings.ffprobe, str(path))
-            for kind in ("intro", "outro"):
-                if kind in chapters:
-                    chapter_hits[kind].append(chapters[kind])
-            window = min(float(SCAN_WINDOW_SECONDS), max(1.0, (duration_ms / 1000) if duration_ms else 60.0))
-            frames = await extract_frames(
-                self.ctx.settings.ffmpeg,
-                str(path),
-                start_seconds=0.0,
-                duration_seconds=window,
-            )
+        extracted = await asyncio.gather(
+            *(extract_episode(path, duration_ms) for _id, path, duration_ms in source_list)
+        )
+        for frames, intro_duration, tail, outro_duration in extracted:
             if frames:
                 intro_frames.append(frames)
-                intro_durations.append(duration_ms)
-            tail: list[list[float] | None] = []
-            if duration_ms > 0:
-                outro_start = max(0.0, duration_ms / 1000 - window)
-                tail = await extract_frames(
-                    self.ctx.settings.ffmpeg,
-                    str(path),
-                    start_seconds=outro_start,
-                    duration_seconds=window,
-                )
+                intro_durations.append(int(intro_duration or 0))
             if tail:
                 outro_frames.append(tail)
-                outro_durations.append(duration_ms)
+                outro_durations.append(int(outro_duration or 0))
 
         if chapter_hits["intro"]:
             hits = chapter_hits["intro"]

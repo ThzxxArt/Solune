@@ -25,6 +25,7 @@ PROPFIND_BODY = (
     "<d:resourcetype/><d:getcontentlength/><d:getlastmodified/>"
     "</d:prop></d:propfind>"
 )
+MAX_PROPFIND_BYTES = 8 * 1024 * 1024
 
 
 def _local(tag: str) -> str:
@@ -219,20 +220,51 @@ class WebdavBackend(RemoteCacheBackend):
         relative = normalized.lstrip("/")
         return f"{self.url}/{relative}" if relative else f"{self.url}/"
 
-    def _propfind(self, url: str, *, depth: str = "1") -> Any:
-        return self.client.request(
-            "PROPFIND",
-            url,
-            content=PROPFIND_BODY.encode("utf-8"),
-            headers={"Depth": depth, "Content-Type": "application/xml; charset=utf-8"},
-        )
+    def _propfind(self, url: str, *, depth: str = "1") -> tuple[int, str]:
+        headers = {"Depth": depth, "Content-Type": "application/xml; charset=utf-8"}
+        body = PROPFIND_BODY.encode("utf-8")
+        # Real httpx clients stream the response so an oversized multistatus body is rejected
+        # before the whole payload is buffered in memory. Lightweight test doubles that only expose
+        # ``request`` keep the bounded fallback path below.
+        if isinstance(self.client, httpx.Client):
+            with self.client.stream("PROPFIND", url, content=body, headers=headers) as response:
+                status = int(response.status_code)
+                if status not in (200, 207):
+                    return status, ""
+                try:
+                    declared = int(response.headers.get("content-length") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    declared = 0
+                if declared > MAX_PROPFIND_BYTES:
+                    raise RuntimeError("WebDAV 目录响应超过 8 MiB 大小限制")
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in response.iter_bytes(65536):
+                    total += len(chunk)
+                    if total > MAX_PROPFIND_BYTES:
+                        raise RuntimeError("WebDAV 目录响应超过 8 MiB 大小限制")
+                    chunks.append(chunk)
+                return status, b"".join(chunks).decode("utf-8", errors="replace")
+        response = self.client.request("PROPFIND", url, content=body, headers=headers)
+        status = int(getattr(response, "status_code", 0) or 0)
+        if status not in (200, 207):
+            return status, ""
+        body = getattr(response, "content", None)
+        if isinstance(body, (bytes, bytearray)):
+            if len(body) > MAX_PROPFIND_BYTES:
+                raise RuntimeError("WebDAV 目录响应超过 8 MiB 大小限制")
+            return status, body.decode("utf-8", errors="replace")
+        text = str(getattr(response, "text", "") or "")
+        if len(text.encode("utf-8", errors="replace")) > MAX_PROPFIND_BYTES:
+            raise RuntimeError("WebDAV 目录响应超过 8 MiB 大小限制")
+        return status, text
 
     def remote_exists(self, root_path: str) -> bool:
         try:
-            response = self._propfind(self._root_url(root_path), depth="0")
+            status, _text = self._propfind(self._root_url(root_path), depth="0")
         except Exception:
             return False
-        return response.status_code in (200, 207)
+        return status in (200, 207)
 
     def list_remote(self, root_path: str) -> list[RemoteFile]:
         root_url = self._root_url(root_path)
@@ -248,17 +280,9 @@ class WebdavBackend(RemoteCacheBackend):
             if len(visited) >= 2000:
                 raise RuntimeError("WebDAV 目录数量超过 2000 上限，已中止遍历以免误标缺失")
             visited.add(current)
-            response = self._propfind(current, depth="1")
-            if response.status_code not in (200, 207):
-                raise RuntimeError(f"WebDAV PROPFIND 失败（HTTP {response.status_code}）")
-            body = getattr(response, "content", None)
-            if isinstance(body, (bytes, bytearray)) and len(body) > 8 * 1024 * 1024:
-                raise RuntimeError("WebDAV 目录响应超过 8 MiB 大小限制")
-            text = (
-                body.decode("utf-8", errors="replace")
-                if isinstance(body, (bytes, bytearray))
-                else response.text
-            )
+            status, text = self._propfind(current, depth="1")
+            if status not in (200, 207):
+                raise RuntimeError(f"WebDAV PROPFIND 失败（HTTP {status}）")
             try:
                 entries = parse_multistatus(text, current, root_path_part)
             except ValueError as exc:

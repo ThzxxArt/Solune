@@ -251,4 +251,37 @@ describe('LayoutView.vue', () => {
     expect(locale.value).toBe('zh-CN')
     expect(wrapper.find('h2').text()).toBe('总览')
   })
+
+  it('serializes locale toggles and rolls back when saving the preference fails', async () => {
+    setLocale('zh-CN')
+    const auth = useAuthStore()
+    auth.user = { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' }
+    let resolveProfile!: (value: any) => void
+    mockApi.mockImplementation((path: string) => {
+      if (path === '/admin/overview') return Promise.resolve({ stats: { reviewPending: 0 }, jobs: [] })
+      if (path === '/auth/me') return new Promise((resolve) => (resolveProfile = resolve)) as any
+      return Promise.resolve({})
+    })
+    const wrapper = mountLayout()
+    await flushPromises()
+    const button = wrapper.findAll('.admin-top__actions button')[1]
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(locale.value).toBe('en')
+    const profileCalls = mockApi.mock.calls.filter(([path]) => path === '/auth/me')
+    expect(profileCalls).toHaveLength(1)
+    expect(profileCalls[0][1]?.body).toEqual({ preferences: { language: 'en' } })
+    resolveProfile({ user: { ...auth.user, preferences: { language: 'en' } } })
+    await flushPromises()
+
+    mockApi.mockImplementation((path: string) => {
+      if (path === '/admin/overview') return Promise.resolve({ stats: { reviewPending: 0 }, jobs: [] })
+      if (path === '/auth/me') return Promise.reject(new Error('保存失败'))
+      return Promise.resolve({})
+    })
+    await wrapper.findAll('.admin-top__actions button')[1].trigger('click')
+    await flushPromises()
+    // The failed toggle rolls back to the locale that was active before it was clicked.
+    expect(locale.value).toBe('en')
+  })
 })

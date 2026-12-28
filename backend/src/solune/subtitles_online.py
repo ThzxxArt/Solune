@@ -52,9 +52,10 @@ class SubtitleSearchService:
 
     def __init__(self, ctx: AppContext) -> None:
         self.ctx = ctx
-        # Serialize the attach step of online subtitle downloads: two concurrent downloads of the
-        # same subtitle must update one external track instead of inserting duplicate streams.
-        self._attach_lock = asyncio.Lock()
+        # Serialize the attach step of online subtitle downloads per media file: two concurrent
+        # downloads of the same subtitle must update one external track instead of inserting
+        # duplicate streams, while unrelated files should not block each other.
+        self._attach_locks: dict[str, asyncio.Lock] = {}
 
     def providers(self) -> list[tuple[str, Any]]:
         out: list[tuple[str, Any]] = []
@@ -219,49 +220,61 @@ class SubtitleSearchService:
         finally:
             if tmp.exists():
                 tmp.unlink(missing_ok=True)
-        async with self._attach_lock:
-            max_idx = (
-                await db.execute(
-                    select(func.coalesce(func.max(MediaStream.idx), 0)).where(MediaStream.file_id == file.id)
-                )
-            ).scalar_one()
-            existing = (
-                (
+        attach_lock = self._attach_locks.get(file.id)
+        if attach_lock is None:
+            attach_lock = asyncio.Lock()
+            self._attach_locks[file.id] = attach_lock
+        try:
+            async with attach_lock:
+                max_idx = (
                     await db.execute(
-                        select(MediaStream).where(
-                            MediaStream.file_id == file.id,
-                            MediaStream.kind == "subtitle",
-                            MediaStream.is_external.is_(True),
-                            MediaStream.path == str(target),
+                        select(func.coalesce(func.max(MediaStream.idx), 0)).where(
+                            MediaStream.file_id == file.id
                         )
                     )
+                ).scalar_one()
+                existing = (
+                    (
+                        await db.execute(
+                            select(MediaStream).where(
+                                MediaStream.file_id == file.id,
+                                MediaStream.kind == "subtitle",
+                                MediaStream.is_external.is_(True),
+                                MediaStream.path == str(target),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .first()
                 )
-                .scalars()
-                .first()
-            )
-            if existing is not None:
-                existing.codec = fmt
-                existing.language = language
-                existing.title = label
-                existing.format = fmt
-                await db.commit()
-                await db.refresh(existing)
-                stream = existing
-            else:
-                stream = MediaStream(
-                    file_id=file.id,
-                    idx=int(max_idx or 0) + 1,
-                    kind="subtitle",
-                    codec=fmt,
-                    language=language,
-                    title=label,
-                    is_external=True,
-                    path=str(target),
-                    format=fmt,
-                )
-                db.add(stream)
-                await db.commit()
-                await db.refresh(stream)
+                if existing is not None:
+                    existing.codec = fmt
+                    existing.language = language
+                    existing.title = label
+                    existing.format = fmt
+                    await db.commit()
+                    await db.refresh(existing)
+                    stream = existing
+                else:
+                    stream = MediaStream(
+                        file_id=file.id,
+                        idx=int(max_idx or 0) + 1,
+                        kind="subtitle",
+                        codec=fmt,
+                        language=language,
+                        title=label,
+                        is_external=True,
+                        path=str(target),
+                        format=fmt,
+                    )
+                    db.add(stream)
+                    await db.commit()
+                    await db.refresh(stream)
+        finally:
+            if len(self._attach_locks) > 256:
+                for key in list(self._attach_locks):
+                    if key != file.id and not self._attach_locks[key].locked():
+                        self._attach_locks.pop(key, None)
         return {
             "streamId": stream.id,
             "title": label,

@@ -141,6 +141,23 @@ describe('JobsView.vue', () => {
     }
   })
 
+  it('keeps page and rows unchanged after a failed pager request', async () => {
+    mockApi.mockResolvedValueOnce({ items: jobs, total: 45 })
+    const wrapper = mountView()
+    await flushPromises()
+    mockApi.mockRejectedValueOnce(new Error('翻页失败'))
+    await wrapper.findAll('.pager button')[1].trigger('click')
+    await flushPromises()
+    expect(message.error).toHaveBeenCalledWith('翻页失败')
+    expect(wrapper.text()).toContain('第 1 / 3 页')
+    expect(wrapper.findAll('.n-data-table-row')).toHaveLength(6)
+
+    mockApi.mockResolvedValueOnce({ items: jobs, total: 45 })
+    await wrapper.findAll('.pager button')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('第 2 / 3 页')
+  })
+
   it('reports non-silent load errors but keeps silent polling errors quiet', async () => {
     mockApi.mockRejectedValueOnce(new Error('加载任务失败'))
     const wrapper = mountView()

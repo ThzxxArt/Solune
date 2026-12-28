@@ -79,6 +79,7 @@ class DanmakuService:
         self._cache: OrderedDict[tuple[str, tuple[str, ...]], tuple[float, list[dict[str, Any]]]] = (
             OrderedDict()
         )
+        self._locks: dict[tuple[Any, ...], asyncio.Lock] = {}
 
     async def context_for(self, db: Any, item: MediaItem) -> dict[str, Any]:
         context: dict[str, Any] = {
@@ -111,10 +112,10 @@ class DanmakuService:
         return out
 
     async def fetch(self, db: Any, item: MediaItem, *, refresh: bool = False) -> dict[str, Any]:
-        now = time.monotonic()
         providers = self.providers()
         signature = tuple((name, id(impl)) for name, impl in providers)
         cache_key = (item.id, signature)
+        now = time.monotonic()
         cached = self._cache.get(cache_key)
         if cached is not None and not refresh and now - cached[0] < CACHE_TTL:
             self._cache.move_to_end(cache_key)
@@ -125,6 +126,40 @@ class DanmakuService:
                 "providers": ["cache"],
                 "cached": True,
             }
+        lock = self._locks.get(cache_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[cache_key] = lock
+        try:
+            async with lock:
+                # Another request may have populated the cache while we waited for the lock.
+                now = time.monotonic()
+                cached = self._cache.get(cache_key)
+                if cached is not None and not refresh and now - cached[0] < CACHE_TTL:
+                    self._cache.move_to_end(cache_key)
+                    return {
+                        "itemId": item.id,
+                        "comments": cached[1],
+                        "count": len(cached[1]),
+                        "providers": ["cache"],
+                        "cached": True,
+                    }
+                return await self._fetch_with_providers(db, item, providers, cache_key, now, cached)
+        finally:
+            if len(self._locks) > 256:
+                for key in list(self._locks):
+                    if key != cache_key and not self._locks[key].locked():
+                        self._locks.pop(key, None)
+
+    async def _fetch_with_providers(
+        self,
+        db: Any,
+        item: MediaItem,
+        providers: list[tuple[str, Any]],
+        cache_key: tuple[str, tuple[tuple[str, int], ...]],
+        now: float,
+        cached: tuple[float, list[dict[str, Any]]] | None,
+    ) -> dict[str, Any]:
         context = await self.context_for(db, item)
         semaphore = asyncio.Semaphore(4)
 
