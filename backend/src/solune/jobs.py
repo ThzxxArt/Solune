@@ -269,7 +269,7 @@ class JobQueue:
             if type_name:
                 stmt = stmt.where(Job.type == type_name)
                 count_stmt = count_stmt.where(Job.type == type_name)
-            stmt = stmt.order_by(Job.created_at.desc()).limit(limit).offset(offset)
+            stmt = stmt.order_by(Job.created_at.desc(), Job.id.desc()).limit(limit).offset(offset)
             rows = (await session.execute(stmt)).scalars().all()
             total = int((await session.execute(count_stmt)).scalar_one())
             return list(rows), total

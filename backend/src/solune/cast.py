@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import re
 import socket
 import time
@@ -64,6 +65,21 @@ def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
+def _safe_device_host(hostname: str | None) -> bool:
+    """Reject loopback/link-local/metadata targets in SSDP-provided LOCATION URLs."""
+
+    host = str(hostname or "").strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        address = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return True
+    if address.is_loopback or address.is_link_local or address.is_multicast or address.is_unspecified:
+        return False
+    return not address.is_reserved
+
+
 def parse_device_description(xml_text: str, location: str) -> CastDevice | None:
     """Extract friendly name and AVTransport control URL from a UPnP description."""
 
@@ -88,7 +104,11 @@ def parse_device_description(xml_text: str, location: str) -> CastDevice | None:
         elif name == "deviceType" and text and "MediaRenderer" in text:
             device_type = "MediaRenderer"
     parsed_location = urlparse(location)
-    if parsed_location.scheme not in {"http", "https"} or not parsed_location.hostname:
+    if (
+        parsed_location.scheme not in {"http", "https"}
+        or not parsed_location.hostname
+        or not _safe_device_host(parsed_location.hostname)
+    ):
         return None
     # Find the AVTransport service block.
     for service in root.iter():
@@ -234,36 +254,46 @@ class CastService:
 
             async def fetch_device(client: httpx.AsyncClient, location: str) -> CastDevice | None:
                 parsed_location = urlparse(location)
-                if parsed_location.scheme not in {"http", "https"} or not parsed_location.hostname:
+                if (
+                    parsed_location.scheme not in {"http", "https"}
+                    or not parsed_location.hostname
+                    or not _safe_device_host(parsed_location.hostname)
+                ):
                     return None
-                async with semaphore:
-                    try:
-                        if hasattr(client, "stream"):
-                            async with client.stream("GET", location) as response:
-                                if response.status_code != 200:
-                                    return None
-                                try:
-                                    declared = int(response.headers.get("content-length") or 0)
-                                except (TypeError, ValueError):
-                                    declared = 0
-                                if declared > 256 * 1024:
-                                    return None
-                                chunks: list[bytes] = []
-                                size = 0
-                                async for chunk in response.aiter_bytes():
-                                    size += len(chunk)
-                                    if size > 256 * 1024:
-                                        raise ValueError("device description too large")
-                                    chunks.append(chunk)
-                            text = b"".join(chunks).decode("utf-8", errors="replace")
-                        else:
-                            response = await client.get(location)
+
+                async def fetch() -> CastDevice | None:
+                    if hasattr(client, "stream"):
+                        async with client.stream("GET", location) as response:
                             if response.status_code != 200:
                                 return None
-                            text = response.text
-                            if len(text.encode("utf-8", errors="replace")) > 256 * 1024:
+                            try:
+                                declared = int(response.headers.get("content-length") or 0)
+                            except (TypeError, ValueError):
+                                declared = 0
+                            if declared > 256 * 1024:
                                 return None
-                        return parse_device_description(text, location)
+                            chunks: list[bytes] = []
+                            size = 0
+                            async for chunk in response.aiter_bytes():
+                                size += len(chunk)
+                                if size > 256 * 1024:
+                                    raise ValueError("device description too large")
+                                chunks.append(chunk)
+                        text = b"".join(chunks).decode("utf-8", errors="replace")
+                    else:
+                        response = await client.get(location)
+                        if response.status_code != 200:
+                            return None
+                        text = response.text
+                        if len(text.encode("utf-8", errors="replace")) > 256 * 1024:
+                            return None
+                    return parse_device_description(text, location)
+
+                async with semaphore:
+                    try:
+                        # A single overall deadline prevents a slow-trickle response from holding the
+                        # discovery lock indefinitely despite per-read socket timeouts.
+                        return await asyncio.wait_for(fetch(), timeout=5.0)
                     except Exception as exc:
                         logger.warning("cast device description failed", location=location, error=str(exc))
                         return None

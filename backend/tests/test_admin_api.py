@@ -367,8 +367,8 @@ def test_admin_users_validation_and_update(admin_client):
     assert updated.status_code == 200
     assert updated.json()["user"]["displayName"] == "新鲍勃" and updated.json()["user"]["role"] == "admin"
     assert updated.json()["user"]["preferences"]["theme"] == "light"
-    # old access token still valid until expiry (JWT stateless), but refresh tokens were revoked
-    assert tc.get("/api/v1/auth/me", headers=bob_headers).status_code == 200
+    # password reset revokes both the old access token (password-state binding) and refresh tokens
+    assert tc.get("/api/v1/auth/me", headers=bob_headers).status_code == 401
     assert (
         tc.post("/api/v1/auth/login", json={"username": "bob", "password": "bob-password-1"}).status_code
         == 401
@@ -496,7 +496,7 @@ def test_admin_overview_system_audit_and_jobs(admin_client, movie_library):
         and overview["plugins"]["error"] == 0
     )
     system = overview["system"]
-    assert system["version"] == "0.1.24" and system["apiVersion"] == "1.0"
+    assert system["version"] == "0.1.25" and system["apiVersion"] == "1.0"
     assert system["dbBytes"] > 0 and system["disk"]["total"] > 0
     assert system["hardware"]["encoder"] in {
         "libx264",

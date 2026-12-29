@@ -258,6 +258,8 @@ async def run_ffprobe(settings: Settings, path: str | Path) -> ProbeResult | Non
     )
     raw_streams = data.get("streams")
     for stream in raw_streams if isinstance(raw_streams, list) else []:
+        if len(result.streams) >= MAX_PROBE_STREAMS:
+            break
         if not isinstance(stream, dict):
             continue
         disposition = stream.get("disposition")

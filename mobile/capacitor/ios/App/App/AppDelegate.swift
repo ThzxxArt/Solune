@@ -27,10 +27,17 @@ private func soluneNormalizeServerUrl(_ raw: String?) -> String? {
     if (scheme == "http" && port != 80) || (scheme == "https" && port != 443) {
         normalized += ":\(port)"
     }
-    let path = components.percentEncodedPath
-    let trimmedPath = String(path.reversed().drop(while: { $0 == "/" }).reversed())
-    normalized += trimmedPath
+    let pathSegments = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: true)
+    if !pathSegments.isEmpty {
+        normalized += "/" + pathSegments.joined(separator: "/")
+    }
     return normalized
+}
+
+/// Reads WKWebView state on the main queue, as required by WebKit, from Capacitor's bridge queue.
+private func soluneOnMain<T>(_ work: () -> T) -> T {
+    if Thread.isMainThread { return work() }
+    return DispatchQueue.main.sync(execute: work)
 }
 
 private func soluneIsLocalShellPage(_ url: URL?) -> Bool {
@@ -62,10 +69,11 @@ private func solunePageAllowed(_ page: URL?, serverBase: String?) -> Bool {
           pageOrigin.port == baseOrigin.port else {
         return false
     }
-    let basePath = baseOrigin.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    if basePath.isEmpty { return true }
-    let pagePath = pageOrigin.path.hasPrefix("/") ? pageOrigin.path : "/" + pageOrigin.path
-    return pagePath == "/" + basePath || pagePath.hasPrefix("/" + basePath + "/")
+    let baseSegments = baseOrigin.path.split(separator: "/", omittingEmptySubsequences: true)
+    if baseSegments.isEmpty { return true }
+    let pageSegments = pageOrigin.path.split(separator: "/", omittingEmptySubsequences: true)
+    guard pageSegments.count >= baseSegments.count else { return false }
+    return Array(pageSegments.prefix(baseSegments.count)) == baseSegments
 }
 
 private func soluneCurrentServerBase() -> String? {
@@ -231,7 +239,8 @@ public class SoluneFilePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDele
     private var temporaryDirectory: URL?
 
     @objc func save(_ call: CAPPluginCall) {
-        guard solunePageAllowed(webView?.url, serverBase: soluneCurrentServerBase()) else {
+        let pageUrl = soluneOnMain { self.webView?.url }
+        guard solunePageAllowed(pageUrl, serverBase: soluneCurrentServerBase()) else {
             call.reject("Untrusted page origin")
             return
         }
@@ -350,7 +359,8 @@ public class SoluneLinkPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     @objc func openExternal(_ call: CAPPluginCall) {
-        guard solunePageAllowed(webView?.url, serverBase: soluneCurrentServerBase()) else {
+        let pageUrl = soluneOnMain { self.webView?.url }
+        guard solunePageAllowed(pageUrl, serverBase: soluneCurrentServerBase()) else {
             call.reject("Untrusted page origin")
             return
         }
@@ -376,7 +386,8 @@ public class SoluneLinkPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Remember the user-selected server only when called from the bundled local shell page.
     @objc func setServer(_ call: CAPPluginCall) {
-        guard soluneIsLocalShellPage(webView?.url) else {
+        let pageUrl = soluneOnMain { self.webView?.url }
+        guard soluneIsLocalShellPage(pageUrl) else {
             call.reject("Untrusted page origin")
             return
         }
@@ -390,7 +401,8 @@ public class SoluneLinkPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Clear the remembered server only from the bundled local shell page.
     @objc func clearServer(_ call: CAPPluginCall) {
-        guard soluneIsLocalShellPage(webView?.url) else {
+        let pageUrl = soluneOnMain { self.webView?.url }
+        guard soluneIsLocalShellPage(pageUrl) else {
             call.reject("Untrusted page origin")
             return
         }
@@ -399,7 +411,8 @@ public class SoluneLinkPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func openSetup(_ call: CAPPluginCall) {
-        guard solunePageAllowed(webView?.url, serverBase: soluneCurrentServerBase()) else {
+        let pageUrl = soluneOnMain { self.webView?.url }
+        guard solunePageAllowed(pageUrl, serverBase: soluneCurrentServerBase()) else {
             call.reject("Untrusted page origin")
             return
         }

@@ -170,7 +170,7 @@ describe('useAuthStore', () => {
     const original = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
-      value: 'Mozilla/5.0 SoluneMobile/0.1.24 Android',
+      value: 'Mozilla/5.0 SoluneMobile/0.1.25 Android',
     })
     try {
       mockedApi.mockResolvedValueOnce({ accessToken: 'phone-token', user: admin })

@@ -6,6 +6,7 @@ Storage plugins subclass :class:`RemoteCacheBackend` and register it for the
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import hashlib
 import inspect
@@ -18,6 +19,7 @@ import threading
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 logger = logging.getLogger("solune.storage")
 
@@ -140,7 +142,14 @@ def compile_excludes(excludes: list[str] | None) -> list[re.Pattern[str]]:
             # Treat entries without regex metacharacters as glob patterns.
             if not any(ch in item for ch in "[]()^$|\\+?{}"):
                 if "/" in item:
-                    compiled.append(re.compile(fnmatch.translate(item), re.IGNORECASE))
+                    translated = fnmatch.translate(item)
+                    inner = (
+                        translated[4:-3]
+                        if translated.startswith("(?s:") and translated.endswith(r")\Z")
+                        else translated
+                    )
+                    # A path rule also excludes everything below that directory in flat remote walks.
+                    compiled.append(re.compile(rf"{inner}(?:/.*)?\Z", re.IGNORECASE))
                 else:
                     compiled.append(_segment_glob_regex(item))
             else:
@@ -169,9 +178,10 @@ class RemoteCacheBackend:
         self._manifest_lock = threading.RLock()
         self._manifest: dict[str, dict] = self._load_manifest()
         # Per-cache-path locks keep concurrent ``resolve`` / ``walk`` calls from downloading and
-        # replacing the same cached file twice.
+        # replacing the same cached file twice. Entries are reference-counted so large remote
+        # libraries do not retain one lock object per file for the backend's whole lifetime.
         self._download_locks_guard = threading.Lock()
-        self._download_locks: dict[str, threading.Lock] = {}
+        self._download_locks: dict[str, list[Any]] = {}
         # Relative paths whose download failed during the most recent ``walk``; the scanner uses
         # this to avoid marking existing files missing after a transient storage failure.
         self.last_walk_failures: set[str] = set()
@@ -210,14 +220,26 @@ class RemoteCacheBackend:
             entry = self._manifest.get(key)
             return dict(entry) if isinstance(entry, dict) else None
 
-    def _path_lock(self, local: Path) -> threading.Lock:
+    @contextlib.contextmanager
+    def _path_lock(self, local: Path) -> Iterator[None]:
         key = str(local)
         with self._download_locks_guard:
-            lock = self._download_locks.get(key)
-            if lock is None:
-                lock = threading.Lock()
-                self._download_locks[key] = lock
-            return lock
+            entry = self._download_locks.get(key)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                self._download_locks[key] = entry
+            entry[1] += 1
+            lock = entry[0]
+        try:
+            with lock:
+                yield
+        finally:
+            with self._download_locks_guard:
+                entry = self._download_locks.get(key)
+                if entry is not None:
+                    entry[1] -= 1
+                    if entry[1] <= 0:
+                        self._download_locks.pop(key, None)
 
     @staticmethod
     def _part_path(local: Path) -> Path:

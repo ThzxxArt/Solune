@@ -280,5 +280,18 @@ const dict: Record<string, string> = {
   'access_token（阿里云盘，可选）': 'access_token (Aliyun Drive, optional)',
   '扫描、刮削与后台作业都通过持久化队列执行：重启可恢复、失败可重试、运行中可取消。每 2 秒自动刷新。':
     'Scanning, scraping, and background jobs run through a persistent queue: resumable after restart, retryable on failure, and cancellable while running. Auto-refreshes every 2 seconds.',
+  '收藏每一部值得反复回味的电影。': 'Every film worth rewatching.',
+  '国产剧、英美剧、日韩剧与番剧，每一季每一集都井井有条。':
+    'Chinese, Western, Japanese and Korean dramas plus anime — every season and episode in order.',
+  '按期整理的综艺节目，支持播出日期与日期命名识别。':
+    'Variety shows organized by episode, with air-date and date-based filename detection.',
+  '一口气追完的竖屏短剧，自动连播、预加载下一集。':
+    'Bingeable vertical short dramas with auto-play and next-episode preloading.',
+  '沉浸式竖屏短视频，上下滑动、双击点赞。':
+    'Immersive vertical short videos with swipe navigation and double-tap favorites.',
+  '专辑、歌手与曲目，带歌词与底部常驻播放器。':
+    'Albums, artists and tracks with lyrics and a persistent bottom player.',
+  '按文件夹成册的照片墙，支持 HEIC 与多尺寸灯箱浏览。':
+    'Folder-based photo albums with HEIC support and multi-size lightbox viewing.',
 }
 export default dict

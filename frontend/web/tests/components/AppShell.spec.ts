@@ -301,6 +301,11 @@ describe('AppShell', () => {
     const errorCase = await mountShell({ path: '/' })
     const ui = useUiStore(pinia)
     expect(ui.toasts.some((t) => t.tone === 'error' && t.message === '库加载失败')).toBe(true)
+    expect(errorCase.wrapper.find('.side-retry').exists()).toBe(true)
+    await errorCase.wrapper.find('.side-retry').trigger('click')
+    await flushPromises()
+    expect(errorCase.wrapper.find('.side-retry').exists()).toBe(false)
+    expect(errorCase.wrapper.find('.side-nav').text()).toContain('电影')
     errorCase.wrapper.unmount()
 
     // non-Error plugin failure falls back to default message

@@ -88,6 +88,21 @@ describe('useLibraryStore', () => {
     expect(store.libraries).toEqual([])
   })
 
+  it('reload swaps fresh libraries atomically and keeps old data on failure', async () => {
+    mockedApi.mockResolvedValueOnce({ items: [library('l1', 'movie')], kinds: [kind({ kind: 'movie' })] })
+    const store = useLibraryStore(pinia)
+    await store.load()
+    mockedApi.mockRejectedValueOnce(new Error('offline'))
+    await expect(store.reload()).rejects.toThrow('offline')
+    expect(store.loaded).toBe(true)
+    expect(store.libraries.map((lib) => lib.id)).toEqual(['l1'])
+
+    mockedApi.mockResolvedValueOnce({ items: [library('l2', 'music')], kinds: [kind({ kind: 'music' })] })
+    await store.reload()
+    expect(store.libraries.map((lib) => lib.id)).toEqual(['l2'])
+    expect(store.kinds.map((entry) => entry.kind)).toEqual(['music'])
+  })
+
   it('loads plugins, exposes themes and applies tokens', async () => {
     mockedApi.mockResolvedValueOnce({
       plugins: [],

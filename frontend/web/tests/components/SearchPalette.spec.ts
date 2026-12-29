@@ -94,6 +94,22 @@ describe('SearchPalette', () => {
     expect(ui.paletteOpen).toBe(false)
   })
 
+  it('consumes Escape in capture phase so lower overlays do not close too', async () => {
+    const blocked = vi.fn()
+    window.addEventListener('keydown', blocked)
+    try {
+      const { wrapper, ui } = await mountPalette()
+      ui.openPalette()
+      await nextTick()
+      await wrapper.find('input').trigger('keydown', { key: 'Escape' })
+      expect(ui.paletteOpen).toBe(false)
+      expect(blocked).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      window.removeEventListener('keydown', blocked)
+    }
+  })
+
   it('renders search hints and submits hint chips with router navigation', async () => {
     const { wrapper, ui, push } = await mountPalette()
     ui.openPalette()

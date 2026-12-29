@@ -822,7 +822,7 @@ def test_opensubtitles_login_and_401_retry():
     ]
     assert result["content"].startswith(b"1\n")
     assert result["filename"] == "movie.srt"
-    assert ctx.kv.store["opensubtitles:jwt"] == "jwt-2"
+    assert [value for key, value in ctx.kv.store.items() if key.startswith("opensubtitles:jwt:")] == ["jwt-2"]
 
 
 def test_marketplace_hex_signature_semver_tolerance_and_string_mirrors():

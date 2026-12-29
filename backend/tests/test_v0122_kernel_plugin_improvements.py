@@ -1,4 +1,4 @@
-"""v0.1.24 batching, concurrency and media-availability regression tests."""
+"""v0.1.25 batching, concurrency and media-availability regression tests."""
 
 from __future__ import annotations
 

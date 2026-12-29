@@ -352,9 +352,12 @@ class AssistantService:
         "music": ("音乐", "专辑", "歌曲", "music", "songs", "albums"),
         "photo": ("图片", "相册", "照片", "photo", "photos"),
     }
-    _FILLER_WORDS = ("想看", "想找", "推荐", "一些", "类似", "关于", "有关", "的")
+    _FILLER_WORDS = ("想看", "想找", "推荐", "一些", "类似", "关于", "有关")
+    _YEAR_BOUNDARY = r"(?=年|$|[\s,，。;；、/|!！?？()（）\[\]【】]|[-–—~～至到])"
+    _YEAR_TOKEN = rf"(?<![A-Za-z0-9])((?:19|20)\d{{2}})(?!\d){_YEAR_BOUNDARY}"
     _YEAR_SPAN_RE = re.compile(
-        r"(?<!\d)(?:19|20)\d{2}\s*年?(?:\s*(?:-|–|—|~|～|至|到)\s*(?:19|20)\d{2}\s*年?)?"
+        rf"(?<![A-Za-z0-9])(?:19|20)\d{{2}}(?!\d){_YEAR_BOUNDARY}\s*年?"
+        rf"(?:\s*(?:-|–|—|~|～|至|到)\s*(?:19|20)\d{{2}}(?!\d){_YEAR_BOUNDARY}\s*年?)?"
     )
 
     def __init__(self, ctx: AppContext) -> None:
@@ -398,10 +401,13 @@ class AssistantService:
         for kind, words in self.KIND_WORDS.items():
             if self._contains_words(lowered, words):
                 kinds.append(kind)
-        years = sorted({int(value) for value in re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", text)})
+        years = sorted({int(value) for value in re.findall(self._YEAR_TOKEN, text)})
         year_from = years[0] if years else None
         year_to = years[-1] if len(years) > 1 else None
         without_years = self._YEAR_SPAN_RE.sub(" ", text)
+        if without_years != text:
+            # Drop a dangling 的 left behind after removing a year phrase (e.g. "2019年的科幻").
+            without_years = re.sub(r"(^|\s)的(?=\S)", r"\1", without_years)
         cleaned = self._strip_query_words(without_years)
         keywords = [
             part.strip()[:100] for part in re.split(r"[\s,，。;；!！?？、/|]+", cleaned) if part.strip()

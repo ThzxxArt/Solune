@@ -596,9 +596,11 @@ describe('DetailView', () => {
       return {}
     }
     const { wrapper, push } = await mountDetail(apiImpl, '/item/series1')
-    // preferred season: sea2 (partially watched)
+    // preferred season: sea2 (partially watched); the main page renders before the season finishes
     expect(mockedApi).toHaveBeenCalledWith('/items/sea2')
-    expect(wrapper.find('.detail__loading').exists()).toBe(true)
+    expect(wrapper.find('.detail__loading').exists()).toBe(false)
+    expect(wrapper.find('.detail__title').text()).toContain('示例剧集')
+    expect(wrapper.findAll('.ep-skeleton').length).toBeGreaterThan(0)
     resolveSeason({ item: season2 })
     await flushPromises()
     await flushPromises()

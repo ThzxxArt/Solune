@@ -100,7 +100,9 @@ function scrollBy(direction: number) {
 .row-arrow.right {
   right: -16px;
 }
-.row-wrap:hover .row-arrow {
+.row-wrap:hover .row-arrow,
+.row-wrap:focus-within .row-arrow,
+.row-arrow:focus-visible {
   opacity: 1;
   transform: translateY(-50%) scale(1);
   pointer-events: auto;

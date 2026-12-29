@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, type Component } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Clapperboard,
@@ -103,15 +103,32 @@ function isActive(to: string): boolean {
   return route.path === to || route.path.startsWith(`${to}/`)
 }
 
+const libraryFailed = ref(false)
+let booting = false
+
 async function boot() {
+  if (booting) return
+  booting = true
+  libraryFailed.value = false
   try {
     await Promise.all([libraryStore.load(), libraryStore.loadPlugins()])
   } catch (error) {
+    libraryFailed.value = true
     ui.toast(error instanceof Error ? error.message : t('加载媒体库失败'), 'error')
+  } finally {
+    booting = false
   }
 }
 
-onMounted(boot)
+function retryWhenOnline() {
+  if (libraryFailed.value && !booting) void boot()
+}
+
+onMounted(() => {
+  void boot()
+  window.addEventListener('online', retryWhenOnline)
+})
+onBeforeUnmount(() => window.removeEventListener('online', retryWhenOnline))
 
 async function logout() {
   await auth.logout()
@@ -151,9 +168,15 @@ async function logout() {
           </router-link>
         </template>
         <p v-else class="side-empty">
-          {{ t('还没有媒体库。') }}<br />
-          <a v-if="auth.isAdmin" :href="ADMIN_PATH">{{ t('去管理后台创建 →') }}</a>
-          <span v-else>{{ t('请联系管理员创建媒体库。') }}</span>
+          <template v-if="libraryFailed">
+            {{ t('加载媒体库失败') }}<br />
+            <button class="side-retry" type="button" @click="boot">{{ t('重试') }}</button>
+          </template>
+          <template v-else>
+            {{ t('还没有媒体库。') }}<br />
+            <a v-if="auth.isAdmin" :href="ADMIN_PATH">{{ t('去管理后台创建 →') }}</a>
+            <span v-else>{{ t('请联系管理员创建媒体库。') }}</span>
+          </template>
         </p>
 
         <p class="side-label">{{ t('我的') }}</p>

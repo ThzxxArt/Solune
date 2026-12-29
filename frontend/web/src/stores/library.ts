@@ -36,6 +36,16 @@ export const useLibraryStore = defineStore('library', () => {
     applyThemeTokens()
   }
 
+  /** Fetch fresh libraries and swap them in atomically; failures keep the previous navigation data. */
+  async function reload() {
+    const epoch = ++loadEpoch
+    const data = await api('/libraries')
+    if (epoch !== loadEpoch) return
+    libraries.value = data.items
+    kinds.value = data.kinds
+    loaded.value = true
+  }
+
   function reset() {
     loadEpoch += 1
     loadingPromise = null
@@ -77,7 +87,20 @@ export const useLibraryStore = defineStore('library', () => {
     return byKind.value[top]
   }
 
-  return { libraries, kinds, loaded, themes, byKind, navItems, load, loadPlugins, reset, kindInfoFor, libraryForKind }
+  return {
+    libraries,
+    kinds,
+    loaded,
+    themes,
+    byKind,
+    navItems,
+    load,
+    reload,
+    loadPlugins,
+    reset,
+    kindInfoFor,
+    libraryForKind,
+  }
 })
 
 export type LibraryStore = ReturnType<typeof useLibraryStore>

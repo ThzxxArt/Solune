@@ -3,6 +3,7 @@
 export type TvDirection = 'up' | 'down' | 'left' | 'right'
 
 const STORAGE_KEY = 'solune.tv'
+const SYNCED_KEY = 'solune.tv.synced'
 const SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
@@ -18,18 +19,23 @@ export function isTvMode(): boolean {
   }
 }
 
-export function setTvMode(enabled: boolean): void {
-  try {
-    if (enabled) localStorage.setItem(STORAGE_KEY, '1')
-    else localStorage.removeItem(STORAGE_KEY)
-  } catch {
-    /* ignore */
-  }
+function applyTvState(enabled: boolean): void {
   if (typeof document !== 'undefined') {
     if (enabled) document.documentElement.dataset.tv = 'on'
     else delete document.documentElement.dataset.tv
   }
   if (enabled) installTvNavigation()
+}
+
+export function setTvMode(enabled: boolean): void {
+  applyTvState(enabled)
+  try {
+    if (enabled) localStorage.setItem(STORAGE_KEY, '1')
+    else localStorage.removeItem(STORAGE_KEY)
+    localStorage.setItem(SYNCED_KEY, enabled ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
 }
 
 export function initTvMode(): boolean {
@@ -43,18 +49,43 @@ export function initTvMode(): boolean {
   } catch {
     enabled = false
   }
-  setTvMode(enabled)
+  applyTvState(enabled)
+  try {
+    if (enabled) localStorage.setItem(STORAGE_KEY, '1')
+    else localStorage.removeItem(STORAGE_KEY)
+  } catch {
+    /* ignore */
+  }
   return enabled
 }
 
-/** Apply the account-level TV-mode preference on a fresh device (explicit local choice or ?tv= wins). */
+/** Apply the account-level TV-mode preference. Explicit local choices or ?tv= win; previously synced values follow the account. */
 export function applyTvPreference(value?: unknown): void {
   if (typeof value !== 'boolean') return
+  let storedRaw: string | null
+  let syncedRaw: string | null
   try {
     const query = new URLSearchParams(window.location.search).get('tv')
     if (query === '1' || query === 'true' || query === '0' || query === 'false') return
-    if (localStorage.getItem(STORAGE_KEY) !== null) return
+    storedRaw = localStorage.getItem(STORAGE_KEY)
+    syncedRaw = localStorage.getItem(SYNCED_KEY)
   } catch {
+    return
+  }
+  const storedBool = storedRaw === '1'
+  const desiredRaw = value ? '1' : '0'
+  if (storedRaw === null && syncedRaw === null) {
+    setTvMode(value)
+    return
+  }
+  if (storedRaw !== null && syncedRaw === null) return
+  if (syncedRaw !== null && (syncedRaw === '1') !== storedBool) return
+  if (storedBool === value) {
+    try {
+      localStorage.setItem(SYNCED_KEY, desiredRaw)
+    } catch {
+      /* ignore */
+    }
     return
   }
   setTvMode(value)
@@ -64,7 +95,15 @@ export function focusableElements(root: Document | HTMLElement = document): HTML
   return Array.from(root.querySelectorAll<HTMLElement>(SELECTOR)).filter((element) => {
     if (element.hasAttribute('disabled') || element.getAttribute('aria-hidden') === 'true') return false
     const style = typeof window !== 'undefined' && window.getComputedStyle ? window.getComputedStyle(element) : null
-    if (style && (style.display === 'none' || style.visibility === 'hidden')) return false
+    if (
+      style &&
+      (style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.opacity === '0' ||
+        style.pointerEvents === 'none')
+    ) {
+      return false
+    }
     return true
   })
 }

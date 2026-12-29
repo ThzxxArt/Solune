@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronLeft, ChevronRight, Info, Play, Star } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, Info, Pause, Play, Star } from 'lucide-vue-next'
 import MediaImage from './MediaImage.vue'
 import type { Item } from '@/lib/types'
 import { t } from '@/lib/i18n'
@@ -13,9 +13,17 @@ const router = useRouter()
 const libraryStore = useLibraryStore()
 
 const index = ref(0)
-const paused = ref(false)
+const hovered = ref(false)
+const focused = ref(false)
+const userPaused = ref(false)
+const pageHidden = ref(false)
+const reduced = ref(false)
 let timer: number | undefined
-const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+let mediaQuery: MediaQueryList | null = null
+
+const paused = computed(
+  () => hovered.value || focused.value || userPaused.value || pageHidden.value || reduced.value,
+)
 
 const current = computed<Item | null>(() => props.items[index.value] || null)
 const currentKind = computed(() => topKind(current.value?.kind))
@@ -25,9 +33,10 @@ const kindLabel = computed(
 
 function restart() {
   if (timer) window.clearInterval(timer)
-  if (props.items.length > 1 && !reduced) {
+  timer = undefined
+  if (props.items.length > 1 && !paused.value) {
     timer = window.setInterval(() => {
-      if (!paused.value) index.value = (index.value + 1) % props.items.length
+      index.value = (index.value + 1) % props.items.length
     }, 7000)
   }
 }
@@ -38,9 +47,46 @@ function go(target: number) {
   restart()
 }
 
-onMounted(restart)
+function onFocusOut(event: FocusEvent) {
+  const root = event.currentTarget as HTMLElement | null
+  const next = event.relatedTarget as Node | null
+  if (!root || !next || !root.contains(next)) focused.value = false
+}
+
+function onReducedChange(event: MediaQueryListEvent) {
+  reduced.value = event.matches
+}
+
+function onVisibilityChange() {
+  pageHidden.value = typeof document !== 'undefined' && document.hidden
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+    reduced.value = mediaQuery.matches
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', onReducedChange)
+    } else if (typeof mediaQuery.addListener === 'function') {
+      mediaQuery.addListener(onReducedChange)
+    }
+  }
+  if (typeof document !== 'undefined') {
+    pageHidden.value = document.hidden
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
+  restart()
+})
 onBeforeUnmount(() => {
   if (timer) window.clearInterval(timer)
+  if (mediaQuery) {
+    if (typeof mediaQuery.removeEventListener === 'function') {
+      mediaQuery.removeEventListener('change', onReducedChange)
+    } else if (typeof mediaQuery.removeListener === 'function') {
+      mediaQuery.removeListener(onReducedChange)
+    }
+  }
+  if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 watch(
   () => props.items.length,
@@ -49,9 +95,7 @@ watch(
     restart()
   },
 )
-watch(paused, (value) => {
-  if (!value) restart()
-})
+watch(paused, () => restart())
 
 function play() {
   if (current.value) router.push(`/play/${current.value.id}`)
@@ -62,7 +106,14 @@ function detail() {
 </script>
 
 <template>
-  <section v-if="current" class="hero" @mouseenter="paused = true" @mouseleave="paused = false">
+  <section
+    v-if="current"
+    class="hero"
+    @mouseenter="hovered = true"
+    @mouseleave="hovered = false"
+    @focusin="focused = true"
+    @focusout="onFocusOut"
+  >
     <div class="hero__bg">
       <transition name="hero-bg">
         <MediaImage
@@ -118,6 +169,17 @@ function detail() {
         <ChevronRight :size="22" />
       </button>
       <div class="hero__dots">
+        <button
+          class="hero__pause"
+          type="button"
+          :aria-label="userPaused ? t('继续自动轮播') : t('暂停自动轮播')"
+          :aria-pressed="userPaused"
+          :title="userPaused ? t('继续自动轮播') : t('暂停自动轮播')"
+          @click="userPaused = !userPaused"
+        >
+          <Play v-if="userPaused" :size="13" fill="currentColor" stroke-width="0" />
+          <Pause v-else :size="13" fill="currentColor" stroke-width="0" />
+        </button>
         <button
           v-for="(item, i) in items"
           :key="item.id"
@@ -280,7 +342,9 @@ function detail() {
 .hero__arrow.right {
   right: 18px;
 }
-.hero:hover .hero__arrow {
+.hero:hover .hero__arrow,
+.hero:focus-within .hero__arrow,
+.hero__arrow:focus-visible {
   opacity: 1;
 }
 .hero__dots {
@@ -291,6 +355,22 @@ function detail() {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.hero__pause {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  color: #fff;
+  background: rgba(10, 12, 22, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  transition: background 0.2s;
+}
+.hero__pause:hover,
+.hero__pause:focus-visible {
+  background: rgba(34, 38, 62, 0.85);
 }
 .hero__dot {
   width: 8px;

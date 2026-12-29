@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,7 @@ from urllib.parse import urljoin
 
 from solune_plugin_sdk import Plugin, PluginContext
 
-USER_AGENT = "Solune v0.1.24"
+USER_AGENT = "Solune v0.1.25"
 MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 _LANGUAGE_ALIASES = {
     "zh": "zh-cn",
@@ -180,13 +181,26 @@ class OpenSubtitlesProvider:
             headers["Authorization"] = f"Bearer {jwt}"
         return headers
 
+    def _jwt_cache_key(self, username: str, password: str) -> str:
+        scope = "\x00".join(
+            [
+                self.base_url,
+                str(self.ctx.config.get("api_key") or "").strip(),
+                username,
+                password,
+            ]
+        )
+        digest = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:24]
+        return f"opensubtitles:jwt:{digest}"
+
     async def _login_jwt(self, *, force: bool = False) -> str:
         username = str(self.ctx.config.get("username") or "").strip()
         password = str(self.ctx.config.get("password") or "").strip()
         if not username or not password:
             return ""
+        cache_key = self._jwt_cache_key(username, password)
         if not force:
-            cached = await self.ctx.kv.get("opensubtitles:jwt")
+            cached = await self.ctx.kv.get(cache_key)
             if isinstance(cached, str) and cached:
                 return cached
         response = await self.ctx.http.post(
@@ -203,7 +217,7 @@ class OpenSubtitlesProvider:
         token = str(data.get("token") or "").strip() if isinstance(data, dict) else ""
         if not token:
             raise RuntimeError("OpenSubtitles 登录未返回令牌")
-        await self.ctx.kv.set("opensubtitles:jwt", token, ttl_seconds=12 * 3600)
+        await self.ctx.kv.set(cache_key, token, ttl_seconds=12 * 3600)
         return token
 
     async def download(self, result_id: str, payload: dict[str, Any]) -> dict[str, Any]:

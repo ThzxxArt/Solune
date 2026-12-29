@@ -129,7 +129,15 @@ class EventBus:
         pass_args: bool = False,
     ) -> None:
         try:
-            result = handler(*payload) if pass_args else handler(payload)
+            if inspect.iscoroutinefunction(handler):
+                result = handler(*payload) if pass_args else handler(payload)
+            else:
+                # Sync handlers may perform blocking I/O or CPU work: run them in a worker thread
+                # and still enforce the per-handler timeout instead of stalling the event loop.
+                args = payload if pass_args else (payload,)
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(handler, *args), timeout=self._handler_timeout
+                )
             if inspect.isawaitable(result):
                 await asyncio.wait_for(result, timeout=self._handler_timeout)
         except Exception:

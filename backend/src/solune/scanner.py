@@ -285,15 +285,14 @@ class Scanner:
 
         # Keep sidecar subtitle tracks in sync with the filesystem (added/removed/moved subtitles).
         dir_cache: dict[str, list[Path]] = {}
-        for file_id, target_entry in subtitle_targets:
-            if progress is not None:
-                progress.check_cancelled()
-            try:
-                await self._sync_external_subtitles(spec, file_id, target_entry, dir_cache)
-            except Exception:
-                stats.failed += 1
-                stats.errors.append(f"{target_entry.rel_path}: 同步外挂字幕失败")
-                logger.exception("failed to sync external subtitles", path=target_entry.abs_path)
+        try:
+            await self._sync_external_subtitles_batch(spec, subtitle_targets, dir_cache, progress)
+        except JobCancelled:
+            raise
+        except Exception:
+            stats.failed += 1
+            stats.errors.append("同步外挂字幕失败")
+            logger.exception("failed to sync external subtitles", library_id=library_id)
         await self._report(
             progress, 0.1, f"新增 {len(new_entries)}，变更 {len(changed_ids)}，移动 {stats.moved}"
         )
@@ -760,10 +759,14 @@ class Scanner:
         image_size: dict[str, Any] = {}
         if mclass in {"video", "audio"}:
             probe = await run_ffprobe(self.settings, entry.abs_path)
+            if probe is None:
+                raise RuntimeError("ffprobe 无法读取媒体文件")
         if mclass == "audio":
             tags = await asyncio.to_thread(read_audio_tags, entry.abs_path)
         elif mclass == "image":
             image_size = await asyncio.to_thread(read_image_info, entry.abs_path)
+            if not image_size:
+                raise RuntimeError("无法读取图片文件")
         # Extract the video frame before opening a write transaction: ffmpeg can take tens of
         # seconds and must never hold the SQLite writer lock while other requests write.
         backdrop_key: str | None = None
@@ -1546,94 +1549,112 @@ class Scanner:
                 )
             )
 
-    async def _sync_external_subtitles(
+    @staticmethod
+    def _is_online_subtitle_path(path: str | None, online_dir: Path) -> bool:
+        if not path:
+            return False
+        try:
+            resolved = Path(path).resolve()
+        except (OSError, ValueError):
+            return False
+        return resolved == online_dir or online_dir in resolved.parents
+
+    async def _sync_external_subtitles_batch(
         self,
         spec: KindSpec,
-        file_id: str,
-        entry: FoundEntry,
+        targets: list[tuple[str, FoundEntry]],
         dir_cache: dict[str, list[Path]],
+        progress: JobContext | None = None,
     ) -> None:
-        """Synchronize file-sidecar subtitle tracks for an already indexed video file."""
+        """Synchronize sidecar subtitle tracks for all indexed video files in one DB pass."""
 
-        ext = entry.abs_path.rsplit(".", 1)[-1].lower()
-        if media_class_for(ext, spec) != "video":
-            return
-        directory = Path(entry.abs_path).parent
-        cache_key = str(directory)
-        siblings = dir_cache.get(cache_key) if cache_key in dir_cache else None
-        if siblings is None:
-            try:
-                siblings = await asyncio.to_thread(lambda: sorted(directory.iterdir()))
-            except OSError:
-                siblings = []
-            dir_cache[cache_key] = siblings
-        desired = self._external_subtitle_specs(entry, siblings)
-        desired_by_path = {item["path"]: item for item in desired}
         online_dir = (self.settings.cache_dir / "subtitles" / "online").resolve()
-
-        def is_online_subtitle(path: str | None) -> bool:
-            if not path:
-                return False
-            try:
-                resolved = Path(path).resolve()
-            except OSError:
-                return False
-            return resolved == online_dir or online_dir in resolved.parents
+        prepared: list[tuple[str, dict[str, dict[str, str]]]] = []
+        for file_id, entry in targets:
+            if progress is not None:
+                progress.check_cancelled()
+            ext = entry.abs_path.rsplit(".", 1)[-1].lower()
+            if media_class_for(ext, spec) != "video":
+                continue
+            directory = Path(entry.abs_path).parent
+            cache_key = str(directory)
+            siblings = dir_cache.get(cache_key) if cache_key in dir_cache else None
+            if siblings is None:
+                try:
+                    siblings = await asyncio.to_thread(lambda p=directory: sorted(p.iterdir()))
+                except OSError:
+                    siblings = []
+                dir_cache[cache_key] = siblings
+            desired = self._external_subtitle_specs(entry, siblings)
+            prepared.append((file_id, {item["path"]: item for item in desired}))
+        if not prepared:
+            return
 
         async with self.ctx.sessionmaker() as session:
-            existing = (
-                (
-                    await session.execute(
-                        select(MediaStream).where(
-                            MediaStream.file_id == file_id,
-                            MediaStream.kind == "subtitle",
-                            MediaStream.is_external.is_(True),
+            existing_by_file: dict[str, list[MediaStream]] = {}
+            file_ids = [file_id for file_id, _desired in prepared]
+            for start in range(0, len(file_ids), 400):
+                chunk = file_ids[start : start + 400]
+                rows = (
+                    (
+                        await session.execute(
+                            select(MediaStream).where(
+                                MediaStream.file_id.in_(chunk),
+                                MediaStream.kind == "subtitle",
+                                MediaStream.is_external.is_(True),
+                            )
                         )
                     )
+                    .scalars()
+                    .all()
                 )
-                .scalars()
-                .all()
-            )
-            managed = [
-                stream
-                for stream in existing
-                if stream.path and Path(stream.path).is_absolute() and not is_online_subtitle(stream.path)
-            ]
-            existing_paths = {str(stream.path or "") for stream in managed}
+                for stream in rows:
+                    existing_by_file.setdefault(stream.file_id, []).append(stream)
+
             changed = False
-            for stream in managed:
-                path = str(stream.path or "")
-                if path in desired_by_path:
-                    item = desired_by_path[path]
-                    if (
-                        stream.language != item["language"]
-                        or stream.format != item["format"]
-                        or stream.codec != item["codec"]
-                    ):
-                        stream.language = item["language"]
-                        stream.format = item["format"]
-                        stream.codec = item["codec"]
-                        changed = True
-                    continue
-                await session.delete(stream)
-                changed = True
-            for path, item in desired_by_path.items():
-                if path in existing_paths:
-                    continue
-                session.add(
-                    MediaStream(
-                        file_id=file_id,
-                        idx=0,
-                        kind="subtitle",
-                        codec=item["codec"],
-                        language=item["language"],
-                        title=None,
-                        is_external=True,
-                        path=path,
-                        format=item["format"],
+            for file_id, desired_by_path in prepared:
+                existing = existing_by_file.get(file_id, [])
+                managed = [
+                    stream
+                    for stream in existing
+                    if stream.path
+                    and Path(stream.path).is_absolute()
+                    and not self._is_online_subtitle_path(stream.path, online_dir)
+                ]
+                existing_paths = {str(stream.path or "") for stream in managed}
+                for stream in managed:
+                    path = str(stream.path or "")
+                    if path in desired_by_path:
+                        item = desired_by_path[path]
+                        if (
+                            stream.language != item["language"]
+                            or stream.format != item["format"]
+                            or stream.codec != item["codec"]
+                        ):
+                            stream.language = item["language"]
+                            stream.format = item["format"]
+                            stream.codec = item["codec"]
+                            changed = True
+                        continue
+                    await session.delete(stream)
+                    changed = True
+                for path, item in desired_by_path.items():
+                    if path in existing_paths:
+                        continue
+                    session.add(
+                        MediaStream(
+                            file_id=file_id,
+                            idx=0,
+                            kind="subtitle",
+                            codec=item["codec"],
+                            language=item["language"],
+                            title=None,
+                            is_external=True,
+                            path=path,
+                            format=item["format"],
+                        )
                     )
-                )
-                changed = True
+                    changed = True
             if changed:
                 await session.commit()
 

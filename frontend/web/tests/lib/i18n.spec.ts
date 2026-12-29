@@ -51,6 +51,23 @@ describe('i18n runtime', () => {
     i18n.setLocale('zh-CN')
   })
 
+  it('tracks later account language changes after a previous sync while preserving explicit local choices', async () => {
+    vi.resetModules()
+    const i18n = await import('@/lib/i18n')
+    i18n.applyLocalePreference('en')
+    expect(i18n.locale.value).toBe('en')
+    // A value previously synced from the account follows a later account change.
+    i18n.applyLocalePreference('zh-CN')
+    expect(i18n.locale.value).toBe('zh-CN')
+    // An explicit local choice (stored without the server-sync marker) is preserved.
+    i18n.setLocale('en')
+    localStorage.removeItem('solune.locale.synced')
+    i18n.applyLocalePreference('zh-CN')
+    expect(i18n.locale.value).toBe('en')
+    localStorage.clear()
+    i18n.setLocale('zh-CN')
+  })
+
   it('tolerates localStorage failures', async () => {
     const original = Storage.prototype.setItem
     Storage.prototype.setItem = vi.fn(() => {

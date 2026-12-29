@@ -7,6 +7,7 @@ import base64
 import contextlib
 import hashlib
 import io
+import ipaddress
 import json
 import secrets
 import shutil
@@ -322,8 +323,24 @@ class MarketplaceService:
         candidates.sort(key=lambda entry: parse_semver(str(entry["version"])), reverse=True)
         return candidates[0]
 
+    def _configured_market_hosts(self) -> set[str]:
+        settings = getattr(self.ctx, "settings", None)
+        hosts: set[str] = set()
+        for value in [
+            *(getattr(settings, "market_urls", None) or []),
+            *(getattr(settings, "market_mirrors", None) or []),
+        ]:
+            try:
+                host = httpx.URL(str(value)).host
+            except Exception:
+                continue
+            if host:
+                hosts.add(str(host).lower().rstrip("."))
+        return hosts
+
     async def _download_package(self, entry: dict[str, Any]) -> bytes:
         urls: list[str] = []
+        configured_hosts = self._configured_market_hosts()
 
         def _safe_url(raw: Any) -> str | None:
             text = str(raw or "").strip()
@@ -335,6 +352,23 @@ class MarketplaceService:
                 return None
             if parsed.scheme not in {"http", "https"} or not parsed.host:
                 raise MarketError(f"插件下载地址不支持该协议：{text[:120]}")
+            host = str(parsed.host).lower().rstrip(".")
+            restricted = host == "localhost" or host.endswith(".localhost")
+            if not restricted:
+                try:
+                    address = ipaddress.ip_address(host.strip("[]"))
+                except ValueError:
+                    address = None
+                if address is not None and (
+                    address.is_loopback
+                    or address.is_link_local
+                    or address.is_unspecified
+                    or address.is_multicast
+                    or address.is_reserved
+                ):
+                    restricted = True
+            if restricted and host not in configured_hosts:
+                raise MarketError(f"插件下载地址指向受限网络：{text[:120]}")
             return text
 
         direct = _safe_url(entry.get("download_url") or entry.get("url"))
@@ -357,27 +391,39 @@ class MarketplaceService:
         if not urls:
             raise MarketError("市场条目缺少下载地址")
         errors: list[str] = []
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=True) as client:
+        # Redirects are followed manually so every hop is revalidated against the private-network policy.
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=False) as client:
             for url in urls:
                 try:
-                    chunks: list[bytes] = []
-                    size = 0
-                    async with client.stream("GET", url) as response:
-                        if response.status_code != 200:
-                            errors.append(f"{url} → HTTP {response.status_code}")
-                            continue
-                        try:
-                            declared = int(response.headers.get("content-length") or 0)
-                        except (TypeError, ValueError):
-                            declared = 0
-                        if declared > MAX_ARCHIVE_BYTES:
-                            raise MarketError("插件包超过 20MB 大小限制")
-                        async for chunk in response.aiter_bytes():
-                            size += len(chunk)
-                            if size > MAX_ARCHIVE_BYTES:
+                    current = url
+                    for hop in range(4):
+                        chunks: list[bytes] = []
+                        size = 0
+                        async with client.stream("GET", current) as response:
+                            if response.status_code in {301, 302, 303, 307, 308}:
+                                location = response.headers.get("location")
+                                if not location or hop == 3:
+                                    raise MarketError("插件下载重定向次数过多")
+                                target = _safe_url(str(httpx.URL(current).join(location)))
+                                if not target:
+                                    raise MarketError("插件下载重定向地址无效")
+                                current = target
+                                continue
+                            if response.status_code != 200:
+                                errors.append(f"{url} → HTTP {response.status_code}")
+                                break
+                            try:
+                                declared = int(response.headers.get("content-length") or 0)
+                            except (TypeError, ValueError):
+                                declared = 0
+                            if declared > MAX_ARCHIVE_BYTES:
                                 raise MarketError("插件包超过 20MB 大小限制")
-                            chunks.append(chunk)
-                    return b"".join(chunks)
+                            async for chunk in response.aiter_bytes():
+                                size += len(chunk)
+                                if size > MAX_ARCHIVE_BYTES:
+                                    raise MarketError("插件包超过 20MB 大小限制")
+                                chunks.append(chunk)
+                            return b"".join(chunks)
                 except MarketError:
                     raise
                 except Exception as exc:

@@ -72,6 +72,26 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
+  function handlePlaybackFailure(el: HTMLAudioElement) {
+    destroyHls()
+    stopReporting()
+    stopPreviousSession()
+    playing.value = false
+    loading.value = false
+    loadedTrack = null
+    pauseReportTrack = null
+    skipPauseProgressOnce = false
+    el.removeAttribute('src')
+    try {
+      el.load()
+    } catch {
+      /* ignore */
+    }
+    setMediaPlaybackState('none')
+    setMediaPosition(null)
+    useUiStore().toast(t('无法播放这首歌'), 'error')
+  }
+
   function setAudioSource(el: HTMLAudioElement, rawUrl: string) {
     destroyHls()
     el.removeAttribute('src')
@@ -86,11 +106,7 @@ export const usePlayerStore = defineStore('player', () => {
       if (events?.ERROR && typeof (instance as any).on === 'function') {
         ;(instance as any).on(events.ERROR, (_event: unknown, data: any) => {
           if (data?.fatal && hls === instance) {
-            destroyHls()
-            playing.value = false
-            loading.value = false
-            setMediaPlaybackState('none')
-            useUiStore().toast(t('无法播放这首歌'), 'error')
+            handlePlaybackFailure(el)
           }
         })
       }
@@ -213,11 +229,7 @@ export const usePlayerStore = defineStore('player', () => {
     })
     el.addEventListener('error', () => {
       if (el.getAttribute('src') || hls) {
-        destroyHls()
-        playing.value = false
-        loading.value = false
-        setMediaPlaybackState('none')
-        useUiStore().toast(t('无法播放这首歌'), 'error')
+        handlePlaybackFailure(el)
       }
     })
     audio = el

@@ -44,6 +44,7 @@ const loadingMore = ref(false)
 const busy = ref<Record<string, boolean>>({})
 const hasMore = computed(() => entries.value.length < total.value)
 let loadSeq = 0
+let reviewOffset = 0
 
 function isBusy(key: string): boolean {
   return !!busy.value[key]
@@ -95,6 +96,7 @@ async function load() {
     if (seq !== loadSeq) return
     entries.value = res.items
     total.value = res.total
+    reviewOffset = entries.value.length
     error.value = ''
   } catch (e) {
     if (seq !== loadSeq) return
@@ -133,6 +135,7 @@ async function refreshKeeping() {
     }
     entries.value = collected
     total.value = nextTotal
+    reviewOffset = offset
   } catch (e) {
     if (seq === loadSeq) message.error(errorText(e))
   } finally {
@@ -148,13 +151,30 @@ async function loadMore() {
   const seq = ++loadSeq
   loadingMore.value = true
   try {
-    const res = await api('/admin/review', { query: { limit: 50, offset: entries.value.length } })
-    if (seq !== loadSeq) return
-    const existing = new Set(entries.value.map((entry) => entry.item.id))
-    const incoming = (res.items || []).filter((entry: Entry) => !existing.has(entry.item.id))
-    entries.value = [...entries.value, ...incoming]
-    total.value = res.total ?? entries.value.length
-    if (!incoming.length) total.value = entries.value.length
+    let offset = reviewOffset
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const res = await api('/admin/review', { query: { limit: 50, offset } })
+      if (seq !== loadSeq) return
+      const batch: Entry[] = Array.isArray(res.items) ? res.items : []
+      const serverTotal = typeof res.total === 'number' ? res.total : total.value
+      total.value = serverTotal
+      offset += batch.length
+      reviewOffset = offset
+      if (!batch.length) {
+        total.value = entries.value.length
+        break
+      }
+      const existing = new Set(entries.value.map((entry) => entry.item.id))
+      const incoming = batch.filter((entry) => entry.item && !existing.has(entry.item.id))
+      if (incoming.length) {
+        entries.value = [...entries.value, ...incoming]
+        break
+      }
+      if (offset >= serverTotal) {
+        total.value = entries.value.length
+        break
+      }
+    }
   } catch (e) {
     if (seq === loadSeq) message.error(errorText(e))
   } finally {

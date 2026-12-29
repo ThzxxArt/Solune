@@ -200,6 +200,8 @@ describe('focusable elements and spatial navigation', () => {
       <button id="btn-hidden">hidden</button>
       <button id="btn-none" style="display: none">none</button>
       <button id="btn-vis" style="visibility: hidden">vis</button>
+      <button id="btn-ghost" style="opacity: 0">ghost</button>
+      <button id="btn-inert" style="pointer-events: none">inert</button>
     `
     document.body.appendChild(root)
     const ids = focusableElements(root).map((el) => el.id)
@@ -480,6 +482,13 @@ describe('installTvNavigation', () => {
     applyTvPreference(false)
     expect(isTvMode()).toBe(true)
     localStorage.removeItem('solune.tv')
+    setTvMode(false)
+    // A previously synced account value follows later account changes.
+    setTvMode(true)
+    applyTvPreference(false)
+    expect(isTvMode()).toBe(false)
+    applyTvPreference(true)
+    expect(isTvMode()).toBe(true)
     setTvMode(false)
     // Explicit query parameter wins.
     window.history.replaceState({}, '', '/?tv=0')

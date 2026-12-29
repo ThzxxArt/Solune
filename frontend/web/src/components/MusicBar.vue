@@ -32,8 +32,9 @@ function onMediaKey(event: Event) {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || !player.expanded) return
+  if (event.key !== 'Escape' || event.defaultPrevented || !player.expanded) return
   event.preventDefault()
+  event.stopPropagation()
   player.expanded = false
 }
 

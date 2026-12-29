@@ -101,6 +101,8 @@ function handleNav(event: KeyboardEvent) {
     if (items.value[active.value]) openItem(items.value[active.value])
     else submit()
   } else if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
     close()
   }
 }
@@ -120,14 +122,21 @@ function onGlobalKey(event: KeyboardEvent) {
     return
   }
   if (!ui.paletteOpen || event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Escape') {
+    // Capture phase ensures the topmost search palette consumes Escape before player/onboarding layers.
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    close()
+    return
+  }
   const target = event.target instanceof Element ? event.target : null
   if (event.key === 'Enter' && target?.closest('button, a, [role="button"]')) return
   handleNav(event)
 }
 
-onMounted(() => window.addEventListener('keydown', onGlobalKey))
+onMounted(() => window.addEventListener('keydown', onGlobalKey, true))
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onGlobalKey)
+  window.removeEventListener('keydown', onGlobalKey, true)
   window.clearTimeout(debounce)
   debounce = undefined
   querySeq += 1

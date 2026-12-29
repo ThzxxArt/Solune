@@ -106,7 +106,9 @@ def to_sort_title(title: str) -> str:
     except Exception:
         parts = [title]
     joined = " ".join(p.lower() for p in parts if p and p.strip())
-    return joined.strip() or title.lower()
+    # Pinyin expansion can exceed the database column width (512); truncate deterministically so
+    # SQLite and PostgreSQL behave identically for very long CJK titles.
+    return (joined.strip() or str(title or "").lower())[:512]
 
 
 def pinyin_index(text: str) -> tuple[str, str]:

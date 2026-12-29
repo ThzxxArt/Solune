@@ -137,11 +137,14 @@ def _audit(
     detail: dict[str, Any] | None = None,
     request: Request | None = None,
 ) -> None:
+    # ``audit_logs.target`` is VARCHAR(255) while item titles may be 512 characters; truncate
+    # centrally so PostgreSQL never rejects an otherwise valid admin action at commit time.
+    safe_target = str(target)[:255] if target is not None else None
     db.add(
         AuditLog(
             actor_id=user.id if user else None,
-            action=action,
-            target=target,
+            action=str(action)[:64],
+            target=safe_target,
             detail=detail or {},
             ip=client_ip(request) if request else None,
         )
@@ -931,7 +934,7 @@ async def admin_review_queue(
             await db.execute(
                 select(MediaItem)
                 .where(MediaItem.status == "needs_review", MediaItem.deleted_at.is_(None))
-                .order_by(MediaItem.updated_at.desc())
+                .order_by(MediaItem.updated_at.desc(), MediaItem.id.desc())
                 .limit(limit)
                 .offset(offset)
             )
@@ -1127,7 +1130,7 @@ async def admin_list_items(
             await db.execute(
                 select(MediaItem)
                 .where(*conditions)
-                .order_by(MediaItem.updated_at.desc())
+                .order_by(MediaItem.updated_at.desc(), MediaItem.id.desc())
                 .limit(page_size)
                 .offset((page - 1) * page_size)
             )
@@ -1510,7 +1513,9 @@ async def admin_audit_logs(
     rows = (
         (
             await db.execute(
-                rows_stmt.order_by(AuditLog.created_at.desc()).limit(page_size).offset((page - 1) * page_size)
+                rows_stmt.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+                .limit(page_size)
+                .offset((page - 1) * page_size)
             )
         )
         .scalars()

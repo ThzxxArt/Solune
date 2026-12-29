@@ -3,14 +3,14 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NForm, NFormItem, NInput, NModal, NPopconfirm, NProgress, NSelect, NTag } from 'naive-ui'
 import { FolderOpen, FolderPlus, Plus, RefreshCw, ScanLine, SquarePen, Trash2, X } from 'lucide-vue-next'
 import { api, errorText } from '@/lib/api'
-import { t } from '@/lib/i18n'
+import { isEnglish, t } from '@/lib/i18n'
 import { message } from '@/ui'
 
 interface LibraryItem {
   id: string
   name: string
   kind: string
-  kindInfo?: { label?: string; icon?: string; accent?: string; description?: string } | null
+  kindInfo?: { label?: string; labelEn?: string; icon?: string; accent?: string; description?: string } | null
   itemCount: number
   fileCount?: number
   paths?: { id: string; rootPath: string; exclude: string[]; storageId?: string }[]
@@ -45,7 +45,17 @@ const form = reactive<{
 })
 let timer: number | undefined
 
-const kindOptions = computed(() => kinds.value.map((k) => ({ label: `${k.label} · ${k.description || k.kind}`, value: k.kind })))
+function kindLabel(kind: { label?: string; labelEn?: string } | null | undefined, fallback = ''): string {
+  if (!kind) return fallback
+  return (isEnglish.value ? kind.labelEn || kind.label : kind.label) || fallback
+}
+
+const kindOptions = computed(() =>
+  kinds.value.map((k) => ({
+    label: `${kindLabel(k, k.kind)} · ${t(k.description || k.kind)}`,
+    value: k.kind,
+  })),
+)
 const storageOptions = computed(() =>
   storages.value.map((s) => {
     const base = s.pluginId === 'local' ? t('{name}（本地）', { name: s.name }) : `${s.name} · ${s.pluginId}`
@@ -89,32 +99,42 @@ function splitPatterns(text: string): string[] {
 }
 
 let loadSeq = 0
+let inFlight: Promise<void> | null = null
 
 async function load(silent = false) {
+  if (silent && typeof document !== 'undefined' && document.hidden) return
   const seq = ++loadSeq
   if (!silent) loading.value = true
+  const promise = (async () => {
+    try {
+      const res = await api('/admin/libraries')
+      if (seq !== loadSeq) return
+      items.value = res.items
+      kinds.value = res.kinds
+      storages.value = res.storages || []
+      error.value = ''
+      refreshError.value = ''
+    } catch (e) {
+      if (seq !== loadSeq) return
+      const text = errorText(e)
+      if (!silent || !items.value.length) error.value = text
+      else refreshError.value = text
+    } finally {
+      if (seq === loadSeq) loading.value = false
+    }
+  })()
+  inFlight = promise
   try {
-    const res = await api('/admin/libraries')
-    if (seq !== loadSeq) return
-    items.value = res.items
-    kinds.value = res.kinds
-    storages.value = res.storages || []
-    error.value = ''
-    refreshError.value = ''
-  } catch (e) {
-    if (seq !== loadSeq) return
-    const text = errorText(e)
-    if (!silent || !items.value.length) error.value = text
-    else refreshError.value = text
+    await promise
   } finally {
-    if (seq === loadSeq) loading.value = false
+    if (inFlight === promise) inFlight = null
   }
 }
 
 onMounted(() => {
   void load()
   timer = window.setInterval(() => {
-    if (items.value.some((lib) => lib.scanJob)) void load(true)
+    if (!inFlight && items.value.some((lib) => lib.scanJob)) void load(true)
   }, 2500)
 })
 onBeforeUnmount(() => {
@@ -267,7 +287,7 @@ function scanPercent(job: any): number {
           <div class="lib-card__title">
             <h3>{{ lib.name }}</h3>
             <div class="lib-card__tags">
-              <n-tag size="small" :bordered="false" :color="{ color: 'rgba(246,182,75,0.14)', textColor: '#ffd98f' }">{{ lib.kindInfo?.label || lib.kind }}</n-tag>
+              <n-tag size="small" :bordered="false" :color="{ color: 'rgba(246,182,75,0.14)', textColor: '#ffd98f' }">{{ kindLabel(lib.kindInfo, lib.kind) }}</n-tag>
               <span class="muted">{{ t('{count} 部作品 · {files} 个文件', { count: lib.itemCount, files: lib.fileCount || 0 }) }}</span>
             </div>
           </div>

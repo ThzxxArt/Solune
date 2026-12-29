@@ -179,6 +179,9 @@ const trackList = computed<Track[]>(() =>
 let loadSeq = 0
 let seasonSeq = 0
 let subscriptionSeq = 0
+let favoriteOpSeq = 0
+let subscriptionOpSeq = 0
+let posterOpSeq = 0
 let collectionsSeq = 0
 let collectionOpSeq = 0
 let childMoreSeq = 0
@@ -280,8 +283,12 @@ async function load(id: string) {
   seasonDetail.value = null
   seasonError.value = ''
   loadingMoreChildren.value = false
+  favoriteOpSeq += 1
+  subscriptionOpSeq += 1
+  posterOpSeq += 1
   favoriteBusy.value = false
   subscriptionBusy.value = false
+  posterDownloadBusy.value = false
   childMoreSeq += 1
   subscriptionSeq += 1
   subscription.value = false
@@ -302,9 +309,13 @@ async function load(id: string) {
           return Number(extra.watchedCount || 0) > 0 && Number(extra.watchedCount || 0) < Number(extra.episodeCount || 0)
         }) || kids[0]
       seasonId.value = preferred.id
+      // Render the main item immediately and let the season area show its own local skeleton.
+      loading.value = false
+      void loadSimilar(res.item)
       await loadSeason(preferred.id)
+    } else {
+      void loadSimilar(res.item)
     }
-    void loadSimilar(res.item)
   } catch (e) {
     if (seq !== loadSeq) return
     error.value = errorMessage(e)
@@ -329,6 +340,7 @@ async function loadSubscription(current: Item) {
 async function toggleSubscription() {
   const current = item.value
   if (!current || subscriptionBusy.value) return
+  const op = ++subscriptionOpSeq
   subscriptionBusy.value = true
   // Invalidate an in-flight initial subscription lookup so it cannot overwrite this toggle.
   subscriptionSeq += 1
@@ -336,17 +348,21 @@ async function toggleSubscription() {
   try {
     if (next) {
       await api('/me/subscriptions', { method: 'POST', body: { seriesId: current.id } })
-      if (item.value?.id === current.id) subscription.value = true
-      ui.toast(t('已追更，新剧集入库时会通知你'), 'success', 2200)
+      if (item.value?.id === current.id) {
+        subscription.value = true
+        ui.toast(t('已追更，新剧集入库时会通知你'), 'success', 2200)
+      }
     } else {
       await api(`/me/subscriptions/${current.id}`, { method: 'DELETE' })
-      if (item.value?.id === current.id) subscription.value = false
-      ui.toast(t('已取消追更'), 'info', 1600)
+      if (item.value?.id === current.id) {
+        subscription.value = false
+        ui.toast(t('已取消追更'), 'info', 1600)
+      }
     }
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (item.value?.id === current.id) ui.toast(errorMessage(e), 'error')
   } finally {
-    subscriptionBusy.value = false
+    if (op === subscriptionOpSeq) subscriptionBusy.value = false
   }
 }
 
@@ -362,19 +378,24 @@ async function openPoster() {
 }
 
 async function downloadPoster() {
-  if (!item.value || posterDownloadBusy.value) return
+  const current = item.value
+  if (!current || posterDownloadBusy.value) return
+  const op = ++posterOpSeq
+  const url = posterUrl.value
+  const filename = `solune-${current.title}-poster.jpg`
   posterDownloadBusy.value = true
   try {
-    const res = await fetch(posterUrl.value, { credentials: 'include' })
+    const res = await fetch(url, { credentials: 'include' })
     if (!res.ok) throw new Error(t('下载海报失败'))
     const blob = await res.blob()
-    const result = await saveBlob(`solune-${item.value.title}-poster.jpg`, 'image/jpeg', blob)
+    if (op !== posterOpSeq) return
+    const result = await saveBlob(filename, 'image/jpeg', blob)
     if (result === 'native') ui.toast(t('已打开保存窗口'), 'success', 1800)
     else if (result === 'cancelled') ui.toast(t('已取消保存'), 'info', 1800)
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (op === posterOpSeq) ui.toast(errorMessage(e), 'error')
   } finally {
-    posterDownloadBusy.value = false
+    if (op === posterOpSeq) posterDownloadBusy.value = false
   }
 }
 
@@ -562,16 +583,19 @@ async function createCollectionAndAdd() {
 async function toggleFavorite() {
   const current = item.value
   if (!current || favoriteBusy.value) return
+  const op = ++favoriteOpSeq
   const next = !current.favorite
   favoriteBusy.value = true
   try {
     await api(`/items/${current.id}/favorite`, { method: next ? 'POST' : 'DELETE' })
-    if (item.value?.id === current.id) item.value.favorite = next
-    ui.toast(next ? t('已加入收藏') : t('已取消收藏'), 'success', 1800)
+    if (item.value?.id === current.id) {
+      item.value.favorite = next
+      ui.toast(next ? t('已加入收藏') : t('已取消收藏'), 'success', 1800)
+    }
   } catch (e) {
-    ui.toast(errorMessage(e), 'error')
+    if (item.value?.id === current.id) ui.toast(errorMessage(e), 'error')
   } finally {
-    favoriteBusy.value = false
+    if (op === favoriteOpSeq) favoriteBusy.value = false
   }
 }
 
@@ -602,18 +626,20 @@ function goBack() {
 }
 
 function onModalKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
+  if (event.key !== 'Escape' || event.defaultPrevented) return
   if (collectionsOpen.value) {
     collectionsOpen.value = false
     event.preventDefault()
+    event.stopImmediatePropagation()
   } else if (posterOpen.value) {
     posterOpen.value = false
     event.preventDefault()
+    event.stopImmediatePropagation()
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onModalKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onModalKeydown))
+onMounted(() => window.addEventListener('keydown', onModalKeydown, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', onModalKeydown, true))
 
 </script>
 

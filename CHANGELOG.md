@@ -2,6 +2,27 @@
 
 本项目的所有重要变更都会记录在此文件中，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.25] - 2026-12-29
+
+安全边界、扫描 / 播放健壮性与前端轮询一致性版本：聚焦访问令牌与改密 / 重置强绑定、市场下载与投屏发现的受限网络防护、扫描器损坏媒体拒绝与外挂字幕同步批量 SQL 化、跨数据库字段截断、SQLite / PostgreSQL 稳定排序、事件总线同步处理器线程化超时，以及 WebDAV 非根路径、AI 编号 WebVTT 切块、SDK 排除规则 / 下载锁、原生壳超时与 iOS 主线程访问修复；同步修复管理侧轮询互相淘汰、播放器错误未收尾、详情页季加载阻塞整页、语言 / TV 偏好单向锁死、覆盖层 Escape 冲突、轮播可访问性与管理端英文类型标签；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。
+
+### 修复与增强
+
+- **认证与安全边界**：访问令牌新增由密码哈希派生的 `pwd` 声明，自助改密或管理员重置密码后旧 Access Token 立即失效（未携带声明的旧令牌仍按原有效期兼容）；插件市场下载拒绝未配置的 loopback / link-local / 未指定 / 组播 / 保留地址并只允许配置的市场源主机，关闭自动重定向并逐跳重新校验受限网络策略；DLNA 投屏发现拒绝指向本机 / 链路本地 / 云元数据地址的 `LOCATION`，设备描述抓取增加 5 秒总截止时间避免慢响应长期占用发现锁。
+- **扫描与跨数据库一致性**：新扫描文件在 ffprobe 不可读或图片无法解析时直接记为失败且不入库，避免损坏媒体永久成为空编码条目；外挂字幕同步合并为单次会话 + 每 400 项分批查询并按内存比对增删；`to_sort_title()` 截断到 512 字符，审计日志 `target` 截断到 255 字符 / `action` 64 字符，避免 PostgreSQL 超长写入失败；待确认队列、管理条目、任务与审计日志排序增加 `id` 第二排序键，保证相同时间戳下分页稳定；`run_ffprobe()` 解析阶段同样限制最多 128 条流；片头片尾章节解析拒绝 `NaN` / 无穷大 / 负起始时间。
+- **事件总线、助手与一起看**：`EventBus` 的同步处理器改到工作线程执行并纳入单项超时，异常同步回调不再阻塞事件循环；AI 自然语言搜索本地回退仅识别独立年份（保留「2001太空漫游」等片名中的数字，不再过度剥离「的」），并在移除年份短语后清理悬空的「的」；`PartyManager` 增加每用户最多 20 个房间配额，防止单账号创建未连接房间耗尽全局容量。
+- **插件、SDK 与原生端**：WebDAV 非根目录 `_root_url()` 补全结尾 `/`，避免 PROPFIND 重定向与相对 `href` 解析到父目录；SDK 含 `/` 的排除规则同时匹配其全部后代路径（修复远程扁平遍历），下载路径锁改为引用计数在有等待者归零后自动回收；AI 字幕切块支持带数字编号的标准 WebVTT cue，续块保留编号与时间轴且不再产生只有表头的空块；OpenSubtitles JWT 缓存键绑定 `base_url` / API Key / 用户名 / 密码摘要，切换账号或镜像后不会复用旧令牌；原生壳 `probeServer()` 以 `Promise.race` 强制超时，即使旧 WebView 无 `AbortController` 或 `fetch` 忽略 abort 也不会永久卡住；iOS 插件统一经 `soluneOnMain` 在主队列读取 `WKWebView.url`，服务器 URL 归一化折叠重复斜杠并按路径段比较页面归属。
+- **用户侧前端**：播放器 HLS 致命错误与 `<audio>` 错误统一收尾，停止进度上报定时器、停止活跃播放会话、清除失效媒体源并重置状态；`DetailView` 剧集首屏在季请求返回前即渲染主视觉与标题（季区域使用本地骨架屏），收藏 / 追更 / 海报下载增加操作令牌并捕获下载标题与 URL，Escape 捕获阶段关闭弹窗并阻止下层浮层同时关闭；语言与 TV 模式记录服务端同步标记，已同步设备会跟随账号后续变更而显式本机选择仍保留；`library` store 新增原子 `reload()`（失败保留旧导航数据），`AppShell` 加载失败显示重试入口并响应 `online`，家长控制更新失败提示；`HeroCarousel` 支持焦点 / 页面隐藏 / 减少动态偏好实时暂停并提供显式暂停按钮，`Row` / Hero 箭头在 `:focus-within` / `:focus-visible` 显示；TV `focusableElements()` 过滤 `opacity:0` 与 `pointer-events:none` 元素；`SearchPalette` 在捕获阶段消费 Escape 避免与音乐 / 引导浮层冲突，`MusicBar` / `OnboardingTour` / `PhotoLightbox` 增加 `defaultPrevented` 与传播保护；`party` store 仅在连接稳定 30 秒后重置重连退避。
+- **管理侧前端**：`DashboardView` / `LibrariesView` / `LayoutView` 定时轮询在上一次请求未完成时跳过，避免慢响应持续被新请求淘汰导致界面永不更新，手动刷新仍保留序号丢弃过期结果；`ReviewView` 使用独立翻页偏移追踪并跳过重复页、分页全为重复项时不再提前隐藏「加载更多」；`LibrariesView` 英文界面使用 `labelEn` 与英文类型描述；管理侧 i18n 同步标记与用户侧一致。
+- **兼容与测试**：73 个源码版本标记同步为 `0.1.25`（Android `versionCode 26` / iOS `CURRENT_PROJECT_VERSION 26`、三份 Logo、锁文件与 compose 默认标签），不新增数据库迁移或破坏性 API；新增 `backend/tests/test_v0125_kernel_plugin_improvements.py` 16 项回归测试，新增 / 更新 Web 7 项与管理侧 6 项 Vitest 用例，并更新版本契约断言。
+
+### 版本与质量
+
+- **版本**：73 个源码版本标记、三份品牌 Logo 版本徽章、`uv.lock` 24 个 workspace 成员、`Cargo.lock` 的 `solune-desktop` 与三个 `package-lock.json` 统一升级为 `0.1.25`；Android `versionCode 26` / `versionName 0.1.25`，iOS `CURRENT_PROJECT_VERSION 26` / `MARKETING_VERSION 0.1.25`；`deploy/compose.yaml` 默认标签升级为 `0.1.25`。
+- **测试**：后端 456 项 pytest（38 文件）、前端 728 项 Vitest（Web 520 + Admin 208）、72 项 Playwright E2E / 视觉 / 验收 / 原生壳测试、456 项真实服务器系统测试通过；完整本地与发布验证记录见 `docs/测试报告.md`。
+
+[0.1.25]: https://github.com/ThzxxArt/Solune/releases/tag/v0.1.25
+
 ## [0.1.24] - 2026-12-28
 
 批处理、并发健壮性与前端交互一致性版本：聚焦扫描追更 / 相册封面 / FTS 清理 / 后台总览的批量 SQL 化与 ffmpeg 探测缓存、片头片尾检测与弹幕 / 字幕挂载并发去重、115 / WebDAV 远程存储边界、AI 字幕翻译与 TMDB 多季并发，以及播放器 / 一起看 / 短视频 / 管理后台分页与多语言切换、鉴权刷新、TV 对话框作用域、相册灯箱与音乐浮层的交互竞态和可访问性修复；保持 `solune_api = 1.0` / SDK `API_VERSION = "1.0"` 兼容性不变。

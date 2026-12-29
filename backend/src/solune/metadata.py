@@ -734,7 +734,7 @@ class MetadataService:
             return None
         current = str(url)
         headers = {
-            "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.24; +https://github.com/ThzxxArt/Solune)"
+            "User-Agent": "Mozilla/5.0 (compatible; Solune/0.1.25; +https://github.com/ThzxxArt/Solune)"
         }
         try:
             async with httpx.AsyncClient(

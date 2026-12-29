@@ -29,6 +29,7 @@ export const usePartyStore = defineStore('party', () => {
   let syncHandler: SyncHandler | null = null
   let pendingOpen: { resolve: (ok: boolean) => void; timer: number; seq: number } | null = null
   let reconnectTimer: number | undefined
+  let stabilityTimer: number | undefined
   let reconnectAttempts = 0
   let terminalCode = 0
   let openSeq = 0
@@ -129,9 +130,17 @@ export const usePartyStore = defineStore('party', () => {
     }
   }
 
+  function clearStabilityTimer() {
+    if (stabilityTimer !== undefined) {
+      window.clearTimeout(stabilityTimer)
+      stabilityTimer = undefined
+    }
+  }
+
   function closeSocket(resetBackoff = true) {
     openSeq += 1
     settlePending(false)
+    clearStabilityTimer()
     if (resetBackoff) clearReconnect(true)
     if (ws) {
       discardSocket(ws)
@@ -148,6 +157,7 @@ export const usePartyStore = defineStore('party', () => {
     const seq = ++openSeq
     // Any previous handshake / socket is superseded by this attempt.
     settlePending(false)
+    clearStabilityTimer()
     if (ws) {
       discardSocket(ws)
       ws = null
@@ -187,6 +197,7 @@ export const usePartyStore = defineStore('party', () => {
     }
     socket.onclose = (event) => {
       if (ws !== socket) return
+      clearStabilityTimer()
       ws = null
       connected.value = false
       closeCode = Number((event as CloseEvent | undefined)?.code || 0)
@@ -219,7 +230,13 @@ export const usePartyStore = defineStore('party', () => {
           return
         }
         connected.value = true
-        reconnectAttempts = 0
+        // Only a connection that stays healthy resets exponential backoff; an accept-then-close
+        // loop otherwise falls back to a 1s reconnect storm forever.
+        clearStabilityTimer()
+        stabilityTimer = window.setTimeout(() => {
+          stabilityTimer = undefined
+          if (ws === socket && connected.value) reconnectAttempts = 0
+        }, 30000)
         settlePending(true, seq)
         if (reconnecting) socket.send(JSON.stringify({ type: 'sync_request' }))
       }

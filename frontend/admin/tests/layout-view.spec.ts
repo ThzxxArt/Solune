@@ -164,6 +164,24 @@ describe('LayoutView.vue', () => {
     expect(mockApi).toHaveBeenCalledTimes(1)
   })
 
+  it('skips silent timer refreshes while a badge request is already in flight', async () => {
+    const pending: Array<(value: any) => void> = []
+    mockApi.mockImplementation(() => new Promise((resolve) => pending.push(resolve)))
+    const wrapper = mountLayout()
+    expect(pending).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(pending).toHaveLength(1)
+    pending[0]({ stats: { reviewPending: 2 }, jobs: [] })
+    await flushPromises()
+    await wrapper.find('.admin-top__actions button').trigger('click')
+    expect(pending).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(pending).toHaveLength(2)
+    pending[1]({ stats: { reviewPending: 3 }, jobs: [] })
+    await flushPromises()
+    expect(wrapper.find('.admin-nav__badge.review').text()).toBe('3')
+  })
+
   it('logs out from the popconfirm and navigates to login', async () => {
     const auth = useAuthStore()
     auth.user = { id: 'u1', username: 'root', displayName: 'Root', role: 'admin' }

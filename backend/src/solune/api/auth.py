@@ -111,7 +111,13 @@ async def _issue_tokens(
     response: Response,
     device_name: str = "",
 ) -> dict[str, Any]:
-    access = create_access_token(ctx.secret, user.id, user.role, ctx.settings.access_token_minutes)
+    access = create_access_token(
+        ctx.secret,
+        user.id,
+        user.role,
+        ctx.settings.access_token_minutes,
+        password_hash=user.password_hash,
+    )
     raw_refresh, refresh_hash = new_refresh_token()
     now = utcnow()
     # Keep the refresh-token table bounded: expired or already-revoked rows can never be used again.

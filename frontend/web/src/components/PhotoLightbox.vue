@@ -31,7 +31,9 @@ function go(delta: number) {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (event.defaultPrevented) return
     event.preventDefault()
+    event.stopPropagation()
     emit('close')
   } else if (event.key === 'ArrowLeft') {
     event.preventDefault()

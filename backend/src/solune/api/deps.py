@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..context import AppContext
 from ..models import ApiKey, User, as_utc, utcnow
-from ..security import decode_access_token, hash_token
+from ..security import decode_access_token, hash_token, password_binding
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -72,6 +72,12 @@ async def user_from_token(db: AsyncSession, ctx: AppContext, token: str | None) 
         return None
     user = await db.get(User, str(payload["sub"]))
     if user is None or user.disabled:
+        return None
+    # Tokens issued after v0.1.25 carry a password-state binding so resetting/changing the password
+    # invalidates previously issued access tokens immediately instead of waiting for JWT expiry.
+    # Legacy tokens without the claim remain accepted until they expire.
+    binding = payload.get("pwd")
+    if binding is not None and str(binding) != password_binding(user.password_hash):
         return None
     return user
 

@@ -6,6 +6,7 @@ import viewsBDict from './locales/views-b'
 export type Locale = 'zh-CN' | 'en'
 
 const STORAGE_KEY = 'solune.locale'
+const SYNCED_KEY = 'solune.locale.synced'
 
 function detectLocale(): Locale {
   try {
@@ -35,6 +36,7 @@ export function setLocale(next: Locale) {
   locale.value = next
   try {
     localStorage.setItem(STORAGE_KEY, next)
+    localStorage.setItem(SYNCED_KEY, next)
   } catch {
     /* ignore */
   }
@@ -47,15 +49,24 @@ export function toggleLocale() {
   setLocale(locale.value === 'en' ? 'zh-CN' : 'en')
 }
 
-/** Apply the account-level language preference on a fresh device (never overrides an explicit local choice). */
+/**
+ * Apply the account-level language preference. A stored value that was written by an explicit
+ * local choice is respected, while a previously server-synced value tracks later account changes.
+ */
 export function applyLocalePreference(value?: unknown): void {
   if (value !== 'en' && value !== 'zh-CN') return
   try {
-    if (localStorage.getItem(STORAGE_KEY)) return
+    const stored = localStorage.getItem(STORAGE_KEY)
+    const synced = localStorage.getItem(SYNCED_KEY)
+    if (stored === value) {
+      if (synced !== value) localStorage.setItem(SYNCED_KEY, value)
+      return
+    }
+    if (stored !== null && synced !== stored) return
+    setLocale(value)
   } catch {
-    return
+    setLocale(value)
   }
-  setLocale(value)
 }
 
 export function t(text: string, params?: Record<string, string | number>): string {

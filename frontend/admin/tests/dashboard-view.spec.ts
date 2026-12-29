@@ -33,7 +33,7 @@ function fullOverview(overrides: Record<string, any> = {}) {
       ...(overrides.stats || {}),
     },
     system: {
-      version: '0.1.24',
+      version: '0.1.25',
       uptimeSeconds: 3660,
       ffmpeg: true,
       dataDir: '/data/solune',
@@ -86,6 +86,22 @@ describe('DashboardView.vue', () => {
   afterEach(() => {
     for (const wrapper of mountedWrappers.splice(0)) wrapper.unmount()
     vi.useRealTimers()
+  })
+
+  it('skips overlapping silent polling while the initial request is still pending', async () => {
+    let resolveData!: (value: any) => void
+    mockApi.mockImplementationOnce(() => new Promise((resolve) => (resolveData = resolve)))
+    const wrapper = mountDashboard()
+    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(mockApi).toHaveBeenCalledTimes(1)
+    resolveData(fullOverview())
+    await flushPromises()
+    expect(wrapper.text()).toContain('条目总数')
+    mockApi.mockResolvedValueOnce(fullOverview())
+    await vi.advanceTimersByTimeAsync(6_000)
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(2)
   })
 
   it('shows loading panel while data is pending', async () => {

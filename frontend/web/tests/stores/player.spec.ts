@@ -793,14 +793,47 @@ describe('usePlayerStore', () => {
     await player.close()
     expect(hls.destroyed).toBe(true)
 
-    // Fatal hls.js errors reset playback state and surface a toast.
+    // Fatal hls.js errors reset playback state, stop the active session and surface a toast.
     await player.playQueue([t1], 0)
     const nextHls = hlsState.FakeHls.instances[1]
     expect(nextHls).toBeTruthy()
+    apiCalls.length = 0
     nextHls.emit('hlsError', {}, { fatal: true })
+    await flushAsync()
     expect(nextHls.destroyed).toBe(true)
     expect(player.playing).toBe(false)
+    expect(player.loading).toBe(false)
     expect(toastSpy).toHaveBeenCalledWith('无法播放这首歌', 'error')
+    expect(apiCalls.some((c) => c.path === '/playback/sessions/pb-hls/stop')).toBe(true)
+    apiCalls.length = 0
+    vi.advanceTimersByTime(30_000)
+    await Promise.resolve()
+    expect(apiCalls.some((c) => c.path === '/playback/progress')).toBe(false)
+  })
+
+  it('stops progress reporting and active transcode session when audio playback errors', async () => {
+    mockedApi.mockImplementation(async (path: string, options?: any) => {
+      apiCalls.push({ path, options })
+      if (path === '/playback/decide') {
+        return { url: 'https://media.test/t1.mp3', playbackId: 'pb-audio', mode: 'remux' }
+      }
+      return {}
+    })
+    const player = usePlayerStore(pinia)
+    await player.playQueue([t1], 0)
+    const audio = lastAudio()
+    audio.currentTime = 12
+    apiCalls.length = 0
+    audio.emit('error')
+    await flushAsync()
+    expect(player.playing).toBe(false)
+    expect(player.loading).toBe(false)
+    expect(audio.getAttribute('src')).toBeNull()
+    expect(apiCalls.some((c) => c.path === '/playback/sessions/pb-audio/stop')).toBe(true)
+    apiCalls.length = 0
+    vi.advanceTimersByTime(30_000)
+    await Promise.resolve()
+    expect(apiCalls.some((c) => c.path === '/playback/progress')).toBe(false)
   })
 
   it('tolerates missing token/duration combinations in progress', async () => {

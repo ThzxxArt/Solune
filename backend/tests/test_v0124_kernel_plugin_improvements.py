@@ -1,4 +1,4 @@
-"""v0.1.24 batching, concurrency and state-consistency regression tests."""
+"""v0.1.25 batching, concurrency and state-consistency regression tests."""
 
 from __future__ import annotations
 
@@ -858,5 +858,6 @@ def test_ios_clear_server_requires_local_shell_page_contract() -> None:
     marker = ios.index("func clearServer")
     end = ios.index("func openSetup", marker)
     block = ios[marker:end]
-    assert "soluneIsLocalShellPage(webView?.url)" in block
+    assert "soluneOnMain { self.webView?.url }" in block
+    assert "soluneIsLocalShellPage(pageUrl)" in block
     assert "solunePageAllowed" not in block

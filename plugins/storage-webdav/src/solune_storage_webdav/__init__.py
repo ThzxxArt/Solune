@@ -218,7 +218,9 @@ class WebdavBackend(RemoteCacheBackend):
             return raw.rstrip("/") + "/"
         normalized = _normalized_url_path("/" + raw.lstrip("/"))
         relative = normalized.lstrip("/")
-        return f"{self.url}/{relative}" if relative else f"{self.url}/"
+        # Collection URLs must end with "/" so PROPFIND treats them as the directory itself and
+        # relative hrefs in the multistatus body resolve inside it instead of its parent.
+        return f"{self.url}/{relative}/" if relative else f"{self.url}/"
 
     def _propfind(self, url: str, *, depth: str = "1") -> tuple[int, str]:
         headers = {"Depth": depth, "Content-Type": "application/xml; charset=utf-8"}

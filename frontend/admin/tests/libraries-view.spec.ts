@@ -71,6 +71,62 @@ describe('LibrariesView.vue', () => {
     vi.useRealTimers()
   })
 
+  it('skips overlapping scan polling while a refresh is in flight', async () => {
+    mockApi.mockResolvedValueOnce({ items: libraries, kinds })
+    const wrapper = mountView()
+    await flushPromises()
+    let resolvePoll!: (value: any) => void
+    mockApi.mockImplementationOnce(() => new Promise((resolve) => (resolvePoll = resolve)))
+    await vi.advanceTimersByTimeAsync(2500)
+    await Promise.resolve()
+    expect(mockApi).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(2500)
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(mockApi).toHaveBeenCalledTimes(2)
+    resolvePoll({ items: libraries, kinds })
+    await flushPromises()
+    mockApi.mockResolvedValueOnce({ items: libraries, kinds })
+    await vi.advanceTimersByTimeAsync(2500)
+    await flushPromises()
+    expect(mockApi).toHaveBeenCalledTimes(3)
+    expect(wrapper.findAll('.lib-card')).toHaveLength(3)
+  })
+
+  it('uses English kind labels and descriptions when the admin interface is in English', async () => {
+    const { setLocale } = await import('@/lib/i18n')
+    setLocale('en')
+    try {
+      mockApi.mockResolvedValueOnce({
+        items: [
+          {
+            id: 'l1',
+            name: 'Movies',
+            kind: 'movie',
+            kindInfo: { label: '电影', labelEn: 'Movie' },
+            itemCount: 1,
+          },
+        ],
+        kinds: [
+          {
+            kind: 'movie',
+            label: '电影',
+            labelEn: 'Movie',
+            description: '收藏每一部值得反复回味的电影。',
+          },
+        ],
+        storages: [],
+      })
+      const wrapper = mountView()
+      await flushPromises()
+      expect(wrapper.findAll('.lib-card')[0].find('.lib-card__tags').text()).toContain('Movie')
+      await buttonWithText(wrapper, 'New Library').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('select').text()).toContain('Every film worth rewatching.')
+    } finally {
+      setLocale('zh-CN')
+    }
+  })
+
   it('renders loading state, loads libraries and shows scan progress', async () => {
     let resolveLoad!: (value: any) => void
     mockApi.mockImplementationOnce(() => new Promise((resolve) => (resolveLoad = resolve)))

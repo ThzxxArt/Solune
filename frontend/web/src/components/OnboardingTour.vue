@@ -105,8 +105,9 @@ function restart() {
 
 function onKeydown(event: KeyboardEvent) {
   if (!visible.value) return
-  if (event.key === 'Escape') {
+  if (event.key === 'Escape' && !event.defaultPrevented) {
     event.preventDefault()
+    event.stopPropagation()
     void dismiss()
   }
 }

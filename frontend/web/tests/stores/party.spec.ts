@@ -444,6 +444,39 @@ describe('usePartyStore', () => {
     expect(party.connected).toBe(false)
   })
 
+  it('keeps exponential reconnect backoff until a connection stays healthy', async () => {
+    vi.useFakeTimers()
+    const party = usePartyStore(pinia)
+    const joined = party.join('abc', 'u1')
+    await Promise.resolve()
+    await Promise.resolve()
+    const first = FakeWebSocket.instances[0]
+    first.open()
+    await expect(joined).resolves.toBe(true)
+    first.serverClose()
+    await vi.advanceTimersByTimeAsync(1000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    const second = FakeWebSocket.instances[1]
+    // Accept-then-close before the stability window must keep backing off instead of resetting to 1s.
+    second.serverClose()
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(FakeWebSocket.instances).toHaveLength(3)
+    const third = FakeWebSocket.instances[2]
+    await vi.advanceTimersByTimeAsync(30000)
+    third.serverClose()
+    await vi.advanceTimersByTimeAsync(1000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(FakeWebSocket.instances).toHaveLength(4)
+    party.leave()
+  })
+
   it('does not connect a socket when leaving while the ticket request is still in flight', async () => {
     const party = usePartyStore(pinia)
     let resolveTicket!: (value: { ticket: string }) => void

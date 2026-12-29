@@ -150,11 +150,29 @@ def split_vtt_chunks(vtt: str, max_chars: int | None = None) -> list[str]:
         # outgoing request ever exceeds ``max_chars``. Continuation pieces keep the cue timing line
         # when present so each piece remains structurally valid WebVTT for the model.
         lines = block.split("\n")
-        cue_header = lines[0] if lines and "-->" in lines[0] else ""
+        # Standard WebVTT may prefix the timing line with an optional numeric cue identifier;
+        # look at the first two lines so continuation pieces keep both identifier and timing.
+        timing_index = next((idx for idx, line in enumerate(lines[:2]) if "-->" in line), -1)
+        header_lines = lines[: timing_index + 1] if timing_index >= 0 else []
+        body_lines = lines[len(header_lines) :]
+        header_text = "\n".join(header_lines)
+        first_prefix = header_text + "\n" if header_text else ""
         continuation_prefix = ""
-        if cue_header and len(cue_header) + 1 <= available // 2:
-            continuation_prefix = cue_header + "\n"
-        budget = max(1, available - len(continuation_prefix))
+        if header_text and len(header_text) + 1 <= available // 2:
+            continuation_prefix = header_text + "\n"
+        body_budget = max(1, available - len(continuation_prefix)) if continuation_prefix else available
+        first_budget = max(1, available - len(first_prefix)) if first_prefix else available
+        segment_size = max(1, min(body_budget, first_budget))
+
+        segments: list[str] = []
+        for line in body_lines:
+            if len(line) <= body_budget:
+                segments.append(line)
+            else:
+                segments.extend(
+                    line[start : start + segment_size] for start in range(0, len(line), segment_size)
+                )
+
         pieces: list[str] = []
         buffer: list[str] = []
         buffer_len = 0
@@ -164,49 +182,24 @@ def split_vtt_chunks(vtt: str, max_chars: int | None = None) -> list[str]:
             nonlocal buffer, buffer_len, is_first_piece
             if not buffer:
                 return
-            body = "\n".join(buffer)
-            if not is_first_piece and continuation_prefix:
-                body = continuation_prefix + body
-            pieces.append(body)
+            prefix = first_prefix if is_first_piece else continuation_prefix
+            pieces.append((prefix + "\n".join(buffer))[:available])
             buffer = []
             buffer_len = 0
             is_first_piece = False
 
-        for index, line in enumerate(lines):
-            if index == 0 and cue_header:
-                # The timing line is handled as the first line so the first piece keeps it.
-                pass
-            limit = budget if not is_first_piece else available
-            if len(line) > limit:
-                flush_line_group()
-                start = 0
-                while start < len(line):
-                    piece_budget = budget if not is_first_piece else available
-                    piece = line[start : start + piece_budget]
-                    if not is_first_piece and continuation_prefix:
-                        piece = continuation_prefix + piece
-                    pieces.append(piece[:available])
-                    is_first_piece = False
-                    start += piece_budget
-                continue
-            extra = len(line) + (1 if buffer else 0)
+        for segment in segments:
+            prefix = first_prefix if is_first_piece else continuation_prefix
+            limit = max(1, available - len(prefix))
+            extra = len(segment) + (1 if buffer else 0)
             if buffer and buffer_len + extra > limit:
                 flush_line_group()
-                limit = budget if not is_first_piece else available
-                if len(line) > limit:
-                    start = 0
-                    while start < len(line):
-                        piece = line[start : start + limit]
-                        if not is_first_piece and continuation_prefix:
-                            piece = continuation_prefix + piece
-                        pieces.append(piece[:available])
-                        is_first_piece = False
-                        start += limit
-                    continue
-            buffer.append(line)
-            buffer_len += len(line) + (1 if len(buffer) > 1 else 0)
+                prefix = first_prefix if is_first_piece else continuation_prefix
+                limit = max(1, available - len(prefix))
+            buffer.append(segment)
+            buffer_len += len(segment) + (1 if len(buffer) > 1 else 0)
         flush_line_group()
-        return [piece[:available] for piece in pieces if piece]
+        return pieces or [block[:available]]
 
     for block in blocks:
         if len(block) > available:

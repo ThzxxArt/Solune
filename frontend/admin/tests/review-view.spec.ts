@@ -147,6 +147,32 @@ describe('ReviewView.vue', () => {
     expect(wrapper.find('.review-more').exists()).toBe(false)
   })
 
+  it('advances past duplicate review pages without hiding load more prematurely', async () => {
+    const third = {
+      item: { id: 'i3', title: '第三部待定', kind: 'movie', year: 2021 },
+      files: [],
+      candidates: [],
+    }
+    const offsets: number[] = []
+    mockApi.mockImplementation(async (path: string, options: any = {}) => {
+      if (path !== '/admin/review') return {}
+      const offset = Number(options?.query?.offset || 0)
+      offsets.push(offset)
+      if (offset === 0) return { items: entries, total: 4 }
+      if (offset === 2) return { items: [entries[0]], total: 4 }
+      if (offset === 3) return { items: [third], total: 4 }
+      return { items: [], total: 4 }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('.review-more button').text()).toContain('2 / 4')
+    await wrapper.find('.review-more button').trigger('click')
+    await flushPromises()
+    expect(offsets).toEqual([0, 2, 3])
+    expect(wrapper.findAll('.review-card')).toHaveLength(3)
+    expect(wrapper.find('.review-more button').text()).toContain('3 / 4')
+  })
+
   it('hides poster on image error', async () => {
     mockApi.mockResolvedValue({ items: entries, total: 2 })
     const wrapper = mountView()

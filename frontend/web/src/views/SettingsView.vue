@@ -160,8 +160,11 @@ async function chooseParental(next: number) {
       parentalMaxAge.value = previous
       return
     }
-    libraryStore.reset()
-    void libraryStore.load().catch(() => undefined)
+    try {
+      await libraryStore.reload()
+    } catch (e) {
+      ui.toast(t('加载媒体库失败：{error}', { error: errorMessage(e) }), 'error')
+    }
   } finally {
     savingParental.value = false
   }

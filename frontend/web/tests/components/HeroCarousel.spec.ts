@@ -123,6 +123,52 @@ describe('HeroCarousel', () => {
     expect(wrapper.find('.hero__title').text()).toBe('Beta')
   })
 
+  it('pauses for keyboard focus and exposes a manual autoplay toggle', async () => {
+    const { wrapper } = await mountCarousel({ items })
+    await wrapper.find('.hero').trigger('focusin')
+    vi.advanceTimersByTime(14_000)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.hero__title').text()).toBe('Alpha')
+    await wrapper.find('.hero').trigger('focusout', { relatedTarget: document.body })
+    await wrapper.find('.hero__pause').trigger('click')
+    vi.advanceTimersByTime(14_000)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.hero__title').text()).toBe('Alpha')
+    expect(wrapper.find('.hero__pause').attributes('aria-pressed')).toBe('true')
+    await wrapper.find('.hero__pause').trigger('click')
+    vi.advanceTimersByTime(7000)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.hero__title').text()).toBe('Beta')
+  })
+
+  it('reacts to runtime reduced-motion and visibility changes', async () => {
+    let changeHandler: ((event: any) => void) | null = null
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn((_type: string, handler: any) => {
+        if (query.includes('prefers-reduced-motion')) changeHandler = handler
+      }),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+    const { wrapper } = await mountCarousel({ items })
+    expect(changeHandler).toBeTruthy()
+    changeHandler!({ matches: true })
+    await wrapper.vm.$nextTick()
+    vi.advanceTimersByTime(21_000)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.hero__title').text()).toBe('Alpha')
+    changeHandler!({ matches: false })
+    await wrapper.vm.$nextTick()
+    vi.advanceTimersByTime(7000)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.hero__title').text()).toBe('Beta')
+  })
+
   it('restarts and resets slide when items length changes', async () => {
     const { wrapper } = await mountCarousel({ items })
     await wrapper.find('.hero__arrow.right').trigger('click')

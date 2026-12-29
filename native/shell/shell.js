@@ -3,7 +3,7 @@
 
   const STORAGE_KEY = 'solune.serverUrl'
   const PROBE_TIMEOUT_MS = 8000
-  const VERSION = '0.1.24'
+  const VERSION = '0.1.25'
 
   const form = document.getElementById('connect-form')
   const input = document.getElementById('server-url')
@@ -119,59 +119,68 @@
       if (externalSignal.aborted) onExternalAbort()
       else externalSignal.addEventListener('abort', onExternalAbort, { once: true })
     }
-    const timer = global.setTimeout(() => {
-      timedOut = true
-      if (controller) controller.abort()
-    }, timeoutMs)
-
-    return Promise.resolve()
-      .then(() =>
-        fetchImpl(`${healthUrl(serverUrl)}?probe=${Date.now()}`, {
-          method: 'GET',
-          credentials: 'omit',
-          cache: 'no-store',
-          signal: controller ? controller.signal : undefined,
-        }),
-      )
-      .then(async (response) => {
-        if (!response || !response.ok) {
-          const code = response ? response.status : 0
-          return {
-            ok: false,
-            code: 'http',
-            message: code
-              ? `服务器返回 HTTP ${code}，请确认地址与路径是否正确`
-              : '服务器没有返回可用响应',
+    let timer = null
+    const timeoutResult = new Promise((resolve) => {
+      timer = global.setTimeout(() => {
+        timedOut = true
+        if (controller) controller.abort()
+        resolve({
+          ok: false,
+          code: 'timeout',
+          message: '连接超时，请检查服务器地址、端口或网络',
+        })
+      }, timeoutMs)
+    })
+    return Promise.race([
+      Promise.resolve()
+        .then(() =>
+          fetchImpl(`${healthUrl(serverUrl)}?probe=${Date.now()}`, {
+            method: 'GET',
+            credentials: 'omit',
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined,
+          }),
+        )
+        .then(async (response) => {
+          if (!response || !response.ok) {
+            const code = response ? response.status : 0
+            return {
+              ok: false,
+              code: 'http',
+              message: code
+                ? `服务器返回 HTTP ${code}，请确认地址与路径是否正确`
+                : '服务器没有返回可用响应',
+            }
           }
-        }
-        let data = null
-        try {
-          data = await response.json()
-        } catch (_) {
-          data = null
-        }
-        if (!data || data.status !== 'ok') {
-          return { ok: false, code: 'not_solune', message: '该地址不是可用的 Solune 服务' }
-        }
-        return {
-          ok: true,
-          version: typeof data.version === 'string' ? data.version : '',
-          url: resolveProbedUrl(response, serverUrl),
-        }
-      })
-      .catch((error) => {
-        if (timedOut || (error && error.name === 'AbortError')) {
-          return { ok: false, code: 'timeout', message: '连接超时，请检查服务器地址、端口或网络' }
-        }
-        if (global.navigator && global.navigator.onLine === false) {
-          return { ok: false, code: 'offline', message: '当前设备处于离线状态，请连接网络后重试' }
-        }
-        return { ok: false, code: 'network', message: '无法连接到服务器，请检查地址、端口与网络' }
-      })
-      .finally(() => {
-        global.clearTimeout(timer)
-        if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
-      })
+          let data = null
+          try {
+            data = await response.json()
+          } catch (_) {
+            data = null
+          }
+          if (!data || data.status !== 'ok') {
+            return { ok: false, code: 'not_solune', message: '该地址不是可用的 Solune 服务' }
+          }
+          return {
+            ok: true,
+            version: typeof data.version === 'string' ? data.version : '',
+            url: resolveProbedUrl(response, serverUrl),
+          }
+        })
+        .catch((error) => {
+          if (timedOut || (error && error.name === 'AbortError')) {
+            return { ok: false, code: 'timeout', message: '连接超时，请检查服务器地址、端口或网络' }
+          }
+          if (global.navigator && global.navigator.onLine === false) {
+            return { ok: false, code: 'offline', message: '当前设备处于离线状态，请连接网络后重试' }
+          }
+          return { ok: false, code: 'network', message: '无法连接到服务器，请检查地址、端口与网络' }
+        }),
+      timeoutResult,
+    ]).finally(() => {
+      global.clearTimeout(timer)
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
+    })
   }
 
   function persistUrl(url) {

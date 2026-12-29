@@ -153,7 +153,9 @@ def parse_chapters(payload: dict[str, Any]) -> dict[str, Segment]:
         try:
             start = float(chapter.get("start_time") or 0)
             end = float(chapter.get("end_time") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not (math.isfinite(start) and math.isfinite(end)) or start < 0:
             continue
         if end <= start or end - start < 1.0:
             continue

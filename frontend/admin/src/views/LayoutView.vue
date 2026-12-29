@@ -49,9 +49,12 @@ const subtitle = computed(() => t(String(route.meta.subtitle || '')))
 const initial = computed(() => (auth.user?.displayName || auth.user?.username || 'A').slice(0, 1))
 
 let badgeSeq = 0
+let badgeActive = 0
 
-async function refreshBadges() {
+async function refreshBadges(silent = false) {
   if (typeof document !== 'undefined' && document.hidden) return
+  if (silent && badgeActive > 0) return
+  badgeActive += 1
   const seq = ++badgeSeq
   try {
     const data = await api('/admin/overview')
@@ -63,6 +66,8 @@ async function refreshBadges() {
         : (data.jobs || []).filter((job: any) => ['pending', 'running'].includes(job.status)).length
   } catch {
     /* ignore */
+  } finally {
+    badgeActive = Math.max(0, badgeActive - 1)
   }
 }
 
@@ -76,7 +81,7 @@ function handleUnauthorized() {
 onMounted(() => {
   void refreshBadges()
   window.addEventListener('solune:admin-unauthorized', handleUnauthorized)
-  badgeTimer = window.setInterval(refreshBadges, 15000)
+  badgeTimer = window.setInterval(() => void refreshBadges(true), 15000)
 })
 onBeforeUnmount(() => {
   badgeSeq += 1
@@ -178,7 +183,7 @@ function badgeFor(kind?: string): number {
         </div>
         <div class="admin-top__actions">
           <a :href="withBase('/')" class="admin-top__link">{{ t('用户侧') }} <ExternalLink :size="13" /></a>
-          <n-button size="small" secondary @click="refreshBadges">{{ t('刷新状态') }}</n-button>
+          <n-button size="small" secondary @click="refreshBadges()">{{ t('刷新状态') }}</n-button>
           <n-button size="small" secondary :disabled="savingLocale" :loading="savingLocale" @click="switchLocale">{{ locale === 'en' ? '中文' : 'EN' }}</n-button>
         </div>
       </header>

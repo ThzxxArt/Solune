@@ -36,7 +36,15 @@ def new_refresh_token() -> tuple[str, str]:
     return raw, hash_token(raw)
 
 
-def create_access_token(secret: str, user_id: str, role: str, minutes: int) -> str:
+def password_binding(password_hash: str) -> str:
+    """Short non-reversible fingerprint embedded in access tokens to bind them to password state."""
+
+    return hashlib.sha256(str(password_hash or "").encode("utf-8")).hexdigest()[:16]
+
+
+def create_access_token(
+    secret: str, user_id: str, role: str, minutes: int, *, password_hash: str | None = None
+) -> str:
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
         "sub": user_id,
@@ -46,6 +54,8 @@ def create_access_token(secret: str, user_id: str, role: str, minutes: int) -> s
         "iat": now,
         "exp": now + timedelta(minutes=minutes),
     }
+    if password_hash is not None:
+        payload["pwd"] = password_binding(password_hash)
     return jwt.encode(payload, secret, algorithm="HS256")
 
 
