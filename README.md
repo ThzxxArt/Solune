@@ -1057,26 +1057,20 @@ cd e2e && npm run test:update
 - [x] M4 · 子路径部署：`SOLUNE_BASE_PATH` 贯通后端中间件、Cookie、HTML `<base>` 注入、manifest、Service Worker、Vite 相对资源、前端 Router / API / 分享 / 隐藏链接
 - [x] M4 · 进程外插件 OS 沙箱：bubblewrap 命名空间 / 只读挂载 / 网络权限隔离 + POSIX rlimits / `no_new_privs` 回退与可配置资源限额
 - [x] 工程化：Dockerfile/compose、反向代理示例、CI 8 个 Job（后端 lint/format/shellcheck/覆盖率/全量系统测试 + 前端 typecheck/单测覆盖率/构建 + Python 分发包构建与 wheel 冒烟 + Playwright E2E/视觉基线 + Tauri 桌面 fmt/clippy/test/build + Android 单测/debug APK + iOS 模拟器编译 + Docker 构建/非 root 容器冒烟）、tag 驱动的 Release 工作流（PyPI / GHCR / Linux·Windows·macOS 桌面安装包 / Android·iOS 签名包 / GitHub Release + 校验和）、456 项后端测试、728 项前端 Vitest、72 项 Playwright 测试与 42 张视觉基线、14 项 Rust 单测、11 项 Android JVM 单测、455 项真实服务器系统检查、品牌资产、演示媒体生成器
-- [x] v0.1.25 · 安全边界、扫描 / 播放健壮性与前端轮询一致性：访问令牌密码哈希绑定、市场下载与投屏发现受限网络防护、扫描器损坏媒体拒绝与外挂字幕批量同步、`sort_title` / 审计目标截断、稳定分页排序、事件总线同步处理器线程化超时、AI 助手独立年份与「的」保留、一起看每用户配额、WebDAV 集合 URL 结尾斜杠、SDK 路径排除 / 下载锁回收、AI 编号 WebVTT 切块、OpenSubtitles JWT 缓存绑定、原生壳超时与 iOS 主线程 `WKWebView.url`；播放器错误收尾、详情页季加载不阻塞、语言 / TV 偏好跨设备同步、管理侧轮询防重入、覆盖层 Escape 防冲突、轮播焦点 / 减少动态暂停与管理端英文类型标签；新增 `test_v0125_kernel_plugin_improvements.py` 16 项与 Web 7 项、管理侧 6 项 Vitest 回归测试
-- [x] v0.1.24 · 批处理、并发健壮性与前端交互一致性：扫描追更 / 相册封面 / FTS 清理 / 后台总览批量 SQL 与 ffmpeg 探测 TTL 单飞缓存、片头片尾章节优先与并发抽帧、弹幕单飞 / 字幕分文件挂载锁 / 照片变体定向清理、自助改密停会话、一起看多轮收敛补发成员与同步、115 满页重复 fail-closed / WebDAV 流式 8 MiB 上限 / AI 字幕翻译并发切块 / TMDB 多季并发、播放器投屏与放映厅竞态 / 短视频激活校验 / 管理侧分页与语言回滚 / TV 对话框作用域 / 灯箱与音乐浮层可访问性 / iOS `clearServer` 来源校验；新增 `test_v0124_kernel_plugin_improvements.py` 15 项与 Web 9 项、管理侧 5 项 Vitest 回归测试
-- [x] v0.1.23 · 常规优化、提供方并发与状态一致性：用户 / 管理侧媒体库与后台总览批量查询（计数 / 封面 / 路径 / 文件数 / 活跃会话 / 扫描任务）、元数据 / 字幕 / 弹幕 / 投屏提供方并发调用与顺序保留、一起看死连接清理补发成员与房主同步、字幕翻译单飞与缓存保护、照片变体锁内源指纹重读、媒体库 / 管理侧检索大小写一致、音乐 / 相册 / 追更 / 片单删除前端竞态修复；新增 `test_v0123_kernel_plugin_improvements.py` 10 项与 Web 4 项 Vitest 回归测试
-- [x] v0.1.18 · 桌面 / 移动客户端可靠性与 PWA 体验优化：Tauri 下载文件名清洗 / Windows 保留名 / 冲突自动编号、窗口状态兼容旧格式并持久化缩放与正常尺寸、窗口置顶菜单；Android `ServerUrlPolicy` 拒绝内部空白 / 控制字符 / 反斜杠 / `.` `..` 路径段与空查询 / 片段；iOS `SoluneFilePlugin` 主线程状态 / 弹窗冲突保护 / 交互取消回调与临时目录清理、`SoluneLinkPlugin` 系统外链与 Browser 失败回退、返回 / 前进滑动手势、设置页 `location.replace`；共享设置页 `no-store` 探测与错误页统一地址校验；Service Worker 独立缓存与等待中更新监听、Toast「立即刷新」动作；新增 `test_v0118_client_improvements.py` 与前端 / E2E 回归测试
-- [x] v0.1.17 · 管理侧与用户侧体验优化及缺陷修复：用户侧 / 管理侧刷新令牌断网、429、5xx 瞬时失败保留会话并在线自动重试恢复、登录页状态检查内联重试与安全 redirect、Toast 上限；批量 SQL 访问过滤（受限库 / 继承年龄分级 / 匿名公开分享）接入搜索 / 联想 / 首页 / 历史 / 收藏 / 片单并在数据库层分页；`BrowseView` 元信息失败警告条、搜索加载中拒绝 loadMore、片单 5 MB 导入限制与防重、片单 / 详情跨路由旧变更丢弃与增删互斥、追更独立重试、偏好写入互斥、音乐 / 相册分页摘要、跳过标记与字幕下载互斥；系统页审计日志防乱序与双刷新、用户 / 存储 / 插件 / 编辑表单并发与提示修正、媒体库路径与排除上限、非法路径 422、个人 API 密钥上限 50；新增 `test_v0117_interface_improvements.py` 3 项与前端 / 系统页回归测试
-- [x] v0.1.16 · 内核 / 插件运行时 / 一起看 / 一键安装器加固：`deploy/install.sh` 增加 `SOLUNE_BASE_PATH` 语法 / 布尔 / `SOLUNE_HWACCEL` / 转码并发校验、系统目录前缀保护、`canonical_path` 回退、外部下载 HTTPS 与重定向 HTTPS 限制、损坏配置卸载容忍与未受管 systemd 预览保留、无 Compose 文件时清理残留容器且仅接受 Compose v2、`detect_lan_ip` 保留 `172.16/12`、systemd 单元 `ProtectKernelLogs` / `ProtectClock` / `RestrictNamespaces` / `RestrictAddressFamilies` 加固与 `bubblewrap` 尝试安装；`age_condition` 递归 CTE 继承分级、图片共享引用完整检查；`PluginDB` 拦截 PostgreSQL / SQLite 危险函数、`GuardedHttp` 16 MiB 流式响应上限、`ProcessRpc` 超时终止 worker；字幕 / 弹幕 / 搜索助手 / 推荐提供方超时与字幕 5 MiB / 弹幕 8,000 条 / 市场索引 2 MiB 上限、市场拒绝非 HTTP(S) 下载；一起看自动重连与缓冲 / 时钟偏差 / 房主访客恢复同步、访客就绪不覆盖、切换条目自动离开放映厅；`ShortsView` / `CollectionDetailView` 请求竞态保护；管理侧英文词典补全、Tauri 下载目录收敛、Android 本地页面判定收紧；CI 权限、`verify_release.py` 严格 CSP / plist 校验、sdist 完整资源校验、资产聚合防目录重叠；新增 `test_v0116_kernel_plugin_improvements.py` 15 项与安装器 / 发布 / 前端回归测试
 - [x] M4+ · 交互式新手引导：首次登录 4 步导览、可跳过 / 重看、完成状态同步到账号
 - [x] M4+ · TV 标准遥控器键值映射：返回 / 确认 / 媒体播放暂停 / 上一首 / 下一首，播放器与音乐播放器响应媒体键
 - [x] M4+ · Granian 运行时：`--server granian` / `SOLUNE_SERVER=granian`，CI 全量系统测试真实启动验证
 - [x] M4+ · 全链路完整性补全：用户侧家长控制设置、受限媒体库白名单多选与用户 ID 复制、投屏暂停 / 继续 / 停止、全局裸路由 Toast、曲目 / 照片独立详情、音乐历史跳转专辑、全页面分页加载、后台会话停止与动态任务类型筛选、原生壳服务器地址配置页
 - [x] M4+ · 生产级加固：字段锁 / 年份清空 / 路径排除规则与存储引用完整性、公开分享匿名媒体、字幕路径防穿越、登录失败限流与 API Key 使用时间、插件热重载 / 重定向白名单 / SQL 守卫、启动会话回收与任务启动顺序、远程存储隔离、管理侧路由与定时器清理、安全响应头
 - [x] M4+ · 原生壳与媒体会话：共享原生设置 / 错误页、`/healthz` CORS 探测、Tauri 托盘 / 菜单 / 导航边界 / 品牌图标、Android 动态 `server.url` + 受限 JS 桥 + 返回键与状态栏、iOS 工程配置 / 品牌资源 / 外部链接插件、Web 端 Media Session 媒体键与锁屏元数据、离线提示条
-- [x] 文档：设计方案（含 v0.1.25 附录 AA 与历史修复记录）、插件开发指南、部署指南、API 参考、43 张真实截图
+- [x] 文档：设计方案（含历史版本附录与修复记录）、插件开发指南、部署指南、API 参考、43 张真实截图
 
 ### 🚧 仍未完成 / 环境待复测（如实记录）
 
 - [ ] **实体遥控器硬件验证**：标准键盘 / HID 遥控器键值映射已实现并通过单测、E2E 与 `lib/tv` 测试，但尚未在实体电视 / 红外 / 蓝牙遥控器硬件上实测；品牌专有配对由操作系统或电视盒子完成
 - [ ] **真实环境复测**：PostgreSQL 端到端、VAAPI / QSV / NVENC 硬件编码实测、bubblewrap 在目标 Linux 主机的命名空间边界在当前开发环境缺少真实服务或硬件，已通过方言/参数/命令构造单测、CI runner bwrap 路径与自动回退覆盖，部署前建议在目标环境复测
 - [ ] 官方云盘 / SMB / TMDB / 豆瓣 / 在线字幕 / AI 等依赖第三方接口与部署者凭据的真实互联网服务：已通过本地假 HTTP 服务的真实插件运行时链路 + 协议级单测覆盖，部署前请用自有凭据复测；DLNA 投屏仅通过协议解析 / SOAP 构造单测与播放器面板 E2E 覆盖，未连接真实局域网设备
-- [ ] **原生安装包与真机验证**：发布工作流已配置 PyPI / GHCR / Linux `.deb/.rpm/.AppImage` / Windows NSIS+MSI / macOS Universal DMG / Android 签名 APK+AAB 与 `SHA256SUMS.txt`；Android 正式签名需要仓库配置 `ANDROID_KEYSTORE_*` Secrets（配置方法见 `docs/发布指南.md`）；当前没有 Apple 账号与 Windows 代码签名证书，因此 v0.1.25 不产出 iOS 签名 IPA（仅保留 iOS 模拟器编译），Windows / macOS 桌面安装包为未签名构建；配置对应签名凭据后发布流程会自动启用签名 IPA 与桌面签名。Android / iOS 真机上的局域网连接、系统返回键、锁屏媒体键、后台音频、原生文件保存面板与托盘行为仍需在实体设备上复测
+- [ ] **原生安装包与真机验证**：发布工作流已配置 PyPI / GHCR / Linux `.deb/.rpm/.AppImage` / Windows NSIS+MSI / macOS Universal DMG / Android 签名 APK+AAB 与 `SHA256SUMS.txt`；Android 正式签名需要仓库配置 `ANDROID_KEYSTORE_*` Secrets（配置方法见 `docs/发布指南.md`）；当前没有 Apple 账号与 Windows 代码签名证书，因此当前版本不产出 iOS 签名 IPA（仅保留 iOS 模拟器编译），Windows / macOS 桌面安装包为未签名构建；配置对应签名凭据后发布流程会自动启用签名 IPA 与桌面签名。Android / iOS 真机上的局域网连接、系统返回键、锁屏媒体键、后台音频、原生文件保存面板与托盘行为仍需在实体设备上复测
 
 > 路线图会根据反馈调整；欢迎在 Issues / Discussions 里投票与提需求。
 
